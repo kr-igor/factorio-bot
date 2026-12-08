@@ -2,7 +2,7 @@ import pytest
 
 from autopilot.config import Settings
 from autopilot.rcon import RconClient
-from fake_game import PASSWORD, FakeGame
+from fake_game import PASSWORD, TEST_QUIET_S, FakeGame
 
 
 @pytest.fixture(autouse=True)
@@ -12,7 +12,7 @@ def _isolated_env(monkeypatch, tmp_path):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     for name in ("FACTORIO_RCON_HOST", "FACTORIO_RCON_PORT", "FACTORIO_RCON_PASSWORD",
-                 "AUTOPILOT_ACTION_CAP_S", "AUTOPILOT_POLL_INTERVAL_S",
+                 "AUTOPILOT_ACTION_CAP_S", "AUTOPILOT_POLL_INTERVAL_S", "AUTOPILOT_RCON_QUIET_S",
                  "AUTOPILOT_UNREACHABLE_GIVE_UP_S", "AUTOPILOT_RUNS_DIR",
                  "AUTOPILOT_CLAUDE_CONFIG_DIR", "AUTOPILOT_CLAUDE_BIN",
                  "AUTOPILOT_CLAUDE_MODEL", "ANTHROPIC_API_KEY"):
@@ -31,7 +31,7 @@ async def fake_game():
 
 @pytest.fixture
 async def client(fake_game):
-    c = RconClient("127.0.0.1", fake_game.port, PASSWORD)
+    c = RconClient("127.0.0.1", fake_game.port, PASSWORD, quiet_s=TEST_QUIET_S)
     await c.connect()
     try:
         yield c
@@ -45,6 +45,7 @@ def settings(fake_game, tmp_path):
         rcon_host="127.0.0.1",
         rcon_port=fake_game.port,
         rcon_password=PASSWORD,
+        rcon_quiet_s=TEST_QUIET_S,
         runs_dir=tmp_path / "runs",
         claude_config_dir=tmp_path / "claude-config",
     )

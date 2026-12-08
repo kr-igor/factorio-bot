@@ -162,7 +162,8 @@ class Daemon:
                  rcon: RconClient | None = None):
         self.settings = settings
         self.rcon = rcon or RconClient(settings.rcon_host, settings.rcon_port,
-                                       settings.rcon_password)
+                                       settings.rcon_password,
+                                       quiet_s=settings.rcon_quiet_s)
         self.game = GameClient(self.rcon, poll_interval_s=settings.poll_interval_s,
                                give_up_s=settings.unreachable_give_up_s)
         self.active: ActiveRun | None = None

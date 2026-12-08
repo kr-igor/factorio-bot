@@ -8,7 +8,12 @@ until yield / cancel / take back / end, advancing `tick` by one per ap_status ca
 
 Things tests look at: state, run_id, objective, paused, tick, position, inventory, entities,
 acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), received (every
-command line), connections_accepted.
+command line), connections_accepted, type0_packets_received.
+
+RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
+packet (the srcds end-marker trick). Knobs: max_packet_body + packet_gap_s split a reply over
+several packets with small gaps; late_packet_after_s sends one extra packet with the exec's id
+after the reply, long after it ended.
 """
 from __future__ import annotations
 
@@ -25,6 +30,9 @@ TYPE_AUTH_RESPONSE = 2
 TYPE_AUTH = 3
 
 PASSWORD = "test-password"
+# Quiet period the tests' RCON clients use: the fake game is local and fast, so a short one keeps
+# the suite quick. Split replies are sent back to back unless packet_gap_s is set.
+TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine")
 
@@ -54,8 +62,10 @@ class FakeGame:
         self.seed = seed
         self.port: int | None = None
         # RCON behaviour knobs.
-        self.max_packet_body = 4000      # reply bytes per packet; lower it to force multi-packet
-        self.echo_end_marker = True      # answer the client's empty type-0 end-marker packet
+        self.max_packet_body: int | None = None  # reply bytes per packet; None: whole reply
+        self.packet_gap_s = 0.0          # pause between the packets of a split reply
+        self.late_packet_after_s: float | None = None  # one-shot: stray packet this long after
+        self.type0_packets_received = 0  # empty end-marker packets a client sent (ignored)
         self.reply_delay_s = 0.0         # delay before answering each exec
         self.raw_reply_override: str | None = None  # one-shot: next exec replies with this text
         self.connections_accepted = 0
@@ -84,6 +94,7 @@ class FakeGame:
         self._run_ids = itertools.count(1)
         self._server: asyncio.base_events.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
+        self._late_tasks: set[asyncio.Task] = set()
 
     # ---------------------------------------------------------------- lifecycle
 
@@ -97,6 +108,8 @@ class FakeGame:
         if self._server is not None:
             self._server.close()
             self._server = None
+        for task in list(self._late_tasks):
+            task.cancel()
         await self.kill_connections()
 
     async def kill_connections(self) -> None:
@@ -164,18 +177,33 @@ class FakeGame:
                     if self.reply_delay_s:
                         await asyncio.sleep(self.reply_delay_s)
                     reply = self._exec(body).encode("utf-8")
-                    n = max(1, self.max_packet_body)
+                    n = max(1, self.max_packet_body or len(reply) or 1)
                     for i in range(0, max(len(reply), 1), n):
+                        if i and self.packet_gap_s:
+                            await asyncio.sleep(self.packet_gap_s)
                         writer.write(_encode(req_id, TYPE_RESPONSE, reply[i:i + n]))
-                    await writer.drain()
-                elif ptype == TYPE_RESPONSE and self.echo_end_marker:
-                    writer.write(_encode(req_id, TYPE_RESPONSE, b""))
-                    await writer.drain()
+                        await writer.drain()
+                    if self.late_packet_after_s is not None:
+                        delay, self.late_packet_after_s = self.late_packet_after_s, None
+                        task = asyncio.create_task(self._send_late(writer, req_id, delay))
+                        self._late_tasks.add(task)
+                        task.add_done_callback(self._late_tasks.discard)
+                elif ptype == TYPE_RESPONSE:
+                    self.type0_packets_received += 1  # Factorio does not answer these
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             pass
         finally:
             self._writers.discard(writer)
             writer.close()
+
+    @staticmethod
+    async def _send_late(writer: asyncio.StreamWriter, req_id: int, delay: float) -> None:
+        await asyncio.sleep(delay)
+        try:
+            writer.write(_encode(req_id, TYPE_RESPONSE, b"late stray text\n"))
+            await writer.drain()
+        except (ConnectionError, OSError, RuntimeError):
+            pass
 
     def _exec(self, line: str) -> str:
         self.received.append(line)

@@ -1,7 +1,8 @@
 """Settings from the environment.
 
 RCON: FACTORIO_RCON_HOST, FACTORIO_RCON_PORT, FACTORIO_RCON_PASSWORD (when unset, the password is
-read from ~/.local/share/claude-autopilot/rcon-password if that file exists, else it is empty).
+read from ~/.local/share/claude-autopilot/rcon-password if that file exists, else it is empty),
+AUTOPILOT_RCON_QUIET_S (a reply is complete after this long with no further packet; default 0.15).
 Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_UNREACHABLE_GIVE_UP_S,
 AUTOPILOT_RUNS_DIR,
 AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN, AUTOPILOT_CLAUDE_MODEL (unset: the account's
@@ -40,6 +41,8 @@ class Settings:
     rcon_host: str = "127.0.0.1"
     rcon_port: int = 27015
     rcon_password: str = ""
+    # A reply is complete once no further packet arrives for this long (Factorio has no end marker).
+    rcon_quiet_s: float = 0.15
     action_cap_s: float = 120
     poll_interval_s: float = 0.25
     # How long a tool call keeps retrying an unreachable game before it reports game_unreachable.
@@ -67,6 +70,7 @@ class Settings:
             "rcon_host": env.get("FACTORIO_RCON_HOST", "127.0.0.1"),
             "rcon_port": int(env.get("FACTORIO_RCON_PORT", "27015")),
             "rcon_password": password,
+            "rcon_quiet_s": float(env.get("AUTOPILOT_RCON_QUIET_S", "0.15")),
             "action_cap_s": float(env.get("AUTOPILOT_ACTION_CAP_S", "120")),
             "poll_interval_s": float(env.get("AUTOPILOT_POLL_INTERVAL_S", "0.25")),
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),

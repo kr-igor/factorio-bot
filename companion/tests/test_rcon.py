@@ -1,16 +1,64 @@
+"""RCON client against the fake game, which frames replies as Factorio 2.1.25 does: no answer to
+an empty type-0 end-marker packet, the whole reply in one packet (finding 0 in
+docs/superpowers/specs/2026-12-08-assumption-check-results.md). A reply ends on a quiet period."""
 import asyncio
 import json
+import time
 
 import pytest
 
-from autopilot.rcon import RconAuthError, RconClient, RconUnavailable
+from autopilot.rcon import QUIET_S, RconAuthError, RconClient, RconUnavailable
 from autopilot.protocol import GameError, call
 
-from fake_game import PASSWORD
+from fake_game import PASSWORD, TEST_QUIET_S
 
 
 async def test_command_roundtrip(fake_game, client):
     assert json.loads(await client.command('/ap_poll {}'))["state"] == "idle"
+
+
+async def test_reply_ends_on_quiet_period_without_echo(fake_game):
+    """Default quiet period, a game that never echoes an end marker: the call returns promptly
+    instead of waiting for the overall timeout, and no end marker is sent."""
+    c = RconClient("127.0.0.1", fake_game.port, PASSWORD, timeout_s=5)
+    assert c.quiet_s == QUIET_S
+    await c.connect()
+    try:
+        t0 = time.monotonic()
+        assert json.loads(await c.command('/ap_poll {}'))["state"] == "idle"
+        elapsed = time.monotonic() - t0
+        assert QUIET_S <= elapsed < 0.5
+        assert fake_game.type0_packets_received == 0
+    finally:
+        await c.close()
+
+
+async def test_split_reply_with_gaps_is_joined(fake_game):
+    """Packets of one reply separated by gaps shorter than the quiet period are joined."""
+    c = RconClient("127.0.0.1", fake_game.port, PASSWORD, quiet_s=0.1)
+    await c.connect()
+    try:
+        fake_game.max_packet_body = 64
+        fake_game.packet_gap_s = 0.01
+        reply = await call(c, "setup", {})
+        assert reply["seed"] == fake_game.seed
+        assert reply["active_mods"] == fake_game.active_mods
+        assert (await call(c, "poll", {}))["state"] == "idle"   # still in step
+    finally:
+        await c.close()
+
+
+async def test_late_stray_packet_does_not_corrupt_next_call(fake_game, client):
+    """A packet for an earlier id that arrives after that reply's quiet period is skipped."""
+    fake_game.late_packet_after_s = TEST_QUIET_S * 3
+    assert (await call(client, "poll", {}))["state"] == "idle"
+    await asyncio.sleep(TEST_QUIET_S * 4)          # the stray packet is now waiting in the buffer
+    assert (await call(client, "setup", {}))["seed"] == fake_game.seed
+    fake_game.late_packet_after_s = TEST_QUIET_S * 1.5
+    assert (await call(client, "poll", {}))["state"] == "idle"
+    # This time the stray packet lands while the next call is waiting for its own reply.
+    fake_game.reply_delay_s = TEST_QUIET_S * 3
+    assert (await call(client, "setup", {}))["seed"] == fake_game.seed
 
 
 async def test_auth_failure_raises(fake_game):

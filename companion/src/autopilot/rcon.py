@@ -3,6 +3,12 @@
 Packet: int32 size, int32 id, int32 type, body, two NULs (little endian); auth type 3, exec type 2,
 response type 0. Same framing as spike/probe.py.
 
+End of a reply: Factorio (checked on 2.1.25) does not echo the empty type-0 end-marker packet that
+the usual Source RCON trick relies on, so none is sent. A reply is complete once no further packet
+arrives within `quiet_s` (default 0.15 s) after the first packet carrying the command's id. Every
+ap_* reply is one JSON line and in practice comes in one packet, so each call costs roughly one
+round trip plus `quiet_s`.
+
 One command at a time per connection (an asyncio.Lock serialises callers). After a drop the client
 does not reconnect at once: the next call made at least `backoff_s` later tries once; each failed
 attempt doubles the wait (0.5 s up to 8 s); calls inside the wait raise RconUnavailable at once,
@@ -22,6 +28,7 @@ TYPE_AUTH = 3
 
 BACKOFF_START_S = 0.5
 BACKOFF_MAX_S = 8.0
+QUIET_S = 0.15  # a reply is complete after this long with no further packet
 
 
 class RconError(Exception):
@@ -42,8 +49,15 @@ def encode(req_id: int, ptype: int, body: bytes) -> bytes:
     return struct.pack("<i", len(payload)) + payload
 
 
-async def read_packet(reader: asyncio.StreamReader) -> tuple[int, int, bytes]:
-    (size,) = struct.unpack("<i", await reader.readexactly(4))
+async def read_packet(reader: asyncio.StreamReader,
+                      start_timeout_s: float | None = None) -> tuple[int, int, bytes]:
+    """Read one packet. With `start_timeout_s`, raise TimeoutError if the packet's size field has
+    not arrived by then; nothing is consumed in that case (readexactly leaves the buffer alone when
+    cancelled), so the stream stays in step. Once the size is read, the rest is awaited in full."""
+    size_bytes = reader.readexactly(4)
+    if start_timeout_s is not None:
+        size_bytes = asyncio.wait_for(size_bytes, start_timeout_s)
+    (size,) = struct.unpack("<i", await size_bytes)
     if size < 10:
         raise RconUnavailable(f"malformed RCON packet (size {size})")
     data = await reader.readexactly(size)
@@ -53,11 +67,12 @@ async def read_packet(reader: asyncio.StreamReader) -> tuple[int, int, bytes]:
 
 class RconClient:
     def __init__(self, host: str, port: int, password: str, *, timeout_s: float = 10.0,
-                 clock=time.monotonic):
+                 quiet_s: float = QUIET_S, clock=time.monotonic):
         self.host = host
         self.port = port
         self.password = password
         self.timeout_s = timeout_s
+        self.quiet_s = quiet_s
         self._clock = clock
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -146,26 +161,28 @@ class RconClient:
 
     async def _exchange(self, cmd: str) -> str:
         cmd_id = next(self._ids)
-        end_id = next(self._ids)
         self._writer.write(encode(cmd_id, TYPE_EXEC, cmd.encode("utf-8")))
-        self._writer.write(encode(end_id, TYPE_RESPONSE, b""))
         await self._writer.drain()
-        return await self._read_reply(cmd_id, end_id)
+        return await self._read_reply(cmd_id)
 
-    async def _read_reply(self, cmd_id: int, end_id: int) -> str:
+    async def _read_reply(self, cmd_id: int) -> str:
         """Collect the reply to `cmd_id`, which may span several packets.
 
-        End of reply: the server's echo of the empty type-0 packet sent right after the command
-        (the usual Source RCON trick). UNVERIFIED for Factorio: whether it answers that packet is
-        checklist item 1 in docs/superpowers/specs/2026-12-08-assumption-check-results.md. If it
-        does not, change only this method (e.g. end on a short quiet period after the first
-        packet; every ap_* reply is a single JSON line). Packets with other ids (stale echoes of
-        an earlier exchange, e.g. a second srcds-style end packet) are skipped.
+        The first packet with `cmd_id` is awaited without a limit of its own (the caller's
+        overall timeout applies); after it, the reply ends when no packet starts within
+        `quiet_s`. Factorio does not echo an empty end-marker packet (finding 0 in
+        docs/superpowers/specs/2026-12-08-assumption-check-results.md), so there is no explicit
+        end. Packets with other ids (late packets of an earlier exchange) are skipped.
         """
         parts: list[bytes] = []
-        while True:
+        while not parts:
             req_id, _ptype, body = await read_packet(self._reader)
-            if req_id == end_id:
+            if req_id == cmd_id:
+                parts.append(body)
+        while True:
+            try:
+                req_id, _ptype, body = await read_packet(self._reader, self.quiet_s)
+            except TimeoutError:
                 break
             if req_id == cmd_id:
                 parts.append(body)
