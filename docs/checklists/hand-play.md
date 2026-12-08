@@ -82,3 +82,15 @@ Controller's mistake: a Cmd-flagged synthetic click left Command held in the sys
 the next Q press quit Factorio (Cmd+Q; log "Quitting: window closed"). Only the test game was
 open; it was reloaded from its autosave. Modifier flags must not be posted without releasing the
 modifier keys.
+
+## Configure and research task, 2026-12-08
+
+| Check | Result |
+|---|---|
+| Rotate a burner inserter (player attached) | **Pass**: `rotated cw`, north → east, `ticks` 1 |
+| Assembler: set iron-gear-wheel, insert 20 plates, change to wooden-chest | **Pass**: `returned` 20 plates, inventory +20 |
+| `research` at the start of this save | only `electronics` available (trigger: craft 10 copper plates) |
+| `set_research` electronics / automation / unknown | **Pass**: `unavailable` (trigger tech, explained) / `prerequisites_missing` [automation-science-pack] / rejected as bad arguments |
+| Furnace destroyed (`dev_kill`) and electronics finished (`dev_research`) | **Pass**: next poll's `game_events` has `destroyed`, `research_finished` and the player's `entity_destroyed` alert, once each; the poll after that is empty |
+
+The test save now has electronics researched by script and one furnace destroyed (test setup).
