@@ -76,9 +76,13 @@ function observe.self(player, character)
     inventory = inventory_of(ctl),
     cursor = cursor_of(ctl),
     crafting_queue = crafting_queue_of(ctl),
+    -- mine: trees, rocks and resources are mined by hand only within resource_reach_distance
+    -- (2.7, about from the target's edge); reach_distance (10) is for building and opening
+    -- things. The game's can_reach_entity refused a tree ~3.3 tiles away while reach_distance
+    -- said 10 (end-to-end run, 2026-12-08).
     reach = {
       build = ctl.build_distance,
-      mine = ctl.reach_distance,
+      mine = ctl.resource_reach_distance,
       resource = ctl.resource_reach_distance,
     },
     tick = game.tick,

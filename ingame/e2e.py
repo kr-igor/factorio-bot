@@ -1,0 +1,354 @@
+"""End-to-end on the test server: the companion daemon, Claude Code and the mod, together.
+
+    cd companion && uv run python ../ingame/e2e.py chop        # the real Claude Code (uses the
+                                                              # player's plan: run it sparingly)
+    cd companion && uv run python ../ingame/e2e.py take_back   # fake_claude walks; Take back mid-walk
+
+Needs the harness (`ingame/harness.py start`); if it is not running, this starts a fresh map and
+stops it again at the end. The daemon runs as a subprocess (`python -m autopilot`) pointed at the
+test server (RCON 27016, the harness's password) with its runs under
+~/.local/share/claude-autopilot/ingame/runs, so test runs never mix with real ones. Take over and
+the take-back key go through autopilot-devtools (`dev_take_over` / `dev_press_input`) as the
+server has no player.
+
+- chop: the test character is first moved (dev_teleport, set-up only) to ~15 tiles west of the
+  nearest tree, so a default `scan` sees it. Objective "Walk to the nearest tree and chop it down".
+  Capped: past --max-wall-s or --max-calls tool calls the script presses the take-back key.
+- take_back: tests/fake_claude.py (no usage) calls observe_self, then walk_to ~50 tiles along a
+  clear strip, and sleeps; once the mod reports the walk running the script presses the
+  take-back key. Expected: the run ends `take_back`, the game unpauses, back to idle.
+
+Prints a JSON summary (tool calls with their whys, ticks, wall time, Claude's turns, how the run
+ended, the checks) and exits 1 if a check failed. Transcript text is never printed (it carries
+the account email); only counts are taken from it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import BASE_DIR, MAP_SEED, REPO, RCON_PORT, Harness
+
+COMPANION = REPO / "companion"
+FAKE_CLAUDE = COMPANION / "tests" / "fake_claude.py"
+RUNS_DIR = BASE_DIR / "runs"
+E2E_DIR = BASE_DIR / "e2e"
+CHOP_OBJECTIVE = "Walk to the nearest tree and chop it down"
+WALK_LEN = 50
+
+
+def poll(h: Harness) -> dict:
+    return h.rcon("ap_poll", {})
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def dist(a: dict, b: dict) -> float:
+    return math.hypot(a["x"] - b["x"], a["y"] - b["y"])
+
+
+class Daemon:
+    """`python -m autopilot` as a subprocess, stopped by its own PID (SIGTERM)."""
+
+    def __init__(self, h: Harness, log_path: Path, claude_bin: str | None, extra_env: dict):
+        env = dict(os.environ)
+        env.update({"FACTORIO_RCON_PORT": str(RCON_PORT),
+                    "FACTORIO_RCON_PASSWORD": h._password(),
+                    "AUTOPILOT_RUNS_DIR": str(RUNS_DIR), **extra_env})
+        if claude_bin:
+            env["AUTOPILOT_CLAUDE_BIN"] = claude_bin
+        self.log_path = log_path
+        out = open(log_path, "w")
+        self.proc = subprocess.Popen([sys.executable, "-m", "autopilot"], cwd=COMPANION, env=env,
+                                     stdout=out, stderr=subprocess.STDOUT,
+                                     stdin=subprocess.DEVNULL, start_new_session=True)
+        out.close()
+
+    def log(self) -> str:
+        return self.log_path.read_text(errors="replace")
+
+    def wait_polling(self, timeout_s: float = 30) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"daemon exited early:\n{self.log()}")
+            if "companion polling" in self.log():
+                time.sleep(1.0)  # let the first poll (and its stale-run check) happen
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f"daemon did not start polling:\n{self.log()}")
+
+    def stop(self) -> int:
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(20)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        return self.proc.returncode
+
+
+def find_run_dir(run_id: str, timeout_s: float = 30) -> Path:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        found = sorted(RUNS_DIR.glob(f"*-{run_id}")) if RUNS_DIR.exists() else []
+        if found:
+            return found[-1]
+        time.sleep(0.2)
+    raise RuntimeError(f"no run directory for {run_id} under {RUNS_DIR}")
+
+
+def transcript_counts(path: Path) -> dict:
+    """Counts only: the transcript's text carries the account email and is never printed."""
+    events = read_jsonl(path)
+    assistant = [e for e in events if e.get("type") == "assistant"]
+    tool_uses = [c.get("name") for e in assistant
+                 for c in ((e.get("message") or {}).get("content") or [])
+                 if isinstance(c, dict) and c.get("type") == "tool_use"]
+    texts = [c for e in assistant for c in ((e.get("message") or {}).get("content") or [])
+             if isinstance(c, dict) and c.get("type") == "text"]
+    result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    usage = result.get("usage") or {}
+    return {"events": len(events), "assistant_messages": len(assistant),
+            "assistant_text_blocks": len(texts), "tool_uses": tool_uses,
+            "num_turns": result.get("num_turns"), "duration_ms": result.get("duration_ms"),
+            "duration_api_ms": result.get("duration_api_ms"),
+            "is_error": result.get("is_error"),
+            "permission_denials": len(result.get("permission_denials") or []),
+            "output_tokens": usage.get("output_tokens")}
+
+
+def summarise_call(e: dict) -> dict:
+    r = e.get("result") or {}
+    rep = r.get("report") if isinstance(r.get("report"), dict) else {}
+    s = {"tool": e.get("tool"), "status": r.get("status"), "reason": r.get("reason"),
+         "why": e.get("why")}
+    args = {k: v for k, v in (e.get("args") or {}).items() if k != "why"}
+    if args:
+        s["args"] = args
+    for k in ("ticks", "position", "gained", "distance_walked"):
+        if k in rep:
+            s[k] = rep[k]
+    if e.get("tool") == "scan" and isinstance(r.get("entities"), list):
+        s["entities"] = len(r["entities"])
+    return {k: v for k, v in s.items() if v is not None}
+
+
+# ------------------------------------------------------------------ scenarios
+
+def setup_chop(h: Harness) -> dict:
+    trees = h.rcon("dev_find", {"what": "trees", "n": 1, "radius": 200})["trees"]
+    if not trees:
+        raise RuntimeError("no tree within 200 tiles of the test character")
+    t = trees[0]["position"]
+    at = h.rcon("dev_teleport", {"x": t["x"] - 15, "y": t["y"]})["position"]
+    near = h.rcon("dev_find", {"what": "trees", "n": 3, "radius": 40})["trees"]
+    return {"start": at, "nearest_trees": [
+        {"name": x["name"], "position": x["position"],
+         "distance": round(dist(at, x["position"]), 1)} for x in near]}
+
+
+def setup_take_back(h: Harness, scenario_path: Path) -> dict:
+    o = h.rcon("dev_find", {"what": "open", "length": WALK_LEN + 6})
+    if not o.get("ok"):
+        raise RuntimeError(f"no open ground: {o}")
+    at = h.rcon("dev_teleport", o["start"])["position"]
+    goal = {"x": at["x"] + WALK_LEN, "y": at["y"]}
+    scenario = {"session_id": "e2e-fake", "exit_code": 0, "result": "OBJECTIVE COMPLETE",
+                "steps": [{"call": "observe_self", "args": {}},
+                          {"call": "walk_to", "args": {**goal, "why": "e2e: a long walk to "
+                                                                       "take back during"}},
+                          {"sleep": 60}]}
+    scenario_path.write_text(json.dumps(scenario))
+    return {"start": at, "goal": goal}
+
+
+def fake_claude_bin() -> str:
+    wrapper = E2E_DIR / "fake-claude.sh"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLAUDE}" "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+# ------------------------------------------------------------------ main
+
+def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
+    h = Harness()
+    E2E_DIR.mkdir(parents=True, exist_ok=True)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    started_harness = False
+    if h._alive_pid("server") is None:
+        h.start(fresh_map=True)
+        started_harness = True
+    summary: dict = {"scenario": scenario}
+    daemon = None
+    try:
+        p = poll(h)
+        if p["state"] != "idle":
+            h.rcon("ap_end", {"run_id": p["run_id"], "reason": "e2e_cleanup"})
+        extra_env: dict = {}
+        if scenario == "chop":
+            objective = CHOP_OBJECTIVE
+            summary["setup"] = setup_chop(h)
+            claude_bin = None  # the real `claude`
+        else:
+            objective = "e2e: take back mid-walk"
+            scen = E2E_DIR / "take_back-scenario.json"
+            summary["setup"] = setup_take_back(h, scen)
+            extra_env["FAKE_CLAUDE_SCENARIO"] = str(scen)
+            claude_bin = fake_claude_bin()
+        wood0 = h.rcon("dev_state", {}).get("wood", 0)
+
+        daemon = Daemon(h, E2E_DIR / f"daemon-{scenario}.log", claude_bin, extra_env)
+        daemon.wait_polling()
+        t0 = time.monotonic()
+        r = h.rcon("dev_take_over", {"objective": objective})
+        if not r.get("ok"):
+            raise RuntimeError(f"dev_take_over failed: {r}")
+        run_id = r["run_id"]
+        tick0 = poll(h)["tick"]
+        run_dir = find_run_dir(run_id)
+        timeline = run_dir / "timeline.jsonl"
+        summary.update(run_id=run_id, run_dir=str(run_dir), objective=objective)
+
+        pressed, capped = None, None
+        end_entry = None
+        while True:
+            entries = read_jsonl(timeline)
+            calls = [e for e in entries if e.get("kind") == "tool_call"]
+            end_entry = next((e for e in entries if e.get("kind") == "run_end"), None)
+            p = poll(h)
+            if end_entry and p["state"] == "idle":
+                break
+            wall = time.monotonic() - t0
+            if pressed is None and p["state"] == "running":
+                cmd = p.get("command") or {}
+                if scenario == "take_back" and cmd.get("kind") == "walk_to" \
+                        and cmd.get("status") == "running":
+                    time.sleep(1.0)  # a second into the walk
+                    pressed = {"at_wall_s": round(time.monotonic() - t0, 1),
+                               "state": h.rcon("dev_state", {})}
+                    h.rcon("dev_press_input", {})
+                elif wall > max_wall_s or len(calls) > max_calls:
+                    capped = {"wall_s": round(wall, 1), "tool_calls": len(calls)}
+                    pressed = {"at_wall_s": round(wall, 1), "cap": True}
+                    h.rcon("dev_press_input", {})
+            if wall > max_wall_s + 120:
+                raise RuntimeError(f"run did not end {wall:.0f}s after take over\n{daemon.log()}")
+            if daemon.proc.poll() is not None:
+                raise RuntimeError(f"daemon exited mid-run:\n{daemon.log()}")
+            time.sleep(0.5)
+        wall_s = time.monotonic() - t0
+        p_end = poll(h)
+        after = h.rcon("dev_state", {})
+        if pressed and not pressed.get("cap"):
+            pressed["after"] = {"position": after["position"],
+                                "walking": after["walking_state"].get("walking")}
+
+        entries = read_jsonl(timeline)
+        calls = [e for e in entries if e.get("kind") == "tool_call"]
+        init = next((e for e in entries if e.get("kind") == "claude_init"), {})
+        setup = json.loads((run_dir / "setup.json").read_text())
+        mines = [c for c in calls if c.get("tool") == "mine"
+                 and (c.get("result") or {}).get("status") == "finished"]
+        trees_left = h.rcon("dev_find", {"what": "trees", "n": 20, "radius": 30})["trees"]
+        gone = [m for m in mines if not any(
+            t["name"] == (m["args"] or {}).get("name", t["name"])
+            and dist(t["position"], m["args"]) < 0.1
+            for t in trees_left if "x" in (m.get("args") or {}))]
+        summary.update(
+            wall_s=round(wall_s, 1), game_ticks=p_end["tick"] - tick0,
+            action_ticks=sum(((c.get("result") or {}).get("report") or {}).get("ticks") or 0
+                             for c in calls if isinstance((c.get("result") or {}).get("report"),
+                                                          dict)),
+            claude_init={"model": init.get("model"),
+                         "claude_code_version": init.get("claude_code_version"),
+                         "tools": init.get("tools"),
+                         "mcp_servers": [(s.get("name"), s.get("status"))
+                                         for s in init.get("mcp_servers") or []],
+                         "permission_mode": init.get("permission_mode")},
+            tool_calls=[summarise_call(c) for c in calls],
+            run_end={k: end_entry.get(k) for k in ("reason", "exit_code", "objective_complete",
+                                                  "gave_up")},
+            final_message_starts_with=((end_entry.get("last_result") or "")[:20] or None),
+            transcript=transcript_counts(run_dir / "transcript.jsonl"),
+            setup_seed=setup.get("seed"), extra_mods=setup.get("extra_mods"),
+            wood_gained=after.get("wood", 0) - wood0, take_back=pressed, capped=capped,
+            final_poll={"state": p_end["state"], "paused": p_end["paused"]})
+
+        actions = [c for c in calls if c.get("tool") in ("walk_to", "mine", "continue_command",
+                                                          "cancel")]
+        checks = {
+            "init_tools_only_factorio": bool(init.get("tools")) and all(
+                str(t).startswith("mcp__factorio__") for t in init["tools"]),
+            "every_action_has_why": all(isinstance(c.get("why"), str) and c["why"].strip()
+                                        for c in actions),
+            "seed_matches": setup.get("seed") == MAP_SEED,
+            "back_to_idle_unpaused": p_end["state"] == "idle" and p_end["paused"] is False,
+        }
+        if scenario == "chop":
+            used = {c.get("tool") for c in calls}
+            checks.update({
+                "called_observe_scan_walk_mine": {"observe_self", "scan", "walk_to",
+                                                  "mine"} <= used,
+                "tree_gone": bool(mines) and len(gone) == len(mines),
+                "wood_gained": after.get("wood", 0) > wood0,
+                "objective_complete": bool(end_entry.get("objective_complete")),
+                "ended_claude_finished": end_entry.get("reason") == "claude_finished",
+                "not_capped": capped is None,
+            })
+        else:
+            walk = next((c for c in calls if c.get("tool") == "walk_to"), None)
+            checks.update({
+                "ended_take_back": end_entry.get("reason") == "take_back",
+                "pressed_mid_walk": bool(pressed),
+                "walk_interrupted_or_cut": walk is None or (
+                    (walk.get("result") or {}).get("status") == "interrupted"),
+                "stopped_short_of_goal": bool(pressed) and dist(
+                    after["position"], summary["setup"]["goal"]) > 5,
+                "not_walking_after": not after["walking_state"].get("walking"),
+            })
+        summary["checks"] = checks
+        summary["ok"] = all(checks.values())
+        return summary
+    finally:
+        if daemon is not None:
+            summary["daemon_exit"] = daemon.stop()
+            log = daemon.log()
+            summary["daemon_warnings"] = [ln.split(": ", 1)[-1] for ln in log.splitlines()
+                                          if " WARNING " in ln or " ERROR " in ln]
+        if started_harness:
+            h.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("scenario", choices=["chop", "take_back"])
+    ap.add_argument("--max-wall-s", type=float, default=600)
+    ap.add_argument("--max-calls", type=int, default=40)
+    a = ap.parse_args(argv)
+    summary = run(a.scenario, a.max_wall_s, a.max_calls)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0 if summary.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

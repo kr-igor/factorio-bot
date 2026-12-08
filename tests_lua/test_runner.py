@@ -245,7 +245,7 @@ def test_player_less_test_character_through_the_test_interface():
     assert r.status("c1")["status"] == "finished"
     s = r.invoke("ap_observe_self")
     assert s["position"] == {"x": 0, "y": 0} and s["alive"] is True
-    assert s["reach"] == {"build": 10, "mine": 10, "resource": 2.7}
+    assert s["reach"] == {"build": 10, "mine": 2.7, "resource": 2.7}
 
 
 def test_no_character_at_all_refuses_act():

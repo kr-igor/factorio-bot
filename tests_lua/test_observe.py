@@ -45,8 +45,18 @@ def test_self_reports_protocol_fields(lua_mod, observe):
     assert s["inventory"] == {"wood": 4, "iron-plate": 8, "iron-plate@rare": 2}
     assert s["cursor"] == {"name": "wood", "count": 3}
     assert s["crafting_queue"] == [{"recipe": "iron-gear-wheel", "count": 2}]
-    assert s["reach"] == {"build": 10, "mine": 10, "resource": 2.7}
+    assert s["reach"] == {"build": 10, "mine": 2.7, "resource": 2.7}
     assert s["tick"] == 1000
+
+
+def test_mine_reach_is_the_hand_mining_reach(lua_mod, observe):
+    # reach_distance (10) is how far the character reaches to build and open things; trees,
+    # rocks and resources are mined by hand only within resource_reach_distance (2.7): the
+    # game's can_reach_entity refused a tree ~3.3 tiles away (end-to-end run, 2026-12-08).
+    p = make_player(lua_mod)
+    p.character.reach_distance, p.character.resource_reach_distance = 10, 3.5
+    s = lua_mod.to_py(observe.self(p))
+    assert s["reach"]["mine"] == 3.5 and s["reach"]["resource"] == 3.5
 
 
 def test_self_without_character(lua_mod, observe):

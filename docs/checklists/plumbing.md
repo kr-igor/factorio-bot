@@ -183,3 +183,86 @@ Expected: nothing happens on screen, the game stays paused; the status is `block
 `out_of_reach` and `report.ticks` 0.
 
 Observed:
+
+## Part three — end to end, Claude playing (Task 10)
+
+The test server already runs this end to end with the real Claude Code
+(`ingame/e2e.py chop`, results in `docs/superpowers/specs/2026-12-08-assumption-check-results.md`,
+"End-to-end on the test server"): Take over → the companion starts the run → Claude calls
+`observe_self`, `scan`, `walk_to`, `mine` with a `why` each → the tree is gone → `OBJECTIVE
+COMPLETE` → the run ends `claude_finished` and the game is back to idle; and a take-back key
+mid-walk ends the run `take_back` (`ingame/e2e.py take_back`). There, though, the character has no
+player, the buttons are pressed over RCON and nobody watches. What only you can check: your
+client, your own buttons and keys, and what it looks like while Claude plays.
+
+### Setup (once)
+
+1. **Quit Factorio.**
+2. **The real mod in, the spike mod out.** If part one's link is not there yet:
+   ```bash
+   ln -s "$PWD/mod/claude-autopilot" "$HOME/Library/Application Support/factorio/mods/claude-autopilot"
+   ```
+   (from the repo root). Start Factorio → Mods: **on**: `Claude Autopilot`, base, space-age,
+   quality, elevated-rails, recycler. **Off**: `Autopilot assumption-check spike`,
+   AutoSwitchTechs (it picks research on its own), canal-excavator, flib, and anything else.
+   Never enable `autopilot-devtools` here (it is the test server's mod and isn't in your mods
+   folder anyway). Confirm and let the game restart.
+3. **RCON:** already on from the assumption check (`config.ini`: `local-rcon-socket=127.0.0.1:27015`
+   and the password in `~/.local/share/claude-autopilot/rcon-password`; `scripts/setup-mac.sh`
+   sets both if not).
+4. **Claude login:** the isolated config dir is logged in already (the assumption check used
+   it). If not: `CLAUDE_CONFIG_DIR=~/.local/share/claude-autopilot/claude-config claude`, then
+   `/login`, `/exit`.
+
+When you are done with all the checklists and want your own mods back: quit Factorio, run
+`spike/install.sh --undo` (restores the mod list saved before the assumption check and removes
+the spike link), and `rm "$HOME/Library/Application Support/factorio/mods/claude-autopilot"` if
+you don't want the autopilot mod either.
+
+### 12. Claude walks to a tree and chops it
+
+Steps:
+1. In a terminal: `cd companion && uv run python -m autopilot`. Leave it running; it logs
+   `companion polling 127.0.0.1:27015 ...` (and `game unreachable` until the game is up; that's
+   fine).
+2. Factorio: Multiplayer → Host new game → Freeplay (peaceful is fine). Walk to somewhere a tree
+   is within about 30 tiles, if your start has none that close.
+3. Open the Autopilot frame, type `Walk to the nearest tree and chop it down`, click **Take
+   over**. Keep your hands off W/A/S/D, the mouse buttons and Space until the run ends.
+
+Expected:
+- The game pauses on the click. Within a second or two the state line reads `Claude is playing
+  (running)...` and the companion logs `run <dir>: Claude Code playing`.
+- Nothing moves for a while (Claude thinks while the game is paused: `observe_self`, `scan`,
+  notes). On the test server the first action came about 20–40 s after Take over.
+- Then the game runs only while your character walks: at normal walking speed, straight or
+  along gentle turns, to next to a tree, and pauses again when it arrives. Then it chops that
+  tree: the mining bar and sound for about a second (dead trees 0.5 s, others ~1–2 s), the tree
+  falls, wood appears in your inventory, and the game pauses again.
+- After a last check Claude ends: the companion logs `Claude Code finished` and `run <dir>
+  ended: claude_finished`; the game unpauses, the frame is back to `Idle` with **Take over**, and
+  you have your character back.
+- In `~/.local/share/claude-autopilot/runs/<UTC time>-run-<tick>-1/`: `timeline.jsonl` has a
+  `claude_init` entry listing only `mcp__factorio__*` tools, a `tool_call` per tool used (each
+  `walk_to` / `mine` with a non-empty `why`), and a `run_end` with `reason: "claude_finished"`
+  and `objective_complete: true`; `setup.json`'s `seed` is your map's seed (`/seed` in chat... or
+  Map settings), `extra_mods` is absent or empty (if it lists mods, they were still on).
+
+Observed (whether the walk and chop looked like a player's, how long Claude thought before
+acting, anything odd on screen):
+
+### 13. W during the walk takes back
+
+Steps: as item 12, but with an objective that walks far, e.g. `Walk 60 tiles east`, from open
+ground. As soon as your character starts walking, press **W** once.
+
+Expected: your character stops on the spot (it doesn't keep walking east), the game keeps
+running and you have control. Within about a second the companion logs `run <dir> ended:
+take_back`; the frame is back to `Idle`. The run's `timeline.jsonl` ends with the `walk_to`
+`tool_call` showing `status: "interrupted"`, `reason: "take_back"`, then a `run_end` with
+`reason: "take_back"`. Claude's process is gone (the companion killed it; no `claude` left
+running for that run).
+
+Observed:
+
+Then stop the companion with Ctrl-C (it logs nothing about a run: none is live).

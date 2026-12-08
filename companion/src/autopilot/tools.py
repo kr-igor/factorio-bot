@@ -288,9 +288,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     ) -> str:
         """Mine a tree, rock or resource by hand, at hand-mining speed. Identify it by
         unit_number (from scan) or by x, y and name (trees and rocks have no unit_number: use
-        their position and name from scan). It must be within your mining reach
-        (see observe_self): walk_to it first, or the result is blocked / out_of_reach and
-        nothing happens. The game runs while you mine and pauses when mining ends. Same result
+        their position and name from scan). It must be within your mining reach (reach.mine in
+        observe_self, a few tiles): walk_to about 1 tile from it first, or the result is
+        blocked / out_of_reach and nothing happens. The game runs while you mine and pauses when mining ends. Same result
         statuses as walk_to; on yielded, call continue_command."""
         args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name,
                 "count": count}

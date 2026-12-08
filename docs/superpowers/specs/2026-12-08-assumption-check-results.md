@@ -236,3 +236,36 @@ None to the design's approach: every risky assumption holds on 2.1.25. Changes t
   verify after (item 4).
 - Target is Factorio 2.1 (mods declare `factorio_version: "2.1"`; 2.1 adds the built-in
   `recycler` mod and moved `mining_progress` onto LuaControl).
+
+## End-to-end on the test server
+
+Run 2026-12-08 with `ingame/e2e.py` on the in-game test server (Factorio 2.1.25, seed 1234567;
+the character has no player, Take over and keys go through `autopilot-devtools`). Runs are kept
+under `~/.local/share/claude-autopilot/ingame/runs/`, separate from real runs.
+
+**`chop`, with the real Claude Code** (claude-opus-5-5 by account default, Claude Code 2.1.339).
+Objective "Walk to the nearest tree and chop it down". 19 s wall time, 9 turns, 10 tool calls,
+151 game ticks of play:
+- `claude_init` listed exactly the eight `mcp__factorio__*` tools.
+- `observe_self`, `scan`, `notes_write` (a plan), then `walk_to (43, -45.4)` "Get within mining
+  reach of the nearest tree" → finished, 11.1 tiles in 77 ticks.
+- `mine` the dead tree at (45.875, -45.375) from 3.9 tiles → **blocked `out_of_reach`**.
+- Claude read the reason and `walk_to (44.5, -45.4)` "Move closer ... since mining reported
+  out_of_reach" → finished; `mine` → finished in 61 ticks, +2 wood; `observe_self`; ended with
+  `OBJECTIVE COMPLETE`. The daemon ended the run `claude_finished`, `objective_complete: true`;
+  the game went back to idle. `setup.json` seed 1234567, `extra_mods: [autopilot-devtools]`
+  (expected on the test server).
+
+**Finding → fixed:** `observe_self` reported `reach.mine` as `reach_distance` (10), but the game
+only lets a character hand-mine trees, rocks and resources within `resource_reach_distance`
+(2.7, plus the target's size); the spike data agrees (trees at ≤2.5 tiles reachable, ≥3.5 not).
+`reach.mine` now reports `resource_reach_distance`, the system prompt and the `mine` tool
+description tell Claude to walk to about 1 tile from the target, and an in-game test checks that
+`reach.mine` matches what `mine` accepts.
+
+**`take_back`, with `tests/fake_claude.py`** (no usage): `observe_self`, then a long `walk_to`;
+the take-back key pressed while the walk ran → the call returned `interrupted / take_back`, the
+daemon killed the Claude process and ended the run `take_back`, game unpaused and idle.
+
+Still for the player (`docs/checklists/plumbing.md`, part three): the same with their own client
+attached, their own button and W key, and how it looks on screen.

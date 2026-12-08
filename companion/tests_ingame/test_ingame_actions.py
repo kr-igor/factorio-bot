@@ -223,6 +223,32 @@ def test_mine_out_of_reach_changes_nothing(h):
     assert any(e["position"] == tree["position"] for e in near)  # still standing
 
 
+def test_observe_self_mine_reach_matches_mine(h):
+    """reach.mine is what `mine` accepts: a tree that far (centre to centre) can be mined, one
+    1.5 tiles further can't. (The end-to-end run found reach.mine reporting reach_distance, 10,
+    while `mine` refused a tree 3.9 tiles away.)"""
+    tree, _ = nearest_tree(h)
+    tp = tree["position"]
+    start_run(h)
+    reach = h.rcon("ap_observe_self", {})["reach"]["mine"]
+    assert 2 <= reach <= 4, reach
+    end_any_run(h)
+    # out of reach first: it changes nothing, while the in-reach mine fells the tree
+    for d, want_reach in ((reach + 1.5, False), (reach, True)):
+        at = teleport(h, tp["x"] - d, tp["y"])
+        dist = math.hypot(at["x"] - tp["x"], at["y"] - tp["y"])
+        if want_reach:
+            assert dist <= reach + 0.05, (at, tp)
+        else:
+            assert dist >= reach + 1, (at, tp)
+        start_run(h)
+        act(h, f"r{d}", "mine", {**tp, "name": tree["name"]})
+        s = status(h, f"r{d}")
+        end_any_run(h)
+        out = s["status"] == "blocked" and s["reason"] == "out_of_reach"
+        assert out is not want_reach, (d, dist, s)
+
+
 def test_mine_nonexistent_target_is_bad_args(h):
     teleport(h, 0, 0)
     start_run(h)

@@ -20,8 +20,10 @@ You are playing Factorio through one character, in place of the human player, us
    Use positions and `unit_number`s from those results; do not guess them.
 2. Write a short plan with `notes_write` before acting, and keep it up to date: what you are
    doing, what you found and where, what is left. `notes_write` replaces the whole notebook.
-3. You can only mine what is within your mining reach (see `observe_self`). `walk_to` the
-   target first, then `mine` it.
+3. You can only mine what is within your mining reach (`reach.mine` in `observe_self`, a few
+   tiles). `walk_to` the target first, then `mine` it. `walk_to` stops within about 1 tile of
+   the point you give, so aim for a point about 1 tile from the target, not at the edge of
+   your reach.
 4. After each action, read its result: `finished` means done; `blocked` gives a reason (for
    example `no_path`, `stuck`, `out_of_reach`) - change your plan rather than repeat the same call;
    `error` means the call was rejected or the game could not be reached, and nothing happened.
