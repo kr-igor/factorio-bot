@@ -70,9 +70,10 @@ one JSON line each:
 - `dev_teleport {x, y}` → moves the **test character** to the nearest free spot (test set-up only)
 - `dev_state` → the test character's position, walking/mining state, `mining_progress`,
   `selected`, wood count
-- `dev_find {what=trees|water|open, radius?, n?, length?}` → nearest trees (with wood and
-  mining_time), a water tile deep in a lake plus the nearest dry spot, or a start with a clear strip
-  `length` tiles east
+- `dev_find {what=trees|water|open|shore_line, radius?, n?, length?, dry?, wet?}` → nearest trees
+  (with wood and mining_time), a water tile deep in a lake plus the nearest dry spot, a start with a
+  clear strip `length` tiles east, or a straight line `from` → `to` of `dry` free dry tiles then
+  `wet` water tiles (`first_water`: the first water tile)
 - `dev_place {name, positions}` / `dev_remove {unit_numbers}` → place / remove obstacles (walls)
 - `dev_try_place {name, x, y, direction?, item?, create?, consume?, require_checks?, opts?}` →
   placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
@@ -85,7 +86,7 @@ one JSON line each:
   output / chest, or wherever `entity.insert` puts them), and its contents (test set-up for
   `pickup`)
 - `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
-  entities at a spot), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
+  entities at a spot; electric poles list `copper`, the poles their wire reaches), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
   (shore spots where an offshore pump passes the manual check, per direction)
 - `dev_run_ticks {ticks}` → unpauses for `ticks` game ticks, then pauses again (smelting between
   commands; there is no `wait` action yet); returns `{tick, until}` at once, poll `dev_ping`

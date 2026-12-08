@@ -11,7 +11,8 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "pickup",
+ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
+             "pickup",
              "insert", "take", "configure", "set_research",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
@@ -399,6 +400,92 @@ async def test_place_blocked_reasons_pass_through(tools, fake_game, reason):
     r = await tools.call("place", {"item": "stone-furnace", "x": 3, "y": 0, "why": "w"})
     assert (r["status"], r["reason"]) == ("blocked", reason)
     assert r["report"]["detail"] == "why"
+
+
+# ------------------------------------------------------------------ place_line
+
+async def test_place_line_schema(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    schema = listed["place_line"].input_schema
+    assert set(schema["required"]) == {"item", "from", "to", "why"}
+    assert set(schema["properties"]) == {"item", "from", "to", "why", "direction"}
+    assert schema["additionalProperties"] is False
+    d = listed["place_line"].description
+    assert "WALKS" in d and "spacing" in d and "remaining" in d
+
+
+LINE = {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 2}}
+
+
+@pytest.mark.parametrize("args", [
+    LINE,                                                             # no why
+    {**LINE, "why": "  "},
+    {**LINE, "item": "Transport Belt", "why": "w"},
+    {**LINE, "from": None, "why": "w"},
+    {**LINE, "from": [1, 2], "why": "w"},
+    {**LINE, "from": {"x": 1}, "why": "w"},
+    {**LINE, "from": {"x": 1, "y": 2, "z": 0}, "why": "w"},
+    {**LINE, "to": {"x": "5", "y": 2}, "why": "w"},
+    {**LINE, "to": {"x": True, "y": 2}, "why": "w"},
+    {**LINE, "to": {"x": 5, "y": 7}, "why": "w"},                     # diagonal
+    {**LINE, "direction": "up", "why": "w"},
+    {**LINE, "why": "w", "count": 3},
+])
+async def test_place_line_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("place_line", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "place_line"
+
+
+async def test_place_line_finishes_lists_normalised_and_recorded(tools, fake_game, run):
+    fake_game.inventory["transport-belt"] = 10
+    fake_game.set_outcome("place_line", "finished", None, ticks=5)
+    r = await tools.call("place_line", {**LINE, "why": "belt from the drills to the furnaces"})
+    assert r["status"] == "finished", r
+    rep = r["report"]
+    assert [p["position"]["x"] for p in rep["placed"]] == [1, 2, 3, 4, 5]
+    assert all(p["direction"] == "east" for p in rep["placed"])
+    assert rep["remaining"] == [] and rep["walks"] == []        # {} from the game -> []
+    assert fake_game.acts == [("place_line", {"item": "transport-belt", "from": {"x": 1, "y": 2},
+                                              "to": {"x": 5, "y": 2}})]
+    assert fake_game.inventory["transport-belt"] == 5
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "place_line" and e["why"] == "belt from the drills to the furnaces"
+    assert e["tick_after"] is not None
+
+
+async def test_place_line_direction_passes(tools, fake_game):
+    fake_game.set_outcome("place_line", "finished", None, ticks=3)
+    r = await tools.call("place_line", {**LINE, "direction": "north", "why": "w"})
+    assert r["status"] == "finished"
+    assert fake_game.acts[-1][1]["direction"] == "north"
+
+
+@pytest.mark.parametrize("reason", ["no_item", "out_of_reach", "cannot_place"])
+async def test_place_line_blocked_reports_placed_and_remaining(tools, fake_game, reason):
+    fake_game.set_outcome("place_line", "blocked", reason, ticks=4, report={
+        "placed": [{"name": "transport-belt", "position": {"x": 1.5, "y": 2.5},
+                    "direction": "east", "unit_number": 7}],
+        "remaining": [{"x": 2.5, "y": 2.5}], "walks": {}, "walked": 0,
+        "failed": {"position": {"x": 2.5, "y": 2.5}, "reason": reason, "detail": "water"},
+        "detail": "water", "ticks": 4})
+    r = await tools.call("place_line", {**LINE, "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", reason)
+    rep = r["report"]
+    assert len(rep["placed"]) == 1 and rep["remaining"] == [{"x": 2.5, "y": 2.5}]
+    assert rep["walks"] == [] and rep["failed"]["detail"] == "water"
+
+
+async def test_place_line_yields_at_the_cap_and_continues(tools, fake_game, settings):
+    settings.action_cap_s = 0.2
+    fake_game.set_outcome("place_line", "running", None, ticks=None)
+    r = await tools.call("place_line", {**LINE, "why": "a long belt"})
+    assert r["status"] == "yielded" and fake_game.paused
+    r = await tools.call("continue_command", {"why": "keep laying the belt"})
+    assert r["status"] == "yielded"
+    assert any(e["event"] == "continued" for e in r["events"])
 
 
 # ------------------------------------------------------------------ pickup

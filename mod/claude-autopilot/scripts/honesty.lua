@@ -83,6 +83,11 @@
 --     and power; setting it changes nothing else. Works while paused (measured).
 -- 12. events.lua reads only (on_research_finished, on_built_entity / script_raised_built,
 --     on_entity_died, player.get_alerts); it changes nothing.
+-- 13. actions/place_line.lua writes nothing itself: it runs walk.lua's steps (item 1: the
+--     character walks at walking speed along a path the game finds, never teleported) until the
+--     next tile is within build reach and the character is not standing on it (in_the_way below),
+--     then place.lua's start / tick for that one tile (item 4, or the player path), at most one
+--     tile per game tick. Every check is place's (can_place), made again for each tile.
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -180,6 +185,20 @@ function honesty.reach_build(ctl, entity_name, position, direction)
   if box == nil then return nil, nil end
   local d = honesty.box_distance(ctl.position, box)
   return d <= ctl.build_distance, d
+end
+
+-- Is the character standing where `entity_name` would go (its collision box overlaps the snapped
+-- collision box)? The game's manual placement check refuses a pipe, wall, pole or furnace on the
+-- character (measured 2.1.25: only a belt is allowed, and a belt then carries the character), so a
+-- player steps aside first. place_line walks aside when this is true; it never moves the
+-- character any other way. Returns true / false (false for an unknown entity).
+function honesty.in_the_way(ctl, entity_name, position, direction)
+  local _, box = honesty.snap(entity_name, position, direction)
+  if box == nil then return false end
+  local cb = ctl.prototype.collision_box
+  local p = ctl.position
+  return p.x + cb.left_top.x < box.right_bottom.x and p.x + cb.right_bottom.x > box.left_top.x and
+         p.y + cb.left_top.y < box.right_bottom.y and p.y + cb.right_bottom.y > box.left_top.y
 end
 
 -- Open / insert / take reach: the game's own LuaControl.can_reach_entity ("can a given entity be

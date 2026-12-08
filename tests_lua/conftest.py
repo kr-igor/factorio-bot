@@ -1019,6 +1019,7 @@ world.surface = {
     if world.cannot_place then return false end
     return world.blocker(spec.name, spec.position, spec.direction or 0) == nil
   end,
+  -- world.water["x,y"] (tile left-top corner) = true: a water tile; nothing is built there
   -- create_entity as on 2.1.25: checks nothing; an entity of the same fast_replaceable_group at
   -- the spot makes it return nil unless fast_replace (then the old one goes, and its item goes to
   -- `character` when given). world.create_returns_nil forces nil. Calls kept in world.creates.
@@ -1039,6 +1040,7 @@ world.surface = {
   end,
 }
 world.place_checks = {}
+world.water = {}
 world.spilled = {}
 -- surface.spill_item_stack{position, stack, ...}: the items go on the ground (kept in world.spilled)
 world.surface.spill_item_stack = function(spec)
@@ -1066,6 +1068,16 @@ function world.blocker(name, pos, dir)
   local box = box_at(name, pos)
   local group = prototypes.entity[name].fast_replaceable_group
   local replace = nil
+  if world.water[math.floor(pos.x) .. "," .. math.floor(pos.y)] then return "water" end
+  -- measured 2.1.25: everything but a belt is refused on the character
+  local c = world.character
+  if c and c.valid and prototypes.entity[name].type ~= "transport-belt" then
+    local cb = c.prototype.collision_box
+    local cbox = { left_top = { x = c.position.x + cb.left_top.x, y = c.position.y + cb.left_top.y },
+                   right_bottom = { x = c.position.x + cb.right_bottom.x,
+                                    y = c.position.y + cb.right_bottom.y } }
+    if overlaps(cbox, box) then return c end
+  end
   for _, e in ipairs(world.entities) do
     if e.valid and e.type ~= "item-entity" and overlaps(e.selection_box, box) then
       if group and e.prototype.fast_replaceable_group == group and e.position.x == pos.x and
@@ -1208,7 +1220,15 @@ prototypes = { entity = {
   ["tree-07-stump"] = proto("corpse", 1, 1, { 0, 0 }, { 0, 0 }),
   ["item-on-ground"] = proto("item-entity", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
   ["character"] = proto("character", 1, 1, { -0.2, -0.2 }, { 0.2, 0.2 }),
+  ["pipe"] = proto("pipe", 1, 1, { -0.29, -0.29 }, { 0.29, 0.29 }),
+  ["stone-wall"] = proto("wall", 1, 1, { -0.29, -0.29 }, { 0.29, 0.29 }),
+  ["small-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
+  ["medium-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
 }, item = {} }
+-- LuaEntityPrototype.get_max_wire_distance(quality?) as on 2.1.25
+for name, d in pairs({ ["small-electric-pole"] = 7.5, ["medium-electric-pole"] = 9 }) do
+  prototypes.entity[name].get_max_wire_distance = function() return d end
+end
 for name, p in pairs(prototypes.entity) do p.name = name end
 prototypes.entity["assembling-machine-1"] = proto("assembling-machine", 3, 3, { -1.2, -1.2 },
                                                  { 1.2, 1.2 })
@@ -1220,7 +1240,8 @@ prototypes.entity["burner-inserter"].name = "burner-inserter"
 prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
 prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
 for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",
-                     "boiler", "offshore-pump", "fast-transport-belt" }) do
+                     "boiler", "offshore-pump", "fast-transport-belt", "pipe", "stone-wall",
+                     "small-electric-pole", "medium-electric-pole" }) do
   local ep = prototypes.entity[n]
   prototypes.item[n] = { name = n, stack_size = (n:find("belt") and 100) or 50, place_result = ep }
   ep.items_to_place_this = { { name = n, count = 1 } }
@@ -1228,8 +1249,11 @@ end
 for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wood = 100,
                           stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1,
                           ["copper-plate"] = 100, ["copper-cable"] = 200, ["electronic-circuit"] = 200,
-                          pipe = 100 }) do
-  prototypes.item[name] = { name = name, stack_size = size }
+                          pipe = 100, ["stone-wall"] = 100, ["small-electric-pole"] = 50,
+                          ["medium-electric-pole"] = 50 }) do
+  local it = prototypes.item[name] or { name = name }
+  it.stack_size = size
+  prototypes.item[name] = it
 end
 """
 

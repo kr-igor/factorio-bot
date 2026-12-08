@@ -18,6 +18,7 @@ runner.register("insert", transfer.insert)
 runner.register("take", transfer.take)
 runner.register("configure", require("scripts.actions.configure"))
 runner.register("set_research", require("scripts.actions.research"))
+runner.register("place_line", require("scripts.actions.place_line"))
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",

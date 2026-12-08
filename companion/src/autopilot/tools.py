@@ -38,8 +38,8 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-                "set_research", "continue_command", "cancel")
+ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "pickup", "insert", "take",
+                "configure", "set_research", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
@@ -141,6 +141,20 @@ def _unit_number(args: dict) -> int:
     return unit
 
 
+def _position(args: dict, key: str) -> dict[str, float]:
+    """A required {x, y} object of finite numbers (place_line's from / to)."""
+    p = args.get(key)
+    if p is None:
+        raise ArgError("bad_args", f"{key} is required: a position {{\"x\": ..., \"y\": ...}}")
+    if not isinstance(p, dict) or set(p) != {"x", "y"}:
+        raise ArgError("bad_args", f"{key} must be an object with exactly x and y, got {p!r}")
+    for k in ("x", "y"):
+        if not _is_number(p[k]):
+            raise ArgError("bad_args", f"{key}.{k} must be a finite number (not a string), "
+                           f"got {p[k]!r}")
+    return {"x": p["x"], "y": p["y"]}
+
+
 def _item(args: dict, key: str, *, required: bool) -> str | None:
     if not _given(args, key):
         if required:
@@ -175,7 +189,7 @@ class FactorioServer(MCPServer):
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
-            "place": self._place, "pickup": self._pickup,
+            "place": self._place, "place_line": self._place_line, "pickup": self._pickup,
             "insert": self._insert, "take": self._take,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research,
@@ -324,6 +338,31 @@ class FactorioServer(MCPServer):
             game_args["entity"] = entity
         return self._action_result(await self.game.run_command(
             protocol.PLACE, game_args, **self._wait_kwargs()))
+
+    async def _place_line(self, args: dict) -> dict:
+        item = args.get("item")
+        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+            raise ArgError("bad_args", f"item must be an item name like \"transport-belt\" "
+                           f"(lowercase, dashes), got {item!r}")
+        start, end = _position(args, "from"), _position(args, "to")
+        # (the mod snaps to the grid and decides; points a tile or more apart on both axes are
+        # diagonal whatever the entity's size)
+        if abs(start["x"] - end["x"]) >= 1 and abs(start["y"] - end["y"]) >= 1:
+            raise ArgError("bad_args", "the line must be straight: from and to must share x or "
+                           "y (an L-shaped line is two place_line calls)")
+        game_args: dict[str, Any] = {"item": item, "from": start, "to": end}
+        if _given(args, "direction"):
+            direction = args["direction"]
+            if direction not in DIRECTIONS:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                               f"got {direction!r}")
+            game_args["direction"] = direction
+        result = self._action_result(await self.game.run_command(
+            protocol.PLACE_LINE, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "placed", "remaining", "walks")
+        return result
 
     async def _pickup(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. stone-furnace")
@@ -564,6 +603,40 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
                                                      if v is not None}))
 
+    async def place_line(
+        item: Annotated[str, Field(description="transport-belt (or fast-/express-), pipe, "
+                                               "stone-wall, small-electric-pole or "
+                                               "medium-electric-pole, from your inventory.")],
+        from_: Annotated[dict[str, float], Field(
+            alias="from", description="First tile of the line: {\"x\": ..., \"y\": ...}.")],
+        to: Annotated[dict[str, float], Field(
+            description="Last tile: {\"x\": ..., \"y\": ...}; same x or same y as from "
+                        "(straight lines only).")],
+        why: Why,
+        direction: Annotated[str | None, Field(
+            description="Belts only: north, east, south or west; default: along the line, from "
+                        "`from` towards `to`.")] = None,
+    ) -> str:
+        """Build a straight line of belts, pipes, walls or electric poles from `from` to `to`,
+        in order, as a player dragging the cursor along it does: one tile per game tick, each
+        with the same checks as place. Your character WALKS along beside the line (at walking
+        speed, along a path the game finds) whenever the next tile is out of build reach or
+        under it; the game runs meanwhile and pauses when the command ends. Belts, pipes and
+        walls go on every tile; belts face along the line unless you give direction. Poles go
+        every report.spacing tiles (their wire reach rounded down: 7 for small, 9 for medium),
+        with one at each end, so each pole connects to the one before it (report.connected).
+        You must hold enough for the whole line first (report.need / have), else blocked /
+        no_item and nothing is built: craft first. It stops at the first tile it cannot build
+        and never skips one: blocked with reason cannot_place (water, a tree, rock or building
+        in the way), out_of_reach (no path to walk near it), no_item; report.placed lists what
+        was built ({name, position, direction, unit_number}), report.remaining the positions
+        not built, report.failed the tile and why, report.walked the tiles walked.
+        interrupted (take_back, damaged, ...) keeps what was built (same report); yielded:
+        call continue_command. For one building use place; an L-shaped line is two calls."""
+        args = {"item": item, "from": from_, "to": to, "why": why, "direction": direction}
+        return dumps(await server.dispatch("place_line", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
     async def pickup(
         why: Why,
         unit_number: Annotated[int | None, Field(
@@ -720,7 +793,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, research, walk_to, mine, craft, place, pickup, insert, take,
+    return [observe_self, scan, research, walk_to, mine, craft, place, place_line, pickup,
+            insert, take,
             configure, set_research, continue_command, cancel,
             notes_read, notes_write]
 

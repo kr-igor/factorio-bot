@@ -39,7 +39,7 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research")
+         "set_research", "place_line")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -488,6 +488,35 @@ class FakeGame:
                                                 "direction": args.get("direction", "north"),
                                                 "unit_number": unit})
             cmd["report"].setdefault("path", "fallback")
+        elif kind == "place_line" and isinstance(args.get("item"), str):
+            # every tile from `from` to `to` (no snapping, no pole spacing); the character ends
+            # beside the last tile. Empty lists come back as {} as from the real game.
+            item, a, b = args["item"], args.get("from") or {}, args.get("to") or {}
+            if not all(_num(p.get(k)) for p in (a, b) for k in ("x", "y")):
+                return
+            dx = (b["x"] > a["x"]) - (b["x"] < a["x"])
+            dy = (b["y"] > a["y"]) - (b["y"] < a["y"])
+            n = int(max(abs(b["x"] - a["x"]), abs(b["y"] - a["y"]))) + 1
+            direction = args.get("direction") or {(1, 0): "east", (-1, 0): "west",
+                                                  (0, 1): "south"}.get((dx, dy), "north")
+            placed = []
+            for i in range(n):
+                unit = max([e.get("unit_number", 0) for e in self.entities] + [100]) + 1
+                pos = {"x": a["x"] + dx * i, "y": a["y"] + dy * i}
+                self.entities.append({"unit_number": unit, "name": item, "type": "building",
+                                      "position": pos, "direction": direction})
+                placed.append({"name": item, "position": pos, "direction": direction,
+                               "unit_number": unit})
+            self.inventory[item] = self.inventory.get(item, 0) - n
+            self.position = {"x": b["x"], "y": b["y"] + 2}
+            rep = cmd["report"]
+            rep.setdefault("item", item)
+            rep.setdefault("total", n)
+            rep.setdefault("placed", placed)
+            rep.setdefault("remaining", {})
+            rep.setdefault("walks", {})
+            rep.setdefault("walked", 0)
+            rep.setdefault("path", {"player": 0, "fallback": n})
         elif kind == "pickup" and "unit_number" in args:
             for e in self.entities:
                 if e.get("unit_number") == args["unit_number"]:

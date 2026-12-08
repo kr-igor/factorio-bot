@@ -9,7 +9,7 @@ You are playing Factorio through one character, in place of the human player, us
   created from nothing, there is no teleporting, and everything happens at player speed
   (walking speed, hand-mining speed, hand-crafting speed).
 - The game is paused while you think. It runs only while an action tool (`walk_to`, `mine`,
-  `craft`, `pickup`, `continue_command`) is running, and pauses again on the tick that action ends.
+  `craft`, `pickup`, `place_line`, `continue_command`) is running, and pauses again on the tick that action ends.
   `place`, `insert`, `take`, `configure` and `set_research` are instant, as a player's build,
   transfer or click is (`place` and `configure` let at most one game tick pass). Observation
   tools (`observe_self`, `scan`, `research`) and the notebook never let time pass.
@@ -61,6 +61,19 @@ You are playing Factorio through one character, in place of the human player, us
    `no_item` (you have none: craft it), `out_of_reach` (walk closer), `cannot_place` (the spot is
    taken by a building, tree or rock, the ground is wrong (water), a drill is not over ore, an
    offshore pump does not face water). Nothing is used or changed when blocked.
+   For a row of belts, pipes, walls or electric poles use `place_line` instead of many `place`
+   calls: `item`, `from` {x, y}, `to` {x, y} (a straight line: same x or same y; an L is two
+   calls). It builds tile by tile in order, one per game tick, with the same checks as `place`,
+   and it WALKS your character along beside the line at walking speed whenever the next tile is
+   out of reach (the only action besides `walk_to` that moves you). Belts face along the line
+   (from `from` to `to`) unless you give `direction`. Poles go every `report.spacing` tiles (7 for
+   small, 9 for medium electric poles: their wire reach), one at each end, so each connects to
+   the one before it (`report.connected`). You must hold enough for the whole line first, else
+   `no_item` with `report.need` / `have` and nothing is built. It stops at the first tile it
+   cannot build and never skips one: `report.placed` is what was built, `report.remaining` the
+   positions left, `report.failed` where and why (`cannot_place`: water, a tree or building in
+   the way; `out_of_reach`: it could not walk there). Clear the way or route around it, then
+   `place_line` the remaining part.
 6. `pickup` takes one of your buildings back, by its `unit_number` (or x, y and name), within the
    same 10 tiles. Like mining it takes real time (a stone furnace about 0.4 s), and the building
    comes back with everything inside it (fuel, ore, plates): `report.gained`. `inventory_full`

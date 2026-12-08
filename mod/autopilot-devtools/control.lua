@@ -205,7 +205,8 @@ local function clear_strip(surface, p, length)
   return surface.count_tiles_filtered{area = area, collision_mask = "water_tile"} == 0
 end
 
--- {what = "trees"|"water"|"open", radius?=128, n?=5, length?=25}, around the test character.
+-- {what = "trees"|"water"|"open"|"shore_line", radius?=128, n?=5, length?=25}, around the test
+-- character.
 --   trees: nearest trees with products and mining_time;
 --   water: nearest water tile with water all around it (radius 3), and the nearest dry spot to it;
 --   open:  nearest spot with a clear strip `length` tiles east (no entities, no water).
@@ -240,6 +241,54 @@ handlers.dev_find = function(args)
     if not best then return {ok = false, error = "no_water"} end
     local shore = s.find_non_colliding_position("character", best, 40, 0.5)
     return {water = best, shore = shore and pos_of(shore) or nil}
+  elseif args.what == "shore_line" then
+    -- A straight line of 1x1 tiles towards water: from `from`, `dry` (default 6) free dry tiles,
+    -- then at least `wet` (default 3) water tiles, ending at `to` (in the water). Searched from
+    -- the nearest lake's deep water tile outwards in the four directions.
+    local dry, wet = tonumber(args.dry) or 6, tonumber(args.wet) or 3
+    local tiles = s.find_tiles_filtered{position = p, radius = r, collision_mask = "water_tile"}
+    local function water(x, y)
+      return s.count_tiles_filtered{area = {{x - 0.4, y - 0.4}, {x + 0.4, y + 0.4}},
+                                    collision_mask = "water_tile"} > 0
+    end
+    local function free(x, y)
+      return s.count_entities_filtered{area = {{x - 0.5, y - 0.5}, {x + 0.5, y + 0.5}}} == 0
+    end
+    table.sort(tiles, function(a, b)
+      local ax, ay = a.position.x - p.x, a.position.y - p.y
+      local bx, by = b.position.x - p.x, b.position.y - p.y
+      return ax * ax + ay * ay < bx * bx + by * by
+    end)
+    for n, t in ipairs(tiles) do
+      if n > 400 then break end
+      local wx, wy = t.position.x + 0.5, t.position.y + 0.5
+      for _, d in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+        -- from the water tile walk outwards (direction -d) to the shore
+        local k = 0
+        while k < 20 and water(wx - d[1] * k, wy - d[2] * k) do k = k + 1 end
+        if k >= wet and k < 20 then
+          local ok = true
+          for j = k, k + dry - 1 do
+            local x, y = wx - d[1] * j, wy - d[2] * j
+            if water(x, y) or not free(x, y) then ok = false break end
+          end
+          -- and room beside the line for the character to walk
+          for j = k, k + dry - 1 do
+            for _, side in ipairs({-2, 2}) do
+              local x, y = wx - d[1] * j + d[2] * side, wy - d[2] * j + d[1] * side
+              if ok and water(x, y) then ok = false end
+            end
+          end
+          if ok then
+            local from = {x = wx - d[1] * (k + dry - 1), y = wy - d[2] * (k + dry - 1)}
+            local shore = {x = wx - d[1] * (k - 1), y = wy - d[2] * (k - 1)}
+            return {from = from, to = {x = wx, y = wy}, first_water = shore, dry = dry,
+                    wet = k}
+          end
+        end
+      end
+    end
+    return {ok = false, error = "no_shore_line"}
   elseif args.what == "open" then
     local length = tonumber(args.length) or 25
     for ring = 0, 8 do
@@ -254,7 +303,7 @@ handlers.dev_find = function(args)
     end
     return {ok = false, error = "no_open_ground"}
   end
-  return {ok = false, error = "bad_args", detail = "what must be trees, water or open"}
+  return {ok = false, error = "bad_args", detail = "what must be trees, water, open or shore_line"}
 end
 
 -- {name, positions = [{x, y}, ...]}: create obstacle entities (force player). Returns unit_numbers.
@@ -561,14 +610,25 @@ handlers.dev_give_player = function(args)
 end
 
 -- {x, y, radius?=0.5}: what is at a spot (entities incl. items on ground), and the tile there.
+-- Electric poles also list `copper`: the positions of the poles their copper wire reaches.
 handlers.dev_at = function(args)
   local s = game.surfaces["nauvis"]
   local p = {x = args.x, y = args.y}
   local out = {tile = s.get_tile(p.x, p.y).name, entities = {}}
   for _, e in pairs(s.find_entities_filtered{position = p, radius = tonumber(args.radius) or 0.5}) do
+    local copper = nil
+    if e.type == "electric-pole" then
+      copper = {}
+      local con = e.get_wire_connector(defines.wire_connector_id.pole_copper, false)
+      for _, c in pairs(con and con.connections or {}) do
+        copper[#copper + 1] = pos_of(c.target.owner.position)
+      end
+    end
     out.entities[#out.entities + 1] = {name = e.name, type = e.type, position = pos_of(e.position),
                                        direction = DIR_NAMES[e.direction] or e.direction,
-                                       stack = e.type == "item-entity" and e.stack.name or nil}
+                                       unit_number = e.unit_number,
+                                       stack = e.type == "item-entity" and e.stack.name or nil,
+                                       copper = copper}
   end
   return out
 end

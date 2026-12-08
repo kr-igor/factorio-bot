@@ -275,3 +275,25 @@ command's first tick (checks again, cursor in, build, cursor restored, all in th
 ends and the game pauses: `ticks = 1`. Nothing is touched before that tick, so an interrupt in
 between (take back, cancel) leaves cursor and inventory as they were; if the map was opened in the
 meantime, that tick uses the fallback. The fallback still builds at start (`ticks = 0`).
+
+## place_line (Task 7, measured on the test server, 2026-12-08)
+
+`/sc` probes on the harness server (not committed), then the in-game suite
+(`companion/tests_ingame/test_ingame_place_line.py`):
+
+- **The character in the way:** with the character standing on the tile, the manual check (and
+  `character.can_place_entity`) refuses a pipe, stone wall, small electric pole and stone furnace;
+  a transport belt is allowed (and would then carry the character). `place_line` therefore walks
+  aside (`honesty.in_the_way`) instead of building on the character, for every item.
+- **Poles:** 2.1.25 has no separate wooden pole: `small-electric-pole` is the wooden-looking one.
+  `get_max_wire_distance()`: small 7.5, medium 9, big 32, substation 18. Poles made by
+  `create_entity` (the fallback) connect themselves like a player's build: two small poles 7 tiles
+  apart were wired, 8 apart were not. `LuaEntity.neighbours` no longer exists in 2.1; wires are read
+  with `get_wire_connector(defines.wire_connector_id.pole_copper, false).connections`
+  (`.target.owner`). Spacing = floor(max wire distance): 7 / 9.
+- **Rate:** one tile per game tick at most (a 20-belt line in reach takes 20 ticks), the same order
+  as a player dragging the cursor along a belt line; the player path builds in a running tick as
+  `place` does.
+- **A line into a lake:** the first walking stance (8 tiles ahead, at the line's end) lay in the
+  water: `no_path`; the next stance worked, and the line stopped at the first water tile with
+  `cannot_place`, the water tiles reported as `remaining`.
