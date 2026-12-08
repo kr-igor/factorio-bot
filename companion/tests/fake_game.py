@@ -1,0 +1,367 @@
+"""In-process stand-in for Factorio + the claude-autopilot mod, reached over real Source RCON.
+
+Implements every command of the plan's protocol table against in-memory state. It does not
+simulate the world: an action's outcome is set in advance with set_walk_outcome /
+set_mine_outcome. An outcome other than "running" ends the command at once (the game pauses, as
+the mod does on the tick a command ends) and advances `tick` by `ticks`; "running" stays running
+until yield / cancel / take back / end, advancing `tick` by one per ap_status call while unpaused.
+
+Things tests look at: state, run_id, objective, paused, tick, position, inventory, entities,
+acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), received (every
+command line), connections_accepted.
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import math
+import struct
+from typing import Any
+
+TYPE_RESPONSE = 0
+TYPE_EXEC = 2
+TYPE_AUTH_RESPONSE = 2
+TYPE_AUTH = 3
+
+KINDS = ("walk_to", "mine")
+
+
+def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
+    payload = struct.pack("<ii", req_id, ptype) + body + b"\x00\x00"
+    return struct.pack("<i", len(payload)) + payload
+
+
+class _BadArgs(Exception):
+    pass
+
+
+class _Error(Exception):
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(code)
+        self.code, self.detail = code, detail
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+class FakeGame:
+    def __init__(self, password: str = "test-password", *, seed: int = 123456):
+        self.password = password
+        self.seed = seed
+        self.port: int | None = None
+        # RCON behaviour knobs.
+        self.max_packet_body = 4000      # reply bytes per packet; lower it to force multi-packet
+        self.echo_end_marker = True      # answer the client's empty type-0 end-marker packet
+        self.reply_delay_s = 0.0         # delay before answering each exec
+        self.raw_reply_override: str | None = None  # one-shot: next exec replies with this text
+        self.connections_accepted = 0
+        self.received: list[str] = []
+        # Game state.
+        self.state = "idle"
+        self.run_id: str | None = None
+        self.objective: str | None = None
+        self.paused = False
+        self.tick = 1000
+        self.position = {"x": 0.0, "y": 0.0}
+        self.health = 250.0
+        self.alive = True
+        self.inventory: dict[str, int] = {"wood": 0, "iron-plate": 8, "burner-mining-drill": 1}
+        self.entities: list[dict] = [
+            {"unit_number": 101, "name": "tree-01", "type": "tree", "position": {"x": 6, "y": 2}},
+            {"unit_number": 102, "name": "big-rock", "type": "simple-entity",
+             "position": {"x": -10, "y": 4}},
+        ]
+        self.active_mods = {"base": "2.0.77", "space-age": "2.0.77", "quality": "2.0.77",
+                            "elevated-rails": "2.0.77", "claude-autopilot": "0.1.0"}
+        self.acts: list[tuple[str, dict]] = []
+        self.commands: dict[str, dict] = {}
+        self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
+                                               "report": None} for k in KINDS}
+        self._run_ids = itertools.count(1)
+        self._server: asyncio.base_events.Server | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    # ---------------------------------------------------------------- lifecycle
+
+    async def start(self) -> None:
+        """Listen on 127.0.0.1; an ephemeral port the first time, the same port on restart."""
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", self.port or 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        """Stop listening (as if the game closed) and drop every connection."""
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+        await self.kill_connections()
+
+    async def kill_connections(self) -> None:
+        """Drop every live RCON connection; keep listening (as if a save was reloaded)."""
+        writers, self._writers = list(self._writers), set()
+        for w in writers:
+            w.close()
+        for w in writers:
+            try:
+                await w.wait_closed()
+            except (ConnectionError, OSError):
+                pass
+
+    # ---------------------------------------------------------------- player / test controls
+
+    def press_take_over(self, objective: str, run_id: str | None = None) -> str:
+        if self.state != "idle":
+            raise AssertionError(f"press_take_over in state {self.state}")
+        self.state = "requested"
+        self.objective = objective
+        self.run_id = run_id or f"run-{next(self._run_ids)}"
+        return self.run_id
+
+    def press_take_back(self) -> None:
+        """The player takes control back: interrupt any command, unpause, state take_back."""
+        if self.state not in ("requested", "running"):
+            raise AssertionError(f"press_take_back in state {self.state}")
+        self._interrupt_live_commands("take_back")
+        self.paused = False
+        self.state = "take_back"
+
+    def set_walk_outcome(self, status: str, reason: str | None, ticks: int | None,
+                         report: dict | None = None) -> None:
+        self._outcomes["walk_to"] = {"status": status, "reason": reason, "ticks": ticks,
+                                     "report": report}
+
+    def set_mine_outcome(self, status: str, reason: str | None, ticks: int | None,
+                         report: dict | None = None) -> None:
+        self._outcomes["mine"] = {"status": status, "reason": reason, "ticks": ticks,
+                                  "report": report}
+
+    # ---------------------------------------------------------------- RCON server
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connections_accepted += 1
+        self._writers.add(writer)
+        authed = False
+        try:
+            while True:
+                (size,) = struct.unpack("<i", await reader.readexactly(4))
+                data = await reader.readexactly(size)
+                req_id, ptype = struct.unpack("<ii", data[:8])
+                body = data[8:-2].decode("utf-8", errors="replace")
+                if ptype == TYPE_AUTH:
+                    ok = body == self.password
+                    writer.write(_encode(req_id, TYPE_RESPONSE, b""))
+                    writer.write(_encode(req_id if ok else -1, TYPE_AUTH_RESPONSE, b""))
+                    await writer.drain()
+                    if not ok:
+                        break
+                    authed = True
+                elif not authed:
+                    break
+                elif ptype == TYPE_EXEC:
+                    if self.reply_delay_s:
+                        await asyncio.sleep(self.reply_delay_s)
+                    reply = self._exec(body).encode("utf-8")
+                    n = max(1, self.max_packet_body)
+                    for i in range(0, max(len(reply), 1), n):
+                        writer.write(_encode(req_id, TYPE_RESPONSE, reply[i:i + n]))
+                    await writer.drain()
+                elif ptype == TYPE_RESPONSE and self.echo_end_marker:
+                    writer.write(_encode(req_id, TYPE_RESPONSE, b""))
+                    await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            pass
+        finally:
+            self._writers.discard(writer)
+            writer.close()
+
+    def _exec(self, line: str) -> str:
+        self.received.append(line)
+        if self.raw_reply_override is not None:
+            raw, self.raw_reply_override = self.raw_reply_override, None
+            return raw
+        head, _, rest = line.partition(" ")
+        name = head.lstrip("/")
+        handler = getattr(self, "_cmd_" + name[3:], None) if name.startswith("ap_") else None
+        if handler is None:
+            return f'Unknown command "{name}".\n'  # Factorio's plain-text answer, not JSON
+        try:
+            args = json.loads(rest) if rest.strip() else {}
+            if not isinstance(args, dict):
+                raise _BadArgs("args must be a JSON object")
+            reply = {"ok": True, **handler(args)}
+        except ValueError as e:
+            reply = {"ok": False, "error": "bad_args", "detail": f"invalid JSON: {e}"}
+        except _BadArgs as e:
+            reply = {"ok": False, "error": "bad_args", "detail": str(e)}
+        except _Error as e:
+            reply = {"ok": False, "error": e.code, "detail": e.detail}
+        return json.dumps(reply, ensure_ascii=False) + "\n"
+
+    # ---------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _str_arg(args: dict, key: str) -> str:
+        v = args.get(key)
+        if not isinstance(v, str) or not v:
+            raise _BadArgs(f"{key} must be a non-empty string")
+        return v
+
+    def _command(self, args: dict) -> dict:
+        cid = self._str_arg(args, "command_id")
+        if cid not in self.commands:
+            raise _Error("unknown_command_id", cid)
+        return self.commands[cid]
+
+    def _require_run(self) -> None:
+        if self.state != "running":
+            raise _Error("no_run", f"state is {self.state}")
+
+    def _end_command(self, cmd: dict, status: str, reason: str | None) -> None:
+        cmd["status"], cmd["reason"] = status, reason
+        cmd["events"].append({"tick": self.tick, "event": status, "reason": reason})
+        self.paused = True
+
+    def _interrupt_live_commands(self, reason: str) -> None:
+        for cmd in self.commands.values():
+            if cmd["status"] in ("running", "yielded"):
+                cmd["status"], cmd["reason"] = "interrupted", reason
+                cmd["events"].append({"tick": self.tick, "event": "interrupted", "reason": reason})
+
+    def _live_command(self) -> dict | None:
+        for cmd in self.commands.values():
+            if cmd["status"] in ("running", "yielded"):
+                return cmd
+        return None
+
+    def _status_reply(self, cmd: dict) -> dict:
+        return {"command_id": cmd["command_id"], "status": cmd["status"], "reason": cmd["reason"],
+                "report": cmd["report"], "events": list(cmd["events"]), "tick": self.tick}
+
+    # ---------------------------------------------------------------- protocol commands
+
+    def _cmd_poll(self, args: dict) -> dict:
+        live = self._live_command()
+        summary = None if live is None else {"command_id": live["command_id"],
+                                             "kind": live["kind"], "status": live["status"]}
+        return {"state": self.state, "run_id": self.run_id, "objective": self.objective,
+                "command": summary, "paused": self.paused, "tick": self.tick}
+
+    def _cmd_start(self, args: dict) -> dict:
+        run_id = self._str_arg(args, "run_id")
+        if self.state != "requested" or run_id != self.run_id:
+            raise _Error("no_run", f"no requested run {run_id} (state {self.state})")
+        self.state = "running"
+        self.paused = True
+        return {"paused": True}
+
+    def _cmd_end(self, args: dict) -> dict:
+        run_id = self._str_arg(args, "run_id")
+        self._str_arg(args, "reason")
+        if self.state == "idle" or run_id != self.run_id:
+            raise _Error("no_run", f"no live run {run_id} (state {self.state})")
+        self._interrupt_live_commands("run_ended")
+        self.state = "idle"
+        self.paused = False
+        self.run_id = self.objective = None
+        return {}
+
+    def _cmd_setup(self, args: dict) -> dict:
+        return {"seed": self.seed,
+                "map_settings": {"seed": self.seed, "width": 0, "height": 0,
+                                 "autoplace_controls": {}},
+                "game_version": "2.0.77", "mod_version": "0.1.0",
+                "active_mods": dict(self.active_mods)}
+
+    def _cmd_observe_self(self, args: dict) -> dict:
+        return {"position": dict(self.position), "health": self.health, "alive": self.alive,
+                "inventory": {k: v for k, v in self.inventory.items() if v},
+                "cursor": None, "crafting_queue": [],
+                "reach": {"build": 10, "mine": 2.7, "resource": 2.7}, "tick": self.tick}
+
+    def _cmd_scan(self, args: dict) -> dict:
+        radius = args.get("radius", 32)
+        if not _num(radius) or radius <= 0 or radius > 64:
+            raise _BadArgs("radius must be a number in (0, 64]")
+        px, py = self.position["x"], self.position["y"]
+
+        def dist(e: dict) -> float:
+            return math.hypot(e["position"]["x"] - px, e["position"]["y"] - py)
+
+        found = sorted((e for e in self.entities if dist(e) <= radius), key=dist)
+        return {"entities": [dict(e) for e in found], "tick": self.tick}
+
+    def _cmd_act(self, args: dict) -> dict:
+        cid = self._str_arg(args, "command_id")
+        kind = self._str_arg(args, "kind")
+        act_args = args.get("args")
+        if not isinstance(act_args, dict):
+            raise _BadArgs("args must be an object")
+        self._require_run()
+        if kind not in KINDS:
+            raise _Error("unknown_kind", kind)
+        if cid in self.commands:
+            raise _BadArgs(f"command_id {cid} already used")
+        live = self._live_command()
+        if live is not None and live["status"] == "running":
+            raise _Error("busy", f"command {live['command_id']} is running")
+        if live is not None:  # a yielded command is superseded by a new one
+            live["status"], live["reason"] = "interrupted", "superseded"
+        self.acts.append((kind, act_args))
+        outcome = self._outcomes[kind]
+        cmd = {"command_id": cid, "kind": kind, "args": act_args, "status": "running",
+               "reason": None, "report": outcome["report"],
+               "events": [{"tick": self.tick, "event": "started"}]}
+        self.commands[cid] = cmd
+        self.paused = False
+        if outcome["status"] != "running":
+            self.tick += outcome["ticks"] or 0
+            if cmd["report"] is None:
+                cmd["report"] = {"ticks": outcome["ticks"]}
+            if outcome["status"] == "finished":
+                self._apply_effects(kind, act_args, cmd)
+            self._end_command(cmd, outcome["status"], outcome["reason"])
+        return {"accepted": True, "command_id": cid}
+
+    def _apply_effects(self, kind: str, args: dict, cmd: dict) -> None:
+        if kind == "walk_to" and _num(args.get("x")) and _num(args.get("y")):
+            self.position = {"x": args["x"], "y": args["y"]}
+            cmd["report"].setdefault("position", dict(self.position))
+        elif kind == "mine" and "unit_number" in args:
+            for e in self.entities:
+                if e.get("unit_number") == args["unit_number"]:
+                    self.entities.remove(e)
+                    item = "wood" if e["type"] == "tree" else "stone"
+                    self.inventory[item] = self.inventory.get(item, 0) + 4
+                    cmd["report"].setdefault("mined", {item: 4})
+                    break
+
+    def _cmd_status(self, args: dict) -> dict:
+        cmd = self._command(args)
+        if cmd["status"] == "running" and not self.paused:
+            self.tick += 1
+        return self._status_reply(cmd)
+
+    def _cmd_yield(self, args: dict) -> dict:
+        cmd = self._command(args)
+        if cmd["status"] == "running":
+            cmd["status"] = "yielded"
+            cmd["events"].append({"tick": self.tick, "event": "yielded"})
+            self.paused = True
+        return self._status_reply(cmd)
+
+    def _cmd_continue(self, args: dict) -> dict:
+        cmd = self._command(args)
+        if cmd["status"] != "yielded":
+            raise _BadArgs(f"command {cmd['command_id']} is {cmd['status']}, not yielded")
+        self._require_run()
+        cmd["status"] = "running"
+        cmd["events"].append({"tick": self.tick, "event": "continued"})
+        self.paused = False
+        return self._status_reply(cmd)
+
+    def _cmd_cancel(self, args: dict) -> dict:
+        cmd = self._command(args)
+        if cmd["status"] in ("running", "yielded"):
+            self._end_command(cmd, "interrupted", "cancelled")
+        return self._status_reply(cmd)

@@ -1,0 +1,66 @@
+"""The ap_* RCON protocol shared with the mod (see the plan's protocol table).
+
+Every command is `/ap_<name> <json-args>`; every reply is one line of JSON with "ok".
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Protocol
+
+# Command names (without the ap_ prefix).
+POLL = "poll"
+START = "start"
+END = "end"
+SETUP = "setup"
+OBSERVE_SELF = "observe_self"
+SCAN = "scan"
+ACT = "act"
+STATUS = "status"
+YIELD = "yield"
+CONTINUE = "continue"
+CANCEL = "cancel"
+COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL)
+
+# ap_poll states.
+IDLE, REQUESTED, RUNNING, TAKE_BACK = "idle", "requested", "running", "take_back"
+# ap_status statuses.
+S_RUNNING, S_FINISHED, S_BLOCKED, S_INTERRUPTED, S_YIELDED = (
+    "running", "finished", "blocked", "interrupted", "yielded")
+# Action kinds in this plan.
+WALK_TO, MINE = "walk_to", "mine"
+# Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
+ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
+BAD_REPLY = "bad_reply"
+
+
+class GameError(Exception):
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.detail = detail
+
+
+class CommandClient(Protocol):
+    async def command(self, cmd: str) -> str: ...
+
+
+def command_line(name: str, args: dict) -> str:
+    return f"/ap_{name} {json.dumps(args, separators=(',', ':'), ensure_ascii=False)}"
+
+
+def parse_reply(raw: str) -> dict[str, Any]:
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        raise GameError(BAD_REPLY, raw.strip()[:500]) from None
+    if not isinstance(reply, dict) or "ok" not in reply:
+        raise GameError(BAD_REPLY, raw.strip()[:500])
+    if reply["ok"] is not True:
+        raise GameError(str(reply.get("error") or "unknown_error"), str(reply.get("detail") or ""))
+    return reply
+
+
+async def call(client: CommandClient, name: str, args: dict) -> dict[str, Any]:
+    """Send /ap_<name> <json> and return the reply; GameError when ok is false.
+    RconUnavailable from the client passes through."""
+    return parse_reply(await client.command(command_line(name, args)))
