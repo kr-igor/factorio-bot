@@ -6,7 +6,9 @@ GUI button and the linked custom inputs (via a test interface claude-autopilot a
 autopilot-devtools is active). What needs a real player (GUI, chat rejection, real key presses)
 is on docs/checklists/plumbing.md.
 """
+import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -60,7 +62,9 @@ def test_setup_reports_real_seed_and_mods(h):
     assert r["map_settings"]["seed"] == h.seed
     assert isinstance(r["map_settings"]["autoplace_controls"], dict)
     mods = r["active_mods"]
-    assert mods["claude-autopilot"] == "0.1.0" == r["mod_version"]
+    info = json.loads((Path(__file__).resolve().parents[2] / "mod" / "claude-autopilot" /
+                       "info.json").read_text())
+    assert mods["claude-autopilot"] == info["version"] == r["mod_version"]
     assert r["game_version"] == mods["base"] and r["game_version"].startswith("2.1.")
     assert set(mods) == BUILTIN | {"claude-autopilot", "autopilot-devtools"}
 

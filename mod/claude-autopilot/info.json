@@ -1,6 +1,6 @@
 {
   "name": "claude-autopilot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Claude Autopilot",
   "author": "kr-igor",
   "description": "Lets Claude play the character under player rules, driven over RCON by a companion process.",

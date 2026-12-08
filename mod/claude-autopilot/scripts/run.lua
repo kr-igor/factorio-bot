@@ -14,7 +14,8 @@
 --                                     to idle. The game runs in take_back, so ticks advance.
 --
 -- The idle record keeps last_ended = {run_id, reason, tick} of the run that ended last; ap_poll
--- reports it, so a companion that missed the end can tell why its run is gone.
+-- reports it, so a companion that missed the end can tell why its run is gone. It also keeps
+-- last_objective (shown by the GUI after the objective box is cleared; not in ap_poll).
 --
 -- Kept in storage.run. Run ids are "run-<tick>-<player_index>"; they can repeat across maps
 -- started from the same seed, so the companion adds a timestamp to its run directory name.
@@ -99,7 +100,8 @@ function run.finish(reason)
   if r.state == "idle" then return false end
   if interrupt then interrupt("run_ended") end
   storage.run = {state = "idle",
-                 last_ended = {run_id = r.run_id, reason = reason, tick = game.tick}}
+                 last_ended = {run_id = r.run_id, reason = reason, tick = game.tick},
+                 last_objective = r.objective}
   game.tick_paused = false
   notify()
   return true
