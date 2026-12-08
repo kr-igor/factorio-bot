@@ -16,7 +16,7 @@ def test_path_request_uses_the_character(rt):
     p = req.params
     assert p.start.x == 0 and p.goal.x == 10 and p.goal.y == 0
     assert p.bounding_box.left_top.x == -0.2 and p.collision_mask.layers.player is True
-    assert p.force == "player" and p.pathfind_flags.cache is False
+    assert p.force.name == "player" and p.pathfind_flags.cache is False
     assert rt.lua.eval("rawequal")(p.entity_to_ignore, rt.character)
 
 

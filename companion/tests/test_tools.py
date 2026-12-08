@@ -11,7 +11,7 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "continue_command", "cancel",
+ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "craft", "continue_command", "cancel",
              "notes_read", "notes_write"}
 
 
@@ -254,6 +254,89 @@ async def test_game_error_reply_is_reported(tools, fake_game):
     fake_game.state = "idle"
     r = await tools.call("walk_to", {"x": 1, "y": 0, "why": "w"})
     assert r["status"] == "error" and r["reason"] == "no_run" and r["detail"]
+
+
+# ------------------------------------------------------------------ craft
+
+async def test_craft_schema(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    schema = listed["craft"].input_schema
+    assert set(schema["required"]) == {"recipe", "count", "why"}
+    assert schema["properties"]["count"]["type"] == "integer"
+
+
+@pytest.mark.parametrize("args", [
+    {"recipe": "iron-gear-wheel", "count": 5},                    # no why
+    {"recipe": "iron-gear-wheel", "count": 5, "why": "  "},
+    {"count": 5, "why": "w"},
+    {"recipe": "iron-gear-wheel", "why": "w"},
+    {"recipe": "", "count": 1, "why": "w"},
+    {"recipe": "Iron Gear", "count": 1, "why": "w"},
+    {"recipe": 5, "count": 1, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": 0, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": -3, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": 2.5, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": "5", "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": True, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": 10001, "why": "w"},
+    {"recipe": "iron-gear-wheel", "count": 1, "why": "w", "fast": True},
+])
+async def test_craft_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("craft", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "craft"
+
+
+async def test_craft_finishes_and_is_recorded(tools, fake_game, run):
+    fake_game.set_craft_outcome("finished", None, ticks=150)
+    r = await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 5,
+                                   "why": "gears for a drill"})
+    assert r["status"] == "finished" and r["report"]["crafted"] == 5
+    assert r["report"]["queued"] == [{"recipe": "iron-gear-wheel", "count": 5,
+                                      "prerequisite": False}]
+    assert fake_game.acts == [("craft", {"recipe": "iron-gear-wheel", "count": 5})]
+    assert fake_game.inventory["iron-gear-wheel"] == 5 and fake_game.paused
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "craft" and e["why"] == "gears for a drill"
+    assert e["result"]["status"] == "finished"
+
+
+async def test_craft_blocked_reports_missing(tools, fake_game):
+    report = {"recipe": "burner-mining-drill", "count": 1, "crafted": 0, "craftable": 0,
+              "missing": [{"name": "stone", "count": 5}], "queued": [], "ticks": 0}
+    fake_game.set_craft_outcome("blocked", "missing_ingredients", ticks=0, report=report)
+    r = await tools.call("craft", {"recipe": "burner-mining-drill", "count": 1, "why": "drill"})
+    assert (r["status"], r["reason"]) == ("blocked", "missing_ingredients")
+    assert r["report"]["missing"] == [{"name": "stone", "count": 5}]
+
+
+async def test_craft_empty_lists_from_the_game_become_lists(tools, fake_game):
+    # helpers.table_to_json writes the mod's empty `queued` as {}
+    fake_game.set_craft_outcome("blocked", "recipe_unavailable", ticks=0, report={
+        "recipe": "assembling-machine-2", "count": 1, "queued": {}, "crafted": 0, "ticks": 0})
+    r = await tools.call("craft", {"recipe": "assembling-machine-2", "count": 1, "why": "x"})
+    assert r["report"]["queued"] == [] and r["reason"] == "recipe_unavailable"
+
+
+async def test_craft_take_back_mid_craft(tools, fake_game):
+    fake_game.set_craft_outcome("running", None, ticks=None)
+    task = asyncio.create_task(tools.call("craft", {"recipe": "iron-gear-wheel", "count": 50,
+                                                    "why": "many gears"}))
+    await asyncio.sleep(0.2)
+    fake_game.press_take_back()
+    r = await asyncio.wait_for(task, 2)
+    assert (r["status"], r["reason"]) == ("interrupted", "take_back")
+
+
+async def test_craft_yields_at_the_cap_and_continues(tools, fake_game, settings):
+    settings.action_cap_s = 0.2
+    fake_game.set_craft_outcome("running", None, ticks=None)
+    r = await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 50, "why": "gears"})
+    assert r["status"] == "yielded" and fake_game.paused
+    r = await tools.call("continue_command", {"why": "keep crafting"})
+    assert r["status"] == "yielded"
 
 
 # ------------------------------------------------------------------ RCON trouble

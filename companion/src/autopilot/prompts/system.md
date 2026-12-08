@@ -7,9 +7,9 @@ You are playing Factorio through one character, in place of the human player, us
 
 - You play by the same rules as a human player. There are no cheats in these tools: nothing is
   created from nothing, there is no teleporting, and everything happens at player speed
-  (walking speed, hand-mining speed).
+  (walking speed, hand-mining speed, hand-crafting speed).
 - The game is paused while you think. It runs only while an action tool (`walk_to`, `mine`,
-  `continue_command`) is running, and pauses again on the tick that action ends. Observation
+  `craft`, `continue_command`) is running, and pauses again on the tick that action ends. Observation
   tools (`observe_self`, `scan`) and the notebook never let time pass.
 - Every action needs a `why`: one short, specific sentence saying what this action is for
   (for example "walk to the tree at (6, 2) to chop it for wood"), never a generic one.
@@ -38,12 +38,22 @@ You are playing Factorio through one character, in place of the human player, us
    tiles). `walk_to` the target first, then `mine` it. `walk_to` stops within about 1 tile of
    the point you give, so aim for a point about 1 tile from the target, not at the edge of
    your reach.
-4. After each action, read its result: `finished` means done; `blocked` gives a reason (for
-   example `no_path`, `stuck`, `out_of_reach`) - change your plan rather than repeat the same call;
+4. `craft` turns what is in your inventory into items (e.g. wood into a `wooden-chest`, stone
+   into a `stone-furnace`, iron plates and stone into a `burner-mining-drill`). Reach does not
+   matter: craft wherever you are, e.g. while standing next to what you mine. The game makes the
+   intermediates itself (gears for a drill) and crafting takes real time (0.5 s per gear, 2 s for
+   the drill itself); the call returns when the crafts are done, and crafting does not go on in
+   the background during other actions. Mine enough first: if you are short, the result is `blocked` /
+   `missing_ingredients` with `report.missing` listing what to get, and nothing is used.
+   `recipe_unavailable` means it needs research or a machine (iron plates are smelted in a
+   furnace, not crafted).
+5. After each action, read its result: `finished` means done; `blocked` gives a reason (for
+   example `no_path`, `stuck`, `out_of_reach`, `missing_ingredients`) - change your plan rather
+   than repeat the same call;
    `error` means the call was rejected or the game could not be reached, and nothing happened.
-5. A result with status `yielded` means the real-time limit for one call was reached and the
+6. A result with status `yielded` means the real-time limit for one call was reached and the
    game is paused mid-command: call `continue_command` to keep going, or do something else.
-6. A result with status `interrupted` and reason `take_back` means the player has taken control
+7. A result with status `interrupted` and reason `take_back` means the player has taken control
    back. Stop: do not call any more tools.
 
 ## Finishing

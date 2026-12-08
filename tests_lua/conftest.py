@@ -399,12 +399,233 @@ local function dir_vector(d)
   return math.sin(a), -math.cos(a)
 end
 
+-- Hand crafting as on 2.1.25 (probed on the test server): begin_crafting takes the ingredients
+-- at once and queues the intermediates it auto-crafts (the force's recipe of the item's name)
+-- as prerequisite entries before the main entry, all appended to the queue; a main entry of the
+-- same recipe as the queue's last (non-prerequisite) entry is merged into it. The head entry
+-- progresses by speed / (energy * 60) per tick up to 1, and the craft completes on the tick
+-- after it reached 1; a finished prerequisite craft's product is held
+-- for its batch (not in the inventory); a finished main craft goes into the inventory, or the
+-- queue holds at progress >= 1 while it doesn't fit. cancel_crafting{index, count} gives back
+-- the ingredients of uncrafted crafts and, when a main entry goes, cancels its batch's
+-- prerequisite entries too (returning their ingredients, and the held products as items).
+local function R(energy, ingredients, product, amount, cats, enabled)
+  local ings = {}
+  for name, n in pairs(ingredients) do ings[#ings + 1] = { type = "item", name = name, amount = n } end
+  table.sort(ings, function(a, b) return a.name < b.name end)
+  return { energy = energy, ingredients = ings, enabled = enabled ~= false,
+           categories = cats or { "crafting" },
+           products = { { type = "item", name = product, amount = amount or 1 } } }
+end
+world.recipes = {
+  ["iron-gear-wheel"] = R(0.5, { ["iron-plate"] = 2 }, "iron-gear-wheel"),
+  ["wooden-chest"] = R(0.5, { wood = 2 }, "wooden-chest"),
+  ["stone-furnace"] = R(0.5, { stone = 5 }, "stone-furnace"),
+  ["burner-mining-drill"] = R(2, { ["iron-gear-wheel"] = 3, ["iron-plate"] = 3,
+                                   ["stone-furnace"] = 1 }, "burner-mining-drill"),
+  ["copper-cable"] = R(0.5, { ["copper-plate"] = 1 }, "copper-cable", 2),
+  ["iron-plate"] = R(3.2, { ["iron-ore"] = 1 }, "iron-plate", 1, { "smelting" }),
+  ["assembling-machine-1"] = R(0.5, { ["iron-gear-wheel"] = 5, ["iron-plate"] = 9 },
+                               "assembling-machine-1", 1, { "crafting" }, false),
+}
+for name, r in pairs(world.recipes) do
+  r.name = name
+  r.prototype = { main_product = r.products[1], hidden_from_player_crafting = false }
+end
+world.force = { name = "player", recipes = world.recipes, manual_crafting_speed_modifier = 0 }
+
+function world.attach_crafting(raw)
+  raw.crafting_queue_raw = {}
+  raw.crafting_queue_progress = 0
+  raw.character_crafting_speed_modifier = 0
+  raw.next_batch = 1
+  raw.begin_calls = {}
+  raw.cancel_calls = {}
+  local inv = raw.inventory
+  local function craftable_with(avail, recipe, n, depth, plan)
+    -- try to reserve ingredients for n crafts; plan collects {recipe, count} prerequisites
+    for _, ing in ipairs(recipe.ingredients) do
+      local need = ing.amount * n
+      local use = math.min(avail[ing.name] or 0, need)
+      avail[ing.name] = (avail[ing.name] or 0) - use
+      need = need - use
+      if need > 0 then
+        local sub = world.recipes[ing.name]
+        if sub == nil or not sub.enabled or depth > 5 or sub.categories[1] ~= "crafting" then
+          return false
+        end
+        local crafts = math.ceil(need / sub.products[1].amount)
+        if not craftable_with(avail, sub, crafts, depth + 1, plan) then return false end
+        plan[#plan + 1] = { recipe = sub.name, count = crafts,
+                            extra = crafts * sub.products[1].amount - need }
+      end
+    end
+    return true
+  end
+  local function snapshot()
+    local a = {}
+    for k, v in pairs(inv.items) do a[k] = v end
+    return a
+  end
+  raw.get_craftable_count = function(name)
+    local r = world.recipes[name]
+    assert(r, "get_craftable_count: unknown recipe " .. tostring(name))
+    if not r.enabled then return 0 end
+    local n = 0
+    while n < 10000 and craftable_with(snapshot(), r, n + 1, 0, {}) do n = n + 1 end
+    return n
+  end
+  raw.begin_crafting = function(spec)
+    assert(type(spec) == "table" and spec.recipe and spec.count, "begin_crafting{recipe, count}")
+    raw.begin_calls[#raw.begin_calls + 1] = copy(spec)
+    local r = world.recipes[spec.recipe]
+    local n = math.min(spec.count, raw.get_craftable_count(spec.recipe))
+    if n == 0 then return 0 end
+    local plan = {}
+    craftable_with(snapshot(), r, n, 0, plan)
+    -- take what comes from the inventory: everything the batch consumes minus what it makes
+    local consumed, made = {}, {}
+    local function add(t, k, v) t[k] = (t[k] or 0) + v end
+    for _, ing in ipairs(r.ingredients) do add(consumed, ing.name, ing.amount * n) end
+    for _, p in ipairs(plan) do
+      local sub = world.recipes[p.recipe]
+      for _, ing in ipairs(sub.ingredients) do add(consumed, ing.name, ing.amount * p.count) end
+      add(made, p.recipe, p.count * sub.products[1].amount)
+    end
+    local batch = raw.next_batch
+    raw.next_batch = batch + 1
+    local q = raw.crafting_queue_raw
+    for _, p in ipairs(plan) do
+      local sub = world.recipes[p.recipe]
+      local per = {}
+      for _, ing in ipairs(sub.ingredients) do per[ing.name] = ing.amount end
+      q[#q + 1] = { recipe = p.recipe, count = p.count, prerequisite = true, batch = batch,
+                    refund = per, held = 0 }
+    end
+    local direct = {}
+    for k, v in pairs(consumed) do
+      local net = v - (made[k] or 0)
+      if net > 0 then inv.remove({ name = k, count = net }) end
+    end
+    -- the main entry's own ingredients that came straight from the inventory
+    local from_prereq = {}
+    for _, p in ipairs(plan) do
+      local sub = world.recipes[p.recipe]
+      from_prereq[sub.products[1].name] = (from_prereq[sub.products[1].name] or 0) +
+        p.count * sub.products[1].amount - p.extra
+    end
+    for _, ing in ipairs(r.ingredients) do
+      local d = ing.amount * n - (from_prereq[ing.name] or 0)
+      if d > 0 then direct[ing.name] = d end
+    end
+    local last = q[#q]
+    if #plan == 0 and last and last.recipe == spec.recipe and not last.prerequisite then
+      last.count = last.count + n
+      for k, v in pairs(direct) do last.direct[k] = (last.direct[k] or 0) + v end
+    else
+      q[#q + 1] = { recipe = spec.recipe, count = n, prerequisite = false, batch = batch,
+                    direct = direct }
+    end
+    return n
+  end
+  -- a share of n of an entry's `direct` totals (all of it when n is the whole entry)
+  local function share(e, n)
+    local out = {}
+    for k, v in pairs(e.direct) do
+      local give = (n >= e.count) and v or math.floor(v * n / e.count)
+      e.direct[k] = v - give
+      out[k] = give
+    end
+    return out
+  end
+  world.share = share
+  raw.cancel_crafting = function(spec)
+    assert(type(spec) == "table" and spec.index and spec.count, "cancel_crafting{index, count}")
+    raw.cancel_calls[#raw.cancel_calls + 1] = copy(spec)
+    local q = raw.crafting_queue_raw
+    local e = q[spec.index]
+    if e == nil then error("Invalid crafting queue index: " .. spec.index) end
+    local n = math.min(spec.count, e.count)
+    -- (the game spills what does not fit on the ground; the fake gives it all back)
+    local cap = inv.capacity
+    inv.capacity = nil
+    if e.prerequisite then
+      for k, v in pairs(e.refund) do inv.insert({ name = k, count = v * n }) end
+    else
+      for k, v in pairs(share(e, n)) do if v > 0 then inv.insert({ name = k, count = v }) end end
+    end
+    e.count = e.count - n
+    if spec.index == 1 and n > 0 then raw.crafting_queue_progress = 0 end
+    if e.count == 0 then
+      table.remove(q, spec.index)
+      if not e.prerequisite then
+        for i = #q, 1, -1 do
+          local p = q[i]
+          if p.prerequisite and p.batch == e.batch then
+            for k, v in pairs(p.refund) do inv.insert({ name = k, count = v * p.count }) end
+            if i == 1 then raw.crafting_queue_progress = 0 end
+            table.remove(q, i)
+          end
+        end
+        for item, held in pairs(world.held[e.batch] or {}) do
+          if held > 0 then inv.insert({ name = item, count = held }) end
+        end
+        world.held[e.batch] = nil
+      end
+    end
+    inv.capacity = cap
+  end
+end
+world.held = {}
+
+function world.craft_step(c)
+  local q = c.crafting_queue_raw
+  local e = q and q[1]
+  if e == nil then c.crafting_queue_progress = 0 return end
+  local r = world.recipes[e.recipe]
+  local speed = 1 + c.character_crafting_speed_modifier + world.force.manual_crafting_speed_modifier
+  -- as on 2.1.25: progress reaches 1 on one tick and the product is handed over on the next
+  -- (a 0.5 s craft takes 31 ticks)
+  if c.crafting_queue_progress < 1 - 1e-9 then
+    c.crafting_queue_progress = math.min(1, c.crafting_queue_progress + speed / (r.energy * 60))
+    return
+  end
+  do
+    local p = r.products[1]
+    if e.prerequisite then
+      world.held[e.batch] = world.held[e.batch] or {}
+      world.held[e.batch][p.name] = (world.held[e.batch][p.name] or 0) + p.amount
+    else
+      if c.inventory.insert({ name = p.name, count = p.amount }) < p.amount then return end
+      -- this craft uses its share of the entry's direct ingredients, the rest from the batch's
+      -- held intermediates
+      local used = world.share(e, 1)
+      local h = world.held[e.batch] or {}
+      for _, ing in ipairs(r.ingredients) do
+        local rest = ing.amount - (used[ing.name] or 0)
+        if rest > 0 and h[ing.name] then h[ing.name] = math.max(0, h[ing.name] - rest) end
+      end
+    end
+    c.crafting_queue_progress = 0
+    e.count = e.count - 1
+    if e.count == 0 then
+      table.remove(q, 1)
+      if not e.prerequisite then  -- leftover intermediates of the batch go to the inventory
+        for item, held in pairs(world.held[e.batch] or {}) do
+          if held > 0 then c.inventory.insert({ name = item, count = held }) end
+        end
+        world.held[e.batch] = nil
+      end
+    end
+  end
+end
+
 function world.new_character(x, y)
   local raw = { valid = true, name = "character", type = "character", unit_number = 1,
                 position = { x = x, y = y }, health = 250, reach_distance = 10,
                 resource_reach_distance = 2.7, build_distance = 10, mining_progress = 0,
                 cursor_stack = { valid_for_read = false },
-                force = "player", surface = world.surface,
+                force = world.force, surface = world.surface,
                 prototype = { collision_box = { left_top = { x = -0.2, y = -0.2 },
                                                 right_bottom = { x = 0.2, y = 0.2 } },
                               collision_mask = { layers = { player = true } } },
@@ -414,6 +635,8 @@ function world.new_character(x, y)
   local inv = new_inventory()
   raw.inventory = inv
   raw.get_main_inventory = function() return inv end
+  raw.prototype.crafting_categories = { crafting = true }
+  world.attach_crafting(raw)
   raw.get_item_count = function(name) return inv.get_item_count(name) end
   raw.can_reach_entity = function(e) return dist(raw.position, e.position) <= raw.reach_distance end
   raw.update_selected_entity = function(p)
@@ -428,6 +651,16 @@ function world.new_character(x, y)
     __index = function(t, k)
       if k == "walking_state" then return copy(rawget(t, "_ws")) end
       if k == "mining_state" then return copy(rawget(t, "_ms")) end
+      if k == "crafting_queue" then
+        local q = rawget(t, "crafting_queue_raw")
+        if #q == 0 then return nil end
+        local out = {}
+        for i, e in ipairs(q) do
+          out[i] = { index = i, recipe = e.recipe, count = e.count, prerequisite = e.prerequisite }
+        end
+        return out
+      end
+      if k == "crafting_queue_size" then return #rawget(t, "crafting_queue_raw") end
       if k == "selected" then
         local s = rawget(t, "_sel")
         if s and s.valid then return s end
@@ -488,6 +721,7 @@ function world.step()
       end
     end
   end
+  world.craft_step(c)
   rawset(c, "_wfresh", false); rawset(c, "_mfresh", false)
   world.positions[#world.positions + 1] = { x = c.position.x, y = c.position.y }
 end

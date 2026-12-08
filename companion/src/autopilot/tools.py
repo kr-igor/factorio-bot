@@ -25,7 +25,7 @@ from pydantic import Field
 
 from autopilot import protocol
 from autopilot.config import Settings
-from autopilot.game import GameClient, error_result
+from autopilot.game import GameClient, _lists, error_result
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
 from autopilot.runs import Run
@@ -33,12 +33,14 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "continue_command", "cancel")
+ACTION_TOOLS = ("walk_to", "mine", "craft", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+PROTOTYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+MAX_CRAFT_COUNT = 10000
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -47,7 +49,8 @@ RESULT_KEYS = ("status", "reason", "report", "events", "tick")
 
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
-    "walking speed, mining by hand within reach, nothing created from nothing. The game is "
+    "walking speed, mining by hand within reach, crafting at crafting speed, nothing created "
+    "from nothing. The game is "
     "paused while you think and runs only while an action tool is running. Observe before "
     "acting; every action needs a short `why`."
 )
@@ -106,7 +109,7 @@ class FactorioServer(MCPServer):
         self.app_settings = settings
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
-            "walk_to": self._walk_to, "mine": self._mine,
+            "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -230,6 +233,21 @@ class FactorioServer(MCPServer):
         return self._action_result(await self.game.run_command(
             protocol.MINE, game_args, **self._wait_kwargs()))
 
+    async def _craft(self, args: dict) -> dict:
+        recipe = args.get("recipe")
+        if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
+            raise ArgError("bad_args", f"recipe must be a recipe name like \"iron-gear-wheel\" "
+                           f"(lowercase, dashes), got {recipe!r}")
+        count = args.get("count")
+        if not _is_int(count) or not 1 <= count <= MAX_CRAFT_COUNT:
+            raise ArgError("bad_args", f"count must be an integer from 1 to {MAX_CRAFT_COUNT}, "
+                           f"got {count!r}")
+        result = self._action_result(await self.game.run_command(
+            protocol.CRAFT, {"recipe": recipe, "count": count}, **self._wait_kwargs()))
+        if isinstance(result.get("report"), dict):
+            _lists(result["report"], "queued", "missing")
+        return result
+
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
             raise ArgError("no_command", "no command has been started in this run")
@@ -327,6 +345,29 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("mine", {k: v for k, v in args.items()
                                                     if v is not None}))
 
+    async def craft(
+        recipe: Annotated[str, Field(description="Recipe name, e.g. iron-gear-wheel, "
+                                                 "stone-furnace, burner-mining-drill.")],
+        count: Annotated[int, Field(description="How many crafts (a positive integer); a craft "
+                                                "makes the recipe's product amount (one for "
+                                                "most, two for copper-cable).")],
+        why: Why,
+    ) -> str:
+        """Hand-craft `count` of a recipe from your inventory, as a player does from the crafting
+        menu. Reach does not matter (you can craft anywhere). The game takes the ingredients at
+        once and also queues the intermediates it can make (gears and a stone furnace for a
+        burner-mining-drill); report.queued lists what it queued. Crafting takes the recipe's
+        real time at your crafting speed (iron-gear-wheel 0.5 s each, burner-mining-drill 2 s
+        plus its intermediates); the game runs while you craft and pauses when the crafts are
+        done. Results: finished (report.crafted, report.produced); blocked with reason
+        recipe_unavailable (not researched yet, or needs a machine, e.g. iron-plate is smelted
+        in a furnace), missing_ingredients (report.missing lists the base items you are short;
+        nothing was used), inventory_full; interrupted (take_back, cancelled, ...) cancels the
+        crafts not done yet and gives their ingredients back (report.crafted says what was
+        done); yielded: call continue_command."""
+        return dumps(await server.dispatch("craft", {"recipe": recipe, "count": count,
+                                                     "why": why}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it hit the real-time cap (status yielded). The game
         runs again until the command ends or the cap is reached again."""
@@ -347,7 +388,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, walk_to, mine, continue_command, cancel, notes_read,
+    return [observe_self, scan, walk_to, mine, craft, continue_command, cancel, notes_read,
             notes_write]
 
 

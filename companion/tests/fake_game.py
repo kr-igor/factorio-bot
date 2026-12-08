@@ -2,9 +2,10 @@
 
 Implements every command of the plan's protocol table against in-memory state. It does not
 simulate the world: an action's outcome is set in advance with set_walk_outcome /
-set_mine_outcome. An outcome other than "running" ends the command at once (the game pauses, as
-the mod does on the tick a command ends) and advances `tick` by `ticks`; "running" stays running
-until yield / cancel / take back / end, advancing `tick` by one per ap_status call while unpaused.
+set_mine_outcome / set_craft_outcome. An outcome other than "running" ends the command at once
+(the game pauses, as the mod does on the tick a command ends) and advances `tick` by `ticks`;
+"running" stays running until yield / cancel / take back / end, advancing `tick` by one per
+ap_status call while unpaused.
 
 Things tests look at: state, run_id, objective, paused, tick, position, inventory, entities,
 acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), received (every
@@ -34,7 +35,7 @@ PASSWORD = "test-password"
 # the suite quick. Split replies are sent back to back unless packet_gap_s is set.
 TEST_QUIET_S = 0.005
 
-KINDS = ("walk_to", "mine")
+KINDS = ("walk_to", "mine", "craft")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -181,6 +182,11 @@ class FakeGame:
                          report: dict | None = None) -> None:
         self._outcomes["mine"] = {"status": status, "reason": reason, "ticks": ticks,
                                   "report": report}
+
+    def set_craft_outcome(self, status: str, reason: str | None, ticks: int | None,
+                          report: dict | None = None) -> None:
+        self._outcomes["craft"] = {"status": status, "reason": reason, "ticks": ticks,
+                                   "report": report}
 
     # ---------------------------------------------------------------- RCON server
 
@@ -434,6 +440,15 @@ class FakeGame:
                     self.inventory[item] = self.inventory.get(item, 0) + 4
                     cmd["report"].setdefault("gained", {item: 4})
                     break
+        elif kind == "craft" and isinstance(args.get("recipe"), str) and \
+                isinstance(args.get("count"), int):
+            # no recipes here: the product is named after the recipe, one per craft
+            name, n = args["recipe"], args["count"]
+            self.inventory[name] = self.inventory.get(name, 0) + n
+            cmd["report"].setdefault("crafted", n)
+            cmd["report"].setdefault("produced", {name: n})
+            cmd["report"].setdefault("queued", [{"recipe": name, "count": n,
+                                                 "prerequisite": False}])
 
     def _cmd_status(self, args: dict) -> dict:
         cmd = self._command(args)

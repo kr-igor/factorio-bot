@@ -33,6 +33,12 @@
 --  5. take_items / give_items below: move items out of / into the character's main inventory.
 --     Used only for what a player's action moves (an item consumed by a build, items picked up);
 --     give_items returns what did not fit, it never spills or deletes silently.
+--  (Player-path APIs, listed so the audit is complete, not exceptions: actions/craft.lua calls
+--     `character.begin_crafting{recipe, count, silent = true}` and
+--     `character.cancel_crafting{index, count}`, the calls behind a player's click in the crafting
+--     menu and on a queue slot. The game takes the ingredients, auto-queues intermediates, crafts
+--     at the character's crafting speed and gives the ingredients back on cancel; the mod moves no
+--     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.)
 --
 -- Not world changes: observe.lua (find_entities_filtered, reads), the GUI, the devtools mod
 -- (test-only, never active in a player's run).
@@ -217,6 +223,111 @@ function honesty.can_place(ctl, item, entity_name, position, direction)
                                    pos.y)}, pos
   end
   return nil, pos
+end
+
+---------------------------------------------------------------------------- crafting
+
+local function recipe_of(ctl, name)
+  local ok, r = pcall(function() return ctl.force.recipes[name] end)
+  if ok then return r end
+  return nil
+end
+
+local function hand_craftable(ctl, recipe)
+  local cats = ctl.prototype.crafting_categories or {}
+  for _, cat in pairs(recipe.categories or {}) do
+    if cats[cat] then return true end
+  end
+  return false
+end
+
+local function hidden_from_hand(recipe)
+  local ok, hidden = pcall(function()
+    return recipe.hidden or recipe.prototype.hidden_from_player_crafting
+  end)
+  return ok and hidden == true
+end
+
+-- Can the character hand-craft recipe `name`, as a player could click it in the crafting menu?
+-- Returns the force's LuaRecipe, nil when it can; else nil, {error, detail}:
+--   bad_args            no such recipe;
+--   recipe_unavailable  not enabled for the force (not researched yet), or not hand-craftable:
+--                       none of its categories (2.1: a list) is in the character's
+--                       crafting_categories, or it is hidden from player crafting.
+function honesty.recipe_available(ctl, name)
+  local recipe = type(name) == "string" and recipe_of(ctl, name) or nil
+  if recipe == nil then
+    return nil, {error = "bad_args", detail = "unknown recipe " .. tostring(name)}
+  end
+  if not recipe.enabled then
+    return nil, {error = "recipe_unavailable",
+                 detail = name .. " is not available to your force yet (needs research)"}
+  end
+  if not hand_craftable(ctl, recipe) or hidden_from_hand(recipe) then
+    return nil, {error = "recipe_unavailable",
+                 detail = name .. " cannot be crafted by hand (it needs a machine: categories "
+                          .. table.concat(recipe.categories or {}, ", ") .. ")"}
+  end
+  return recipe, nil
+end
+
+-- The recipe's main product {name, amount} (main_product, else the first item product).
+function honesty.main_product(recipe)
+  local ok, mp = pcall(function() return recipe.prototype.main_product end)
+  if ok and mp then return {name = mp.name, amount = mp.amount or 1, type = mp.type} end
+  for _, p in pairs(recipe.products or {}) do
+    if p.type == nil or p.type == "item" then return {name = p.name, amount = p.amount or 1} end
+  end
+  return nil
+end
+
+-- An intermediate the game would auto-craft for `item`: the force's recipe of the same name, if
+-- the character could hand-craft it and its main product is that item.
+local function intermediate_recipe(ctl, item)
+  local r = recipe_of(ctl, item)
+  if r == nil or not r.enabled or not hand_craftable(ctl, r) or hidden_from_hand(r) then
+    return nil
+  end
+  local mp = honesty.main_product(r)
+  if mp == nil or mp.name ~= item then return nil end
+  return r, mp.amount
+end
+
+-- What the character lacks to hand-craft `count` of `recipe`: the base items short after using
+-- the inventory and auto-crafting intermediates as the game would (a list {name, count}, sorted
+-- by name; empty when nothing is short). An estimate for the report: the game's own
+-- get_craftable_count decides whether a craft starts.
+function honesty.craft_shortfall(ctl, recipe, count)
+  local avail, missing = {}, {}
+  local function have(item)
+    if avail[item] == nil then avail[item] = honesty.item_count(ctl, item) end
+    return avail[item]
+  end
+  local function need(item, n, kind, depth)
+    if kind ~= "fluid" then
+      local use = math.min(have(item), n)
+      avail[item] = avail[item] - use
+      n = n - use
+    end
+    if n <= 0 then return end
+    local r, amount = nil, nil
+    if kind ~= "fluid" and depth < 8 then r, amount = intermediate_recipe(ctl, item) end
+    if r then
+      local crafts = math.ceil(n / amount)
+      for _, ing in pairs(r.ingredients or {}) do
+        need(ing.name, ing.amount * crafts, ing.type, depth + 1)
+      end
+    else
+      missing[item] = (missing[item] or 0) + n
+    end
+  end
+  for _, ing in pairs(recipe.ingredients or {}) do
+    need(ing.name, ing.amount * count, ing.type, 0)
+  end
+  local out = {}
+  for name, n in pairs(missing) do out[#out + 1] = {name = name, count = n} end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  return out
 end
 
 return honesty
