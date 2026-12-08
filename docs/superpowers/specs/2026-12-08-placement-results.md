@@ -297,3 +297,22 @@ meantime, that tick uses the fallback. The fallback still builds at start (`tick
 - **A line into a lake:** the first walking stance (8 tiles ahead, at the line's end) lay in the
   water: `no_path`; the next stance worked, and the line stopped at the first water tile with
   `cannot_place`, the water tiles reported as `remaining`.
+
+## Underground pipes (place_line, the player's rule, measured on the test server, 2026-12-08)
+
+- `prototypes.entity["pipe-to-ground"]`: 1x1; fluidbox 1 has a `normal` connection in the entity's
+  direction and an `underground` one behind it with `max_underground_distance = 10` (also
+  `layers = {empty_space, lava_tile}`: only those tiles stop it, water does not). A pipe-to-ground
+  facing north has its open side north. Recipe `pipe-to-ground` enabled at the start: 10 pipe +
+  5 iron-plate -> 2.
+- 2.1 has no `LuaEntity.fluidbox`: `get_fluid_box_neighbours(i)`, `get_fluid_box_pipe_connections(i)`
+  and `get_fluid_segment_id(i)`. Connections are joined on the game's next update: read right after
+  `create_entity` they still show the old state.
+- Pairs (entrance facing west at x, exit facing east at x + k): connected for k = 1, 9 and **10**;
+  not for 11 and 12. So a pair covers at most 11 tiles inclusive.
+- Between a pair: a plain pipe or a pipe-to-ground facing across the line does not interfere; a
+  pipe-to-ground facing along the line (either way) takes the connection.
+- An exit next to an entrance (open sides facing) connects; an exit's open side next to a plain
+  pipe connects; an entrance's closed side next to a plain pipe does not.
+- A 25-tile line from an offshore pump's outlet: 3 pairs (11 + 11 + 3), one fluid segment, and
+  water (100) in the far end after 300 ticks.

@@ -408,10 +408,10 @@ async def test_place_line_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     schema = listed["place_line"].input_schema
     assert set(schema["required"]) == {"item", "from", "to", "why"}
-    assert set(schema["properties"]) == {"item", "from", "to", "why", "direction"}
+    assert set(schema["properties"]) == {"item", "from", "to", "why", "direction", "underground"}
     assert schema["additionalProperties"] is False
     d = listed["place_line"].description
-    assert "WALKS" in d and "spacing" in d and "remaining" in d
+    assert "WALKS" in d and "spacing" in d and "remaining" in d and "UNDERGROUND" in d
 
 
 LINE = {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 2}}
@@ -430,6 +430,8 @@ LINE = {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 
     {**LINE, "to": {"x": 5, "y": 7}, "why": "w"},                     # diagonal
     {**LINE, "direction": "up", "why": "w"},
     {**LINE, "why": "w", "count": 3},
+    {**LINE, "why": "w", "underground": "yes"},
+    {**LINE, "why": "w", "underground": 1},
 ])
 async def test_place_line_bad_args_never_reach_the_game(tools, fake_game, run, args):
     received = len(fake_game.received)
@@ -454,6 +456,17 @@ async def test_place_line_finishes_lists_normalised_and_recorded(tools, fake_gam
     e = _tool_calls(run)[-1]
     assert e["tool"] == "place_line" and e["why"] == "belt from the drills to the furnaces"
     assert e["tick_after"] is not None
+
+
+async def test_place_line_pipe_segments_and_underground_flag(tools, fake_game):
+    fake_game.set_outcome("place_line", "finished", None, ticks=3, report={
+        "placed": [], "remaining": {}, "walks": {}, "segments": {}, "ticks": 3})
+    pipe = {"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 12, "y": 0}, "why": "water"}
+    r = await tools.call("place_line", {**pipe, "underground": False})
+    assert r["status"] == "finished" and r["report"]["segments"] == []
+    assert fake_game.acts[-1][1]["underground"] is False
+    await tools.call("place_line", pipe)
+    assert "underground" not in fake_game.acts[-1][1]
 
 
 async def test_place_line_direction_passes(tools, fake_game):

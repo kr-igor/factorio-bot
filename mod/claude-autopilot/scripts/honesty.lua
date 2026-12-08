@@ -87,7 +87,8 @@
 --     character walks at walking speed along a path the game finds, never teleported) until the
 --     next tile is within build reach and the character is not standing on it (in_the_way below),
 --     then place.lua's start / tick for that one tile (item 4, or the player path), at most one
---     tile per game tick. Every check is place's (can_place), made again for each tile.
+--     tile per game tick. Every check is place's (can_place), made again for each tile. Its
+--     underground-pipe plan only reads (ground_allows below, find_entities_filtered).
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -199,6 +200,20 @@ function honesty.in_the_way(ctl, entity_name, position, direction)
   local p = ctl.position
   return p.x + cb.left_top.x < box.right_bottom.x and p.x + cb.right_bottom.x > box.left_top.x and
          p.y + cb.left_top.y < box.right_bottom.y and p.y + cb.right_bottom.y > box.left_top.y
+end
+
+-- Would the game's manual placement check let `entity_name` stand at `position` (ignoring reach
+-- and the inventory, and the character standing there, which a player steps away from)? For
+-- planning only (place_line's underground pipes); every build still goes through can_place.
+function honesty.ground_allows(ctl, entity_name, position, direction)
+  direction = direction or defines.direction.north
+  local pos = honesty.snap(entity_name, position, direction)
+  if pos == nil then return false end
+  local ok = ctl.surface.can_place_entity{
+    name = entity_name, position = pos, direction = direction, force = ctl.force,
+    build_check_type = defines.build_check_type.manual,
+  }
+  return ok or honesty.in_the_way(ctl, entity_name, pos, direction)
 end
 
 -- Open / insert / take reach: the game's own LuaControl.can_reach_entity ("can a given entity be

@@ -1225,6 +1225,13 @@ prototypes = { entity = {
   ["small-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
   ["medium-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
 }, item = {} }
+prototypes.entity["pipe-to-ground"] = proto("pipe-to-ground", 1, 1, { -0.29, -0.29 }, { 0.29, 0.2 })
+prototypes.entity["pipe-to-ground"].name = "pipe-to-ground"
+-- as on 2.1.25: a normal connection (the direction it faces) and an underground one behind it
+prototypes.entity["pipe-to-ground"].fluidbox_prototypes = { { pipe_connections = {
+  { connection_type = "normal", direction = 0 },
+  { connection_type = "underground", direction = 8, max_underground_distance = 10 } } } }
+prototypes.entity["pipe"].fluidbox_prototypes = { { pipe_connections = {} } }
 -- LuaEntityPrototype.get_max_wire_distance(quality?) as on 2.1.25
 for name, d in pairs({ ["small-electric-pole"] = 7.5, ["medium-electric-pole"] = 9 }) do
   prototypes.entity[name].get_max_wire_distance = function() return d end
@@ -1241,7 +1248,7 @@ prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
 prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
 for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",
                      "boiler", "offshore-pump", "fast-transport-belt", "pipe", "stone-wall",
-                     "small-electric-pole", "medium-electric-pole" }) do
+                     "small-electric-pole", "medium-electric-pole", "pipe-to-ground" }) do
   local ep = prototypes.entity[n]
   prototypes.item[n] = { name = n, stack_size = (n:find("belt") and 100) or 50, place_result = ep }
   ep.items_to_place_this = { { name = n, count = 1 } }
@@ -1250,7 +1257,7 @@ for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wo
                           stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1,
                           ["copper-plate"] = 100, ["copper-cable"] = 200, ["electronic-circuit"] = 200,
                           pipe = 100, ["stone-wall"] = 100, ["small-electric-pole"] = 50,
-                          ["medium-electric-pole"] = 50 }) do
+                          ["medium-electric-pole"] = 50, ["pipe-to-ground"] = 50 }) do
   local it = prototypes.item[name] or { name = name }
   it.stack_size = size
   prototypes.item[name] = it

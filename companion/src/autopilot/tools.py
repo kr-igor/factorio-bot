@@ -357,11 +357,16 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
                                f"got {direction!r}")
             game_args["direction"] = direction
+        if _given(args, "underground"):
+            if not isinstance(args["underground"], bool):
+                raise ArgError("bad_args", f"underground must be true or false, got "
+                               f"{args['underground']!r}")
+            game_args["underground"] = args["underground"]
         result = self._action_result(await self.game.run_command(
             protocol.PLACE_LINE, game_args, **self._wait_kwargs()))
         report = result.get("report")
         if isinstance(report, dict):
-            _lists(report, "placed", "remaining", "walks")
+            _lists(report, "placed", "remaining", "walks", "segments")
         return result
 
     async def _pickup(self, args: dict) -> dict:
@@ -616,6 +621,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         direction: Annotated[str | None, Field(
             description="Belts only: north, east, south or west; default: along the line, from "
                         "`from` towards `to`.")] = None,
+        underground: Annotated[bool | None, Field(
+            description="Pipes only. Default true: the line is laid with underground pipes "
+                        "(pipe-to-ground pairs); false: plain pipe on every tile.")] = None,
     ) -> str:
         """Build a straight line of belts, pipes, walls or electric poles from `from` to `to`,
         in order, as a player dragging the cursor along it does: one tile per game tick, each
@@ -625,6 +633,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         walls go on every tile; belts face along the line unless you give direction. Poles go
         every report.spacing tiles (their wire reach rounded down: 7 for small, 9 for medium),
         with one at each end, so each pole connects to the one before it (report.connected).
+        PIPES GO UNDERGROUND by default: pipe-to-ground pairs (an entrance and its exit up to 11
+        tiles apart inclusive, running under anything in between, even water) cover the line,
+        so it takes almost no ground and does not join pipes or machines beside it; plain pipe
+        only for a one-tile remainder, a tile with no free exit within reach, or an end with a
+        machine or pipe beside it (report.segments: {kind underground|pipe, from, to, tiles,
+        reason}). It costs pipe-to-ground (2 per pair; craft 2 from 10 pipe + 5 iron-plate),
+        not pipe: report.need / have per item. underground: false lays plain pipe.
         You must hold enough for the whole line first (report.need / have), else blocked /
         no_item and nothing is built: craft first. It stops at the first tile it cannot build
         and never skips one: blocked with reason cannot_place (water, a tree, rock or building
@@ -633,7 +648,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         not built, report.failed the tile and why, report.walked the tiles walked.
         interrupted (take_back, damaged, ...) keeps what was built (same report); yielded:
         call continue_command. For one building use place; an L-shaped line is two calls."""
-        args = {"item": item, "from": from_, "to": to, "why": why, "direction": direction}
+        args = {"item": item, "from": from_, "to": to, "why": why, "direction": direction,
+                "underground": underground}
         return dumps(await server.dispatch("place_line", {k: v for k, v in args.items()
                                                           if v is not None}))
 

@@ -68,8 +68,15 @@ You are playing Factorio through one character, in place of the human player, us
    out of reach (the only action besides `walk_to` that moves you). Belts face along the line
    (from `from` to `to`) unless you give `direction`. Poles go every `report.spacing` tiles (7 for
    small, 9 for medium electric poles: their wire reach), one at each end, so each connects to
-   the one before it (`report.connected`). You must hold enough for the whole line first, else
-   `no_item` with `report.need` / `have` and nothing is built. It stops at the first tile it
+   the one before it (`report.connected`). Pipe lines are laid UNDERGROUND automatically:
+   pipe-to-ground pairs, an entrance and its exit up to 11 tiles apart, running under anything
+   in between (even water), so the line takes two tiles of ground per 11 and does not join
+   pipes or machines beside it; plain pipe is used only where an underground can't work (a
+   one-tile remainder, no free exit tile within reach, an end with a machine or pipe beside it)
+   and `report.segments` says which and why. That costs `pipe-to-ground` (2 per pair, crafted 2 at
+   a time from 10 pipe + 5 iron plate), so craft those before a pipe line; `underground: false`
+   lays plain pipe on every tile instead. You must hold enough for the whole line first, else
+   `no_item` with `report.need` / `have` (per item) and nothing is built. It stops at the first tile it
    cannot build and never skips one: `report.placed` is what was built, `report.remaining` the
    positions left, `report.failed` where and why (`cannot_place`: water, a tree or building in
    the way; `out_of_reach`: it could not walk there). Clear the way or route around it, then

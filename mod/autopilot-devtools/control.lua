@@ -481,6 +481,69 @@ end
 
 -- {x, y, radius? = 12}: positions near (x, y) where an offshore pump passes the manual check, per
 -- direction (tile centres; at most 3 per direction, nearest first).
+-- {length? = 25, radius? = 120}: an offshore-pump spot (near the test character) whose outlet
+-- leads onto `length` tiles of free dry land in a straight line. Probes with a temporary pump
+-- (created and destroyed here: test set-up only). Returns {pump = {x, y, direction}, from, to}:
+-- from = the outlet tile, to = length - 1 tiles further on.
+handlers.dev_pump_line = function(args)
+  local c = need_test_character()
+  local s = c.surface
+  local length = tonumber(args.length) or 25
+  local r = tonumber(args.radius) or 120
+  local tiles = s.find_tiles_filtered{position = c.position, radius = r,
+                                      collision_mask = "water_tile"}
+  table.sort(tiles, function(a, b)
+    local ax, ay = a.position.x - c.position.x, a.position.y - c.position.y
+    local bx, by = b.position.x - c.position.x, b.position.y - c.position.y
+    return ax * ax + ay * ay < bx * bx + by * by
+  end)
+  local function free(x, y)
+    return s.can_place_entity{name = "pipe-to-ground", position = {x, y}, force = "player",
+                              build_check_type = defines.build_check_type.manual}
+       and s.count_entities_filtered{area = {{x - 3, y - 3}, {x + 3, y + 3}},
+                                     type = {"tree", "simple-entity"}} == 0
+  end
+  local tried = 0
+  for _, t in ipairs(tiles) do
+    for _, d in pairs(DIRS) do
+      for ox = -1, 1 do
+        for oy = -1, 1 do
+          local q = {x = t.position.x + 0.5 + ox, y = t.position.y + 0.5 + oy}
+          if s.can_place_entity{name = "offshore-pump", position = q, direction = d,
+                                force = "player",
+                                build_check_type = defines.build_check_type.manual} then
+            tried = tried + 1
+            local pump = s.create_entity{name = "offshore-pump", position = q, direction = d,
+                                         force = "player"}
+            local out = nil
+            for _, pc in pairs(pump.get_fluid_box_pipe_connections(1) or {}) do
+              if pc.connection_type == "normal" then out = pc.target_position end
+            end
+            local pp = {x = pump.position.x, y = pump.position.y}
+            pump.destroy()
+            if out then
+              local ux, uy = out.x - pp.x, out.y - pp.y
+              local n = math.max(math.abs(ux), math.abs(uy))
+              ux, uy = ux / n, uy / n
+              local ok = true
+              for k = 0, length - 1 do
+                if not free(out.x + ux * k, out.y + uy * k) then ok = false break end
+              end
+              if ok then
+                return {pump = {x = pp.x, y = pp.y, direction = DIR_NAMES[d]},
+                        from = {x = out.x, y = out.y},
+                        to = {x = out.x + ux * (length - 1), y = out.y + uy * (length - 1)}}
+              end
+            end
+            if tried > 300 then return {ok = false, error = "no_pump_line"} end
+          end
+        end
+      end
+    end
+  end
+  return {ok = false, error = "no_pump_line"}
+end
+
 handlers.dev_find_offshore = function(args)
   local s = game.surfaces["nauvis"]
   local r = tonumber(args.radius) or 12
@@ -611,6 +674,7 @@ end
 
 -- {x, y, radius?=0.5}: what is at a spot (entities incl. items on ground), and the tile there.
 -- Electric poles also list `copper`: the positions of the poles their copper wire reaches.
+-- Entities holding fluid list `fluid` (name -> amount) and `segment` (their fluid segment id).
 handlers.dev_at = function(args)
   local s = game.surfaces["nauvis"]
   local p = {x = args.x, y = args.y}
@@ -624,7 +688,14 @@ handlers.dev_at = function(args)
         copper[#copper + 1] = pos_of(c.target.owner.position)
       end
     end
+    local fluid, segment = nil, nil
+    if e.fluids_count and e.fluids_count > 0 then
+      fluid = e.get_fluid_contents()
+      local ok, id = pcall(function() return e.get_fluid_segment_id(1) end)
+      segment = ok and id or nil
+    end
     out.entities[#out.entities + 1] = {name = e.name, type = e.type, position = pos_of(e.position),
+                                       fluid = fluid, segment = segment,
                                        direction = DIR_NAMES[e.direction] or e.direction,
                                        unit_number = e.unit_number,
                                        stack = e.type == "item-entity" and e.stack.name or nil,

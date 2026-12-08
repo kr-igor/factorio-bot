@@ -113,12 +113,14 @@ def test_pole_spacing_floor_of_wire_reach_both_ends(rt):
 def test_not_enough_items_blocks_before_anything(rt):
     give(rt, "pipe", 3)
     tick = rt.game.tick
-    out = line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 6, "y": 3}})
+    out = line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 6, "y": 3},
+                      "underground": False})
     assert out["ok"] is True
     s = rt.status("L")
     assert (s["status"], s["reason"]) == ("blocked", "no_item")
     r = s["report"]
-    assert r["need"] == 5 and r["have"] == 3 and r["ticks"] == 0 and "2 more" in r["detail"]
+    assert r["need"] == {"pipe": 5} and r["have"] == {"pipe": 3} and r["ticks"] == 0
+    assert "2 more pipe" in r["detail"]
     assert len(r["remaining"]) == 5 and r["placed"] in ([], {})
     assert count(rt, "pipe") == 3 and len(rt.world.creates) == 0
     assert rt.game.tick == tick and rt.game.tick_paused is True
@@ -133,6 +135,9 @@ def test_not_enough_items_blocks_before_anything(rt):
     {"item": "transport-belt", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0},
      "direction": "up"},
     {"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0}, "direction": "east"},
+    {"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0}, "underground": "yes"},
+    {"item": "transport-belt", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0},
+     "underground": True},
     {"item": "stone-furnace", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0}},
     {"item": "iron-plate", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0}},
     {"item": "no-such-item", "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 0}},
@@ -190,7 +195,8 @@ def test_long_line_walks_beside_it_and_places_everything(rt):
 def test_character_standing_on_the_line_steps_aside_first(rt):
     rt.character.position = rt.lua.table_from({"x": 1.5, "y": 0.5})  # on the second pipe's tile
     give(rt, "pipe", 4)
-    line(rt, **{"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 3, "y": 0}})
+    line(rt, **{"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 3, "y": 0},
+                "underground": False})
     drive(rt)
     s = rt.status("L")
     assert s["status"] == "finished", s
@@ -292,3 +298,140 @@ def test_yield_and_continue_resume_the_line(rt):
     drive(rt)
     s = rt.status("L")
     assert s["status"] == "finished" and len(s["report"]["placed"]) == 28
+
+
+# ------------------------------------------------------------------ pipes go underground
+
+def plan(require_mod, n, free=None, span=11, start_plain=False, end_plain=False, cut=None):
+    pl = require_mod("scripts.actions.place_line")
+    free = free or {i: True for i in range(1, n + 1)}
+    kinds, segs = pl.plan_pipes(n, free, span, start_plain, end_plain, cut or {})
+    ks = [kinds[i] for i in range(1, n + 1)]
+    ss = [(segs[i].kind, segs[i].first, segs[i].last, segs[i].reason)
+          for i in range(1, len(segs) + 1)]
+    return ks, ss
+
+
+@pytest.mark.parametrize("n", range(1, 26))
+def test_pipe_plan_all_free_lengths_1_to_25(require_mod, n):
+    ks, ss = plan(require_mod, n)
+    # every tile is covered, pairs alternate in ... out with at most span (11) tiles inclusive
+    pos = 1
+    for kind, first, last, _ in ss:
+        assert first == pos
+        if kind == "underground":
+            assert 2 <= last - first + 1 <= 11
+            assert ks[first - 1] == "in" and ks[last - 1] == "out"
+            assert all(k == "under" for k in ks[first:last - 1])
+        else:
+            assert all(k == "pipe" for k in ks[first - 1:last])
+        pos = last + 1
+    assert pos == n + 1
+    pairs = [s for s in ss if s[0] == "underground"]
+    pipes = ks.count("pipe")
+    # pairs as long as they can be; plain pipe only for a remainder of one tile
+    assert pipes == (1 if n % 11 == 1 else 0)
+    assert len(pairs) == n // 11 + (1 if n % 11 >= 2 else 0)
+    if pipes:
+        assert ss[-1] == ("pipe", n, n, "remainder")
+
+
+def test_pipe_plan_examples(require_mod):
+    assert plan(require_mod, 12)[1] == [("underground", 1, 11, None), ("pipe", 12, 12, "remainder")]
+    assert plan(require_mod, 25)[1] == [("underground", 1, 11, None), ("underground", 12, 22, None),
+                                        ("underground", 23, 25, None)]
+
+
+def test_pipe_plan_blocked_exit_shifts_the_pair(require_mod):
+    free = {i: True for i in range(1, 16)}
+    free[11] = False                       # the would-be exit (water, a building)
+    ks, ss = plan(require_mod, 15, free)
+    # exit at 9 so the next entrance (10) is free and that pair runs under 11
+    assert ss == [("underground", 1, 9, None), ("underground", 10, 15, None)]
+    assert ks[10] == "under"
+
+
+def test_pipe_plan_blocked_entrance_is_a_plain_pipe_that_fails(require_mod):
+    free = {i: True for i in range(1, 6)}
+    free[1] = False
+    ks, ss = plan(require_mod, 5, free)
+    assert ss[0] == ("pipe", 1, 1, "blocked") and ss[1] == ("underground", 2, 5, None)
+
+
+def test_pipe_plan_too_long_a_blocked_stretch(require_mod):
+    free = {i: True for i in range(1, 21)}
+    for i in range(3, 16):
+        free[i] = False                    # 13 blocked tiles: no pair can span them
+    ks, ss = plan(require_mod, 20, free)
+    assert ("pipe", 3, 15, "blocked") in ss  # planned where it must fail: the build stops at 3
+
+
+def test_pipe_plan_ends_that_connect_sideways_are_plain(require_mod):
+    ks, ss = plan(require_mod, 8, start_plain=True, end_plain=True)
+    assert ss == [("pipe", 1, 1, "end_connects_sideways"), ("underground", 2, 7, None),
+                  ("pipe", 8, 8, "end_connects_sideways")]
+    assert plan(require_mod, 1, start_plain=True, end_plain=True)[0] == ["pipe"]
+
+
+def test_pipe_plan_never_runs_under_an_underground_on_the_axis(require_mod):
+    ks, ss = plan(require_mod, 15, cut={6: True},
+                  free={i: i != 6 for i in range(1, 16)})
+    assert ss[0] == ("underground", 1, 4, None) or ss[0][2] < 6
+    assert all(not (s[0] == "underground" and s[1] < 6 < s[2]) for s in ss)
+
+
+def test_pipe_line_lays_undergrounds_facing_the_right_way(rt):
+    give(rt, "pipe-to-ground", 4)
+    line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 14, "y": 3}})
+    drive(rt)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert [(p["name"], p["position"]["x"], p["direction"]) for p in r["placed"]] == [
+        ("pipe-to-ground", 2.5, "west"), ("pipe-to-ground", 12.5, "east"),
+        ("pipe-to-ground", 13.5, "west"), ("pipe-to-ground", 14.5, "east")]
+    assert r["need"] == {"pipe-to-ground": 4}
+    assert [(g["kind"], g["from"]["x"], g["to"]["x"], g["tiles"]) for g in r["segments"]] == [
+        ("underground", 2.5, 12.5, 11), ("underground", 13.5, 14.5, 2)]
+    assert count(rt, "pipe-to-ground") == 0 and count(rt, "pipe") == 0
+    assert entities(rt, "pipe") == []
+
+
+def test_pipe_line_short_of_undergrounds_is_no_item_for_each(rt):
+    give(rt, "pipe", 30)
+    give(rt, "pipe-to-ground", 1)
+    line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 13, "y": 3}})
+    s = rt.status("L")
+    assert (s["status"], s["reason"]) == ("blocked", "no_item")
+    r = s["report"]
+    assert r["need"] == {"pipe-to-ground": 2, "pipe": 1}
+    assert r["have"] == {"pipe-to-ground": 1, "pipe": 30}
+    assert "1 more pipe-to-ground" in r["detail"] and len(rt.world.creates) == 0
+
+
+def test_pipe_line_underground_false_is_plain_pipe(rt):
+    give(rt, "pipe", 5)
+    line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 6, "y": 3},
+                "underground": False})
+    drive(rt)
+    r = rt.status("L")["report"]
+    assert [p["name"] for p in r["placed"]] == ["pipe"] * 5 and "segments" not in r
+
+
+def test_pipe_line_end_beside_a_machine_is_plain_and_blocked_exit_shifts(rt):
+    m = rt.add_entity(name="boiler", type="boiler", x=2.5, y=4.5, unit_number=50, half=0.4)
+    m.prototype.fluidbox_prototypes = rt.lua.table_from([{}])
+    rt.add_entity(name="wooden-chest", type="container", x=12.5, y=3.5, unit_number=51, half=0.3)
+    give(rt, "pipe-to-ground", 6)
+    give(rt, "pipe", 2)
+    line(rt, **{"item": "pipe", "from": {"x": 2, "y": 3}, "to": {"x": 16, "y": 3}})
+    drive(rt)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    segs = [(g["kind"], g["from"]["x"], g["to"]["x"], g.get("reason"))
+            for g in s["report"]["segments"]]
+    assert segs[0] == ("pipe", 2.5, 2.5, "end_connects_sideways")
+    # 3.5 .. 13.5 would end on the chest at 12.5's neighbour; the exit avoids the chest's tile
+    assert all(not (k == "underground" and (a == 12.5 or b == 12.5)) for k, a, b, _ in segs)
+    built = {(p["position"]["x"]) for p in s["report"]["placed"]}
+    assert 12.5 not in built

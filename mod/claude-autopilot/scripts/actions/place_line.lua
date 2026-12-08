@@ -10,12 +10,28 @@
 -- (the last gap may be shorter). Belts face along the line (from -> to) unless `direction` is
 -- given; direction is refused for the other items. At most MAX_POSITIONS positions.
 --
+-- Pipes go underground (the player's rule, 2026-12-08), unless `underground = false`: the line is
+-- covered with pipe-to-ground pairs (plan_pipes below), an entrance facing back along the line
+-- (its open side towards `from`) and its exit facing forward, up to span = the prototype's
+-- max_underground_distance + 1 tiles apart inclusive (2.1.25: 10 -> 11; measured: a pair 10 apart
+-- connects, 11 apart doesn't). Nothing is built on the tiles a pair runs under (anything may be
+-- there, water too; only lava / empty space stop an underground pipe, none on nauvis). Plain pipe
+-- only where an underground can't work, reported per segment: `remainder` (one tile left),
+-- `no_exit_within_reach` (no free tile within span to end a pair), `blocked` (the tile itself is
+-- taken: planned as a pipe whose build fails, so the command stops there), and
+-- `end_connects_sideways` (something holding fluid stands beside `from` / `to` off the line: an
+-- underground's only open side faces along the line). Exits are moved back so the next tile is
+-- free when they can be. A pair never runs under an underground pipe already on the line facing
+-- along it (it would take the connection, measured). Item check: pipe-to-ground and pipe
+-- counted separately. After the last pipe the command waits one tick and reports `connected`
+-- (all built pipes in one fluid segment: the game joins segments on its next update).
+--
 -- Refused with nothing changed:
 --   bad_args (error): item missing / unknown / not a belt, pipe, wall or electric pole; from / to
 --     not {x, y} numbers; not straight; too long; direction not north/east/south/west, or given
---     for something that is not a belt.
---   blocked / no_item at once (ticks 0): the character holds fewer than the line needs
---     (report.need / have). Nothing is placed: craft first. (Refusing up front rather than
+--     for something that is not a belt; underground not a boolean, or given for a non-pipe.
+--   blocked / no_item at once (ticks 0): the character holds fewer than the line needs of any item
+--     (report.need / have per item). Nothing is placed: craft first. (Refusing up front rather than
 --     building part of the line: Claude can craft the rest first, and a half line is rarely what
 --     it wants.)
 --
@@ -42,11 +58,12 @@
 -- Interrupts: damaged (as walk_to), and the runner's take_back / died / run_ended / cancelled /
 -- superseded. stop() stops the walking; what was built stays built and is reported.
 --
--- Report: {item, entity, direction? (belts), spacing? (poles), total, placed = [{name, position,
+-- Report: {item, entity, direction? (belts), spacing? (poles), segments? (pipes: [{kind =
+-- underground | pipe, from, to, tiles, reason?}]), total, placed = [{name, position,
 -- direction, unit_number}], remaining = [{x, y}] (not built, in order), walked (tiles),
 -- walks = [{to, distance_walked, status, reason?}], path = {player = n, fallback = n},
--- picked_up?, left_on_ground?, failed? = {position, reason, detail}, need / have (no_item),
--- connected? (poles: every pole wired to the one before it), ticks}.
+-- picked_up?, left_on_ground?, failed? = {position, reason, detail}, need / have ({item = n}),
+-- connected? (poles: every pole wired to the one before it; pipes: one fluid segment), ticks}.
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
@@ -63,6 +80,8 @@ local CANDIDATES = 4     -- stances tried for one tile (start_walk)
 
 local LINE_TYPES = {["transport-belt"] = true, pipe = true, wall = true, ["electric-pole"] = true}
 local DIRECTIONS = {"north", "east", "south", "west"}
+
+local underground_of -- forward
 
 local function lookup(kind, name)
   local ok, p = pcall(function() return prototypes[kind][name] end)
@@ -97,6 +116,88 @@ local function max_wire_distance(proto)
   return nil
 end
 
+-- The underground pipe for pipe `pipe_name`: {name, item, span} or nil. span = tiles from an
+-- entrance to its exit inclusive = max_underground_distance + 1 (2.1.25: max_underground_distance
+-- 10; a pair 10 tiles apart (9 between) connects, 11 apart does not: measured).
+underground_of = function(pipe_name)
+  if pipe_name ~= "pipe" then return nil end
+  local proto = lookup("entity", "pipe-to-ground")
+  if proto == nil then return nil end
+  local dist = nil
+  pcall(function()
+    for _, fb in pairs(proto.fluidbox_prototypes) do
+      for _, pc in pairs(fb.pipe_connections) do
+        if pc.connection_type == "underground" and pc.max_underground_distance then
+          dist = pc.max_underground_distance
+        end
+      end
+    end
+  end)
+  local items = proto.items_to_place_this
+  local item = items and items[1] and items[1].name or nil
+  if dist == nil or dist < 1 or item == nil then return nil end
+  return {name = proto.name, item = item, span = dist + 1}
+end
+
+-- The underground plan for a straight pipe line of n tiles (pure, unit-tested):
+--   free[i]       tile i can hold a pipe or underground pipe (false: water, a building, ...)
+--   span          an entrance and its exit at most span tiles apart, inclusive
+--   start_plain   tile 1 must be a plain pipe (something beside it, off the line, takes fluid:
+--                 an underground's one open side faces along the line only); end_plain likewise
+--   cut[i]        an underground pipe facing along the line already lies on tile i: a pair may
+--                 not run under it (it would take the connection, measured 2.1.25)
+-- Greedy from the start: at tile i (free) the pair's exit is the farthest free tile j within span
+-- (and before any cut), preferring a j whose next tile is free too (so the line can go on); no
+-- such j (the last tile, or nothing free within span) -> a plain pipe at i. A tile that is not
+-- free where something must stand is planned as a plain pipe: its build fails (cannot_place) and
+-- the command stops there, reported. Returns a list of kinds per tile ("pipe", "in", "out", or
+-- "under": crossed by a pair, nothing built) and the segments [{kind, first, last, reason?}].
+function place_line.plan_pipes(n, free, span, start_plain, end_plain, cut)
+  cut = cut or {}
+  local kinds, segs = {}, {}
+  local function plain(i, reason)
+    kinds[i] = "pipe"
+    local last = segs[#segs]
+    if last and last.kind == "pipe" and last.last == i - 1 and last.reason == reason then
+      last.last = i
+    else
+      segs[#segs + 1] = {kind = "pipe", first = i, last = i, reason = reason}
+    end
+  end
+  local limit = end_plain and n - 1 or n
+  local i = 1
+  if start_plain and n >= 1 then plain(1, "end_connects_sideways") i = 2 end
+  while i <= limit do
+    local j_any, j_good = nil, nil
+    if free[i] then
+      local top = math.min(i + span - 1, limit)
+      for k = i + 1, top do
+        if cut[k] then top = k - 1 break end
+      end
+      for j = top, i + 1, -1 do
+        if free[j] then
+          j_any = j_any or j
+          if j == limit or free[j + 1] then j_good = j break end
+        end
+      end
+    end
+    local j = j_good or j_any
+    if j then
+      kinds[i], kinds[j] = "in", "out"
+      for k = i + 1, j - 1 do kinds[k] = "under" end
+      segs[#segs + 1] = {kind = "underground", first = i, last = j}
+      i = j + 1
+    else
+      local reason = (not free[i] and "blocked") or (i == limit and "remainder") or
+                     "no_exit_within_reach"
+      plain(i, reason)
+      i = i + 1
+    end
+  end
+  if end_plain and n >= 2 then plain(n, "end_connects_sideways") end
+  return kinds, segs
+end
+
 -- args -> the plan {item, name, type, direction, positions, spacing, axis}; or nil, why.
 local function parse(args)
   local item = args.item
@@ -123,6 +224,12 @@ local function parse(args)
     if etype ~= "transport-belt" then
       return nil, "direction is for belts only (" .. item .. " has none)"
     end
+  end
+  if args.underground ~= nil then
+    if type(args.underground) ~= "boolean" then
+      return nil, "underground must be true or false"
+    end
+    if etype ~= "pipe" then return nil, "underground is for pipes only" end
   end
   local north = defines.direction.north
   local a = honesty.snap(name, from, north)
@@ -163,8 +270,12 @@ local function parse(args)
                   (dy < 0 and "north") or "north"
     end
   end
+  local ug = nil
+  if etype == "pipe" and args.underground ~= false and (dx ~= 0 or dy ~= 0) then
+    ug = underground_of(name)
+  end
   return {item = item, name = name, type = etype, direction = direction, positions = positions,
-          spacing = spacing, from = a, axis = {x = dx, y = dy}, size = size}
+          spacing = spacing, from = a, axis = {x = dx, y = dy}, size = size, ug = ug}
 end
 
 local function sub(ctx, slot)
@@ -188,6 +299,93 @@ local function perpendicular(slot)
   return {x = -ax.y, y = ax.x}
 end
 
+local OPPOSITE = {north = "south", south = "north", east = "west", west = "east"}
+
+local function axis_name(ax)
+  return (ax.x > 0 and "east") or (ax.x < 0 and "west") or (ax.y > 0 and "south") or "north"
+end
+
+-- Something beside tile `pos` (off the line) that holds fluid: an underground pipe's open side
+-- can't face it.
+local function fluid_beside(c, slot, pos)
+  local perp = perpendicular(slot)
+  for _, s in ipairs({-1, 1}) do
+    local q = {x = pos.x + perp.x * s, y = pos.y + perp.y * s}
+    for _, e in pairs(c.surface.find_entities_filtered{
+        area = {{q.x - 0.4, q.y - 0.4}, {q.x + 0.4, q.y + 0.4}}}) do
+      local ok, fbs = pcall(function() return e.prototype.fluidbox_prototypes end)
+      if e.valid and e ~= c and ok and fbs and #fbs > 0 then return true end
+    end
+  end
+  return false
+end
+
+-- Turn slot.positions (every tile) into the underground plan: entrances, exits and plain pipes
+-- (the tiles a pair runs under drop out), and slot.segments for the report.
+local function plan_underground(ctx)
+  local slot, c = ctx.slot, ctx.character
+  local ug, pos = slot.ug, slot.positions
+  local fwd = axis_name(slot.axis)
+  local back = OPPOSITE[fwd]
+  local free, cut = {}, {}
+  for i, p in ipairs(pos) do
+    free[i] = honesty.ground_allows(c, ug.name, p, defines.direction[fwd])
+    for _, e in pairs(c.surface.find_entities_filtered{
+        area = {{p.x - 0.4, p.y - 0.4}, {p.x + 0.4, p.y + 0.4}}, name = ug.name}) do
+      if e.direction == defines.direction[fwd] or e.direction == defines.direction[back] then
+        cut[i] = true
+      end
+    end
+  end
+  local kinds, segs = place_line.plan_pipes(#pos, free, ug.span, fluid_beside(c, slot, pos[1]),
+                                            fluid_beside(c, slot, pos[#pos]), cut)
+  local out = {}
+  for i, p in ipairs(pos) do
+    local k = kinds[i]
+    if k == "pipe" then
+      out[#out + 1] = {x = p.x, y = p.y}
+    elseif k == "in" or k == "out" then
+      out[#out + 1] = {x = p.x, y = p.y, item = ug.item, name = ug.name,
+                       direction = k == "in" and back or fwd}
+    end
+  end
+  local segments = {}
+  for _, sg in ipairs(segs) do
+    local a, b = pos[sg.first], pos[sg.last]
+    segments[#segments + 1] = {kind = sg.kind, from = {x = a.x, y = a.y}, to = {x = b.x, y = b.y},
+                               tiles = sg.last - sg.first + 1, reason = sg.reason}
+  end
+  slot.positions, slot.segments = out, segments
+end
+
+-- What each position needs: {item = count}.
+local function needs(slot)
+  local need = {}
+  for _, p in ipairs(slot.positions) do
+    local it = p.item or slot.item
+    need[it] = (need[it] or 0) + 1
+  end
+  return need
+end
+
+-- Pipes: are all the pipes built in one fluid system (one fluid segment)? nil when unreadable.
+local function pipes_connected(ctx)
+  local slot, c = ctx.slot, ctx.character
+  if slot.type ~= "pipe" or #slot.placed < 2 then return nil end
+  local ok, res = pcall(function()
+    local seg = nil
+    for _, p in ipairs(slot.placed) do
+      local e = c.surface.find_entity(p.name, p.position)
+      if e == nil then return false end
+      local id = e.get_fluid_segment_id(1)
+      if seg == nil then seg = id elseif id ~= seg then return false end
+    end
+    return true
+  end)
+  if ok then return res end
+  return nil
+end
+
 local function remaining(slot)
   local out = {}
   for i = slot.next, #slot.positions do
@@ -199,9 +397,11 @@ end
 
 local function needs_walk(ctx, pos)
   local slot, c = ctx.slot, ctx.character
-  local dir = slot.direction and defines.direction[slot.direction] or nil
-  local ok = honesty.reach_build(c, slot.name, pos, dir)
-  return not ok or honesty.in_the_way(c, slot.name, pos, dir)
+  local d = pos.direction or slot.direction
+  local dir = d and defines.direction[d] or nil
+  local name = pos.name or slot.name
+  local ok = honesty.reach_build(c, name, pos, dir)
+  return not ok or honesty.in_the_way(c, name, pos, dir)
 end
 
 -- Poles: is every pole wired (copper) to the one before it? nil when it can't be read.
@@ -313,13 +513,20 @@ step = function(ctx)
   local slot = ctx.slot
   local i = slot.next
   if i > #slot.positions then
-    slot.connected = poles_connected(ctx)
+    -- poles are wired by the build itself; fluid segments are joined on the game's next update,
+    -- so pipes are checked one tick after the last one (measured: right after a build the
+    -- segment ids are not yet joined)
+    if slot.type == "pipe" then
+      slot.connected = pipes_connected(ctx)
+    else
+      slot.connected = poles_connected(ctx)
+    end
     return {status = "finished"}
   end
   local pos = slot.positions[i]
   if needs_walk(ctx, pos) then
     if slot.walked_for == i then
-      local _, d = honesty.reach_build(ctx.character, slot.name, pos, nil)
+      local _, d = honesty.reach_build(ctx.character, pos.name or slot.name, pos, nil)
       return blocked(ctx, "out_of_reach", string.format("(%s, %s) is still %s tiles away after "
                      .. "walking (or the character is on it); build reach is %s", pos.x, pos.y,
                      d and round(d) or "?", ctx.character.build_distance))
@@ -328,8 +535,8 @@ step = function(ctx)
     return start_walk(ctx, i, 1)
   end
   local pctx = sub(ctx, {})
-  local res = place.start(pctx, {item = slot.item, x = pos.x, y = pos.y,
-                                 direction = slot.direction})
+  local res = place.start(pctx, {item = pos.item or slot.item, x = pos.x, y = pos.y,
+                                 direction = pos.direction or slot.direction})
   if res and res.error then
     return blocked(ctx, "internal_error", tostring(res.detail))
   end
@@ -349,11 +556,11 @@ step = function(ctx)
   slot.placed[#slot.placed + 1] = {name = e.name, position = e.position, direction = e.direction,
                                    unit_number = e.unit_number}
   slot.next = i + 1
-  if slot.next > #slot.positions then
+  if slot.next > #slot.positions and slot.type ~= "pipe" then
     slot.connected = poles_connected(ctx)
     return {status = "finished"}
   end
-  return nil
+  return nil -- the next tick builds the next tile (or, for pipes, checks the connection)
 end
 
 function place_line.start(ctx, args)
@@ -363,12 +570,20 @@ function place_line.start(ctx, args)
   for k, v in pairs(plan) do slot[k] = v end
   slot.next, slot.placed, slot.walks, slot.walked = 1, {}, {}, 0
   slot.path = {player = 0, fallback = 0}
-  local need = #plan.positions
-  local have = honesty.item_count(ctx.character, plan.item)
-  if have < need then
-    slot.need, slot.have = need, have
-    slot.failed = {reason = "no_item", detail = string.format("the line needs %d %s, you hold %d: "
-                   .. "craft or fetch %d more first", need, plan.item, have, need - have)}
+  if slot.ug then plan_underground(ctx) end
+  local need, have, short = needs(slot), {}, {}
+  for it, n in pairs(need) do
+    have[it] = honesty.item_count(ctx.character, it)
+    if have[it] < n then
+      short[#short + 1] = string.format("%d more %s (needs %d, you hold %d)", n - have[it], it, n,
+                                        have[it])
+    end
+  end
+  slot.need, slot.have = need, have
+  if #short > 0 then
+    table.sort(short)
+    slot.failed = {reason = "no_item", detail = "the line needs " .. table.concat(short, ", ") ..
+                   ": craft or fetch them first; nothing was built"}
     return {status = "blocked", reason = "no_item"}
   end
   return nil -- builds from the next tick, while the game runs
@@ -405,7 +620,7 @@ function place_line.report(ctx)
              remaining = remaining(slot), walked = round(walked), walks = slot.walks,
              path = slot.path, picked_up = slot.picked_up, left_on_ground = slot.left_on_ground,
              failed = slot.failed, need = slot.need, have = slot.have,
-             connected = slot.connected}
+             connected = slot.connected, segments = slot.segments}
   if slot.failed then r.detail = slot.failed.detail end
   return r
 end
