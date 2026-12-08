@@ -96,6 +96,24 @@ def test_insert_partial_is_finished_with_short(rt):
     assert inv(rt) == {"iron-ore": 40} and total(rt, f) == before
 
 
+def test_insert_is_capped_at_the_stack_size_per_slot(rt):
+    # the game's entity.insert overfills a furnace's input slot (70 iron ore, stack 50); a
+    # player's click stops at 50: the rest stays with the character
+    give(rt, iron_ore=100)
+    f = furnace(rt)
+    before = total(rt, f)
+    s = run(rt, "insert", unit_number=70, item="iron-ore", count=100)
+    r = s["report"]
+    assert s["status"] == "finished" and r["moved"] == {"iron-ore": 50}
+    assert r["short"] == 50 and r["short_reason"] == "not_accepted" and r["capped"] == 20
+    assert ent_items(f) == {"iron-ore": 50} and inv(rt) == {"iron-ore": 50}
+    assert total(rt, f) == before
+    s = run(rt, "insert", "t2", unit_number=70, item="iron-ore", count=5)
+    assert (s["status"], s["reason"]) == ("blocked", "not_accepted")
+    assert s["report"]["capped"] == 5 and ent_items(f) == {"iron-ore": 50}
+    assert inv(rt) == {"iron-ore": 50}
+
+
 def test_insert_not_accepted_changes_nothing(rt):
     give(rt, iron_plate=5, iron_ore=5)
     f = furnace(rt, inventories=[{}, {"iron-ore": 50}])

@@ -50,7 +50,10 @@
 --     work while paused; a player's transfer is instant too: ticks = 0):
 --     insert: `entity.insert{name, count}` (the game picks the inventory as for a player: fuel
 --     into fuel, ore into the furnace's input, only recipe ingredients into an assembler; it
---     refuses what the building doesn't take), then `take_items` of exactly what went in.
+--     refuses what the building doesn't take); then, as a player's click stops at the stack size
+--     (a stone furnace's one input slot: 50 iron ore by hand, 70 by entity.insert), what is above
+--     slots x stack size in any of its inventories is removed again (`inventory.remove`); then
+--     `take_items` of exactly what stayed in.
 --     take: `character main inventory.insert{name, count, quality}` first, then
 --     `building inventory.remove{name, count, quality}` of exactly what went in (an item's extra
 --     data such as spoilage is not carried over: none of the early-game items have any).
@@ -427,26 +430,48 @@ function honesty.entity_inventories(entity)
   return out
 end
 
+local function slot_count(inv)
+  local ok, n = pcall(function() return #inv end)
+  if ok and type(n) == "number" then return n end
+  return 1
+end
+
 -- A player's transfer of `count` `name` from the character into `entity` (cursor click on the
 -- building / ctrl-click from the inventory): the game's own LuaEntity.insert chooses the inventory
 -- as for a player (measured 2.1.25: coal into a furnace's fuel slot and nothing else once that is
 -- full; iron ore into its input; iron plate refused by a furnace while steel is not researched;
 -- coal into a burner drill's fuel, ore refused; an assembler only takes its recipe's
--- ingredients). The character must hold `count` (the caller checks). Only what went in is then
--- removed from the character: returns moved (0 = the entity took none).
+-- ingredients). Then capped at what a player is known to manage: no inventory holds more of the
+-- item than its slots times the stack size. LuaEntity.insert (and the input inventory's own
+-- insert) put 70 iron ore into a stone furnace's single input slot (stack size 50), while a
+-- player's click on the real client stops at 50 (the second stack stays in the cursor; controller,
+-- 2026-12-08); the excess goes straight back out of that inventory. The character must hold
+-- `count` (the caller checks). Only what stayed in is then removed from the character. Returns
+-- moved (0 = the entity took none) and capped (how many the cap sent back).
 function honesty.insert_into(ctl, entity, name, count)
+  local invs = honesty.entity_inventories(entity)
   local moved = entity.insert{name = name, count = count}
-  if moved <= 0 then return 0 end
+  if moved <= 0 then return 0, 0 end
+  local size, capped = stack_size(name), 0
+  for _, e in ipairs(invs) do
+    local over = e.inventory.get_item_count(name) - slot_count(e.inventory) * size
+    if over > 0 and capped < moved then
+      local back = e.inventory.remove{name = name, count = math.min(over, moved - capped)}
+      capped = capped + back
+    end
+  end
+  moved = moved - capped
+  if moved <= 0 then return 0, capped end
   local removed = honesty.take_items(ctl, name, moved)
   if removed < moved then -- can't happen when the caller checked has_items; never create items
     local extra = moved - removed
-    for _, e in ipairs(honesty.entity_inventories(entity)) do
+    for _, e in ipairs(invs) do
       if extra <= 0 then break end
       extra = extra - e.inventory.remove{name = name, count = extra}
     end
     moved = removed
   end
-  return moved
+  return moved, capped
 end
 
 -- A player's transfer out of a building's inventory into the character: up to `count` of `name`

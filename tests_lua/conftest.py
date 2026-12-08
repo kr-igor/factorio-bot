@@ -357,7 +357,7 @@ local function smeltable(n) return SMELTABLE[n] == true end
 local function anything() return true end
 INVENTORY_LAYOUT = {
   furnace = { names = { "fuel", "crafter_input", "crafter_output", "crafter_modules" },
-              slots = { 1, 1, 1, 0 }, accepts = { fuel, smeltable } },
+              slots = { 1, 1, 1, 0 }, accepts = { fuel, smeltable }, overfill = { nil, 20 } },
   ["mining-drill"] = { names = { "fuel", "mining_drill_modules" }, slots = { 1, 0 },
                        accepts = { fuel } },
   container = { names = { "chest" }, slots = { 16 }, accepts = { anything } },
@@ -395,6 +395,7 @@ function world.add_entity(spec)
     for name, n in pairs((spec.inventories or {})[i] or {}) do inv.items[name] = n end
     inv.slots = layout.slots[i]
     inv.accepts = layout.accepts and layout.accepts[i]
+    inv.overfill = layout.overfill and layout.overfill[i]
     e.inventories[i] = inv
     e.inventory_names[i] = layout.names[i]
   end
@@ -427,7 +428,8 @@ local function item_name(item)
   return item
 end
 function world.new_inventory()
-  local inv = { items = {}, capacity = nil, slots = nil }
+  local inv = setmetatable({ items = {}, capacity = nil, slots = nil },
+                           { __len = function(t) return t.slots or 1000 end })
   inv.get_item_count = function(name) return inv.items[name] or 0 end
   inv.total = function()
     local n = 0
@@ -439,9 +441,14 @@ function world.new_inventory()
     for name, c in pairs(inv.items) do used = used + math.ceil(c / stack_size(name)) end
     return math.max(0, (inv.slots or 1000) - used)
   end
+  -- overfill: extra items a script insert puts over a full slot (2.1.25: a stone furnace's input
+  -- slot takes 70 iron ore from entity.insert, stack size 50)
   inv.get_insertable_count = function(item)
     local name = item_name(item)
     local size, c = stack_size(name), inv.items[name] or 0
+    if inv.overfill and inv.slots then
+      return math.max(0, inv.slots * size + inv.overfill - c)
+    end
     return inv.count_empty_stacks() * size + (math.ceil(c / size) * size - c)
   end
   inv.insert = function(s)

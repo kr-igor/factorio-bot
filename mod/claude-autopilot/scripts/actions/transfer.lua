@@ -26,7 +26,11 @@
 --
 -- Where insert puts items: the game's own LuaEntity.insert (honesty.insert_into), which chooses
 -- the inventory the way a player's insert does: fuel into the fuel slot, ore into a furnace's
--- input, recipe ingredients into an assembler, anything into a chest. take: from `inventory`
+-- input, recipe ingredients into an assembler, anything into a chest; capped so that no
+-- inventory holds more than its slots x the stack size (a player's click into a furnace's input
+-- stops at 50 iron ore; entity.insert alone put 70); what the cap sends back stays with the
+-- character and is reported like any other refusal: short_reason (or blocked reason)
+-- not_accepted, with report.capped = how many the cap sent back. take: from `inventory`
 -- (output | fuel | input | chest | any; default output when the building has one, else chest).
 --
 -- Report: {moved = {item = n}, contents = {fuel = {...}, input = {...}, output = {...},
@@ -129,8 +133,13 @@ function insert.start(ctx, args)
     report.detail = string.format("you have %d %s, asked to insert %d", have, item, count)
     return {status = "blocked", reason = "no_item", report = report}
   end
-  local moved = honesty.insert_into(c, e, item, count)
+  local moved, capped = honesty.insert_into(c, e, item, count)
   report.contents = contents(e)
+  if capped > 0 then
+    report.capped = capped
+    report.detail = "the slot holds at most one stack (" .. capped .. " " .. item ..
+                    " did not fit and stayed with you)"
+  end
   if moved <= 0 then
     report.detail = e.name .. " took no " .. item .. ": it doesn't go into this building, or "
                     .. "the slot it goes in is full or holds another item (see contents)"

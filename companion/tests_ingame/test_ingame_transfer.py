@@ -96,18 +96,21 @@ def test_furnace_fuel_and_ore_then_plates_after_smelting(h):
 
 
 def test_furnace_source_full_partial_then_not_accepted(h):
+    # a player's click stops at one stack (50 iron ore) in the furnace's one input slot; the
+    # game's entity.insert alone would put 70 there, the mod caps it
     setup(h, stone_furnace=1, iron_ore=200, copper_ore=5)
     unit = build(h, "f", "stone-furnace", 3, 0)
     before = total(h, unit)
-    s = transfer(h, "i1", "insert", unit_number=unit, item="iron-ore", count=200)
+    s = transfer(h, "i0", "insert", unit_number=unit, item="iron-ore", count=100)
     print("partial", s)
     r = s["report"]
     assert s["status"] == "finished" and r["short_reason"] == "not_accepted"
-    moved = r["moved"]["iron-ore"]
-    assert 0 < moved < 200 and r["short"] == 200 - moved
-    assert inventory(h)["iron-ore"] == 200 - moved
+    assert r["moved"] == {"iron-ore": 50} and r["short"] == 50 and r["capped"] == 20
+    assert r["contents"] == {"input": {"iron-ore": 50}}
+    assert inventory(h)["iron-ore"] == 150 and contents(h, unit) == {"iron-ore": 50}
     s = transfer(h, "i2", "insert", unit_number=unit, item="iron-ore", count=1)
     assert (s["status"], s["reason"]) == ("blocked", "not_accepted") and s["report"]["moved"] == {}
+    assert inventory(h)["iron-ore"] == 150 and contents(h, unit) == {"iron-ore": 50}
     s = transfer(h, "i3", "insert", unit_number=unit, item="copper-ore", count=5)
     assert (s["status"], s["reason"]) == ("blocked", "not_accepted")
     s = transfer(h, "i4", "insert", unit_number=unit, item="iron-plate", count=1)

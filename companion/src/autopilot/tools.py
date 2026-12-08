@@ -533,7 +533,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         an assembler, anything into a chest. The building must be within reach (10 tiles from
         you to its edge). Results: finished (report.moved, report.contents: the building's
         fuel / input / output / chest after); if the building took only part, still finished
-        with report.short (how many stayed with you) and short_reason not_accepted. Blocked
+        with report.short (how many stayed with you) and short_reason not_accepted (a slot holds
+        one stack: 50 ore in a furnace's input). Blocked
         with reason out_of_reach (walk closer), no_item (you hold fewer: report.have),
         not_accepted (it took none: it doesn't use that item, or that slot is full or holds
         another item); nothing moves when blocked."""

@@ -75,7 +75,8 @@ You are playing Factorio through one character, in place of the human player, us
    drops its ore on the side it faces): only `inventory: "fuel"`. Both report `moved` and the
    building's `contents` after. If only part moved, the result is still `finished`, with `short`
    (how many did not move) and `short_reason` (`not_accepted`: the slot is full or holds another
-   item; `full`: your inventory filled up; `only_had`: there were fewer). Blocked reasons:
+   item - a slot holds one stack, e.g. 50 ore in a furnace's input; `full`: your inventory
+   filled up; `only_had`: there were fewer). Blocked reasons:
    `out_of_reach`, `no_item` (you hold fewer than `count`, or for take there is nothing of it),
    `not_accepted` (the building takes none of that item), `full` (no room at all); nothing moves
    when blocked. Smelting takes real time (an iron plate 3.2 s in a stone furnace) and only
