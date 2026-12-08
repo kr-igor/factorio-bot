@@ -378,6 +378,15 @@ What 10/s means (Factorio 2.1 base recipes; to be re-checked with the ratio calc
 Order of checkpoints: Milestone 2 (burner iron) → 3 (defence; the biters will come for a base
 this size) → 4 (planning tools; "red science at N/min") → 5 (robots) → **green science at 10/s**.
 
+### After that: secure the perimeter (set by the player, 2026-12-08)
+
+The last milestone, after green science at 10/s: **Claude secures the base's whole perimeter
+with walls and turrets, with an automated ammo supply** (no hand-filling: ammo made in the
+base and delivered to every turret, e.g. a belt or, later, logistic robots), and keeps it
+holding against attacks. Judged from the world: a closed wall ring around everything Claude
+built, turrets covering it with no gaps, every turret supplied, and the base surviving attacks
+over a set game time without losses beyond what repairs restore.
+
 
 ## Decided by the player
 
