@@ -11,6 +11,7 @@ built. Work continues on the machine where Factorio is installed.
   `docs/superpowers/plans/2026-12-08-assumption-check-and-plumbing.md`. Covers only the first
   two stages: checking the risky assumptions, and connecting game ↔ companion ↔ Claude Code.
 - No code exists yet.
+- Repo: `git@github.com:kr-igor/factorio-bot.git` (branch `master`).
 
 ## What was decided, in one breath
 
