@@ -27,7 +27,8 @@ TYPE_AUTH = 3
 
 AUTH_ID = 1
 CMD_ID = 2
-END_ID = 3
+END_ID = 3  # unused: Factorio does not echo an end marker
+QUIET_S = 0.15  # reply is complete after this long with no further packet
 
 
 class ProbeError(Exception):
@@ -100,24 +101,20 @@ def run(command_line, host, port, password, timeout):
                 raise ProbeError("RCON authentication failed (wrong password?)", 3)
 
             sock.sendall(encode(CMD_ID, TYPE_EXEC, command_line))
-            # Empty RESPONSE_VALUE packet: the server echoes it after the command's reply,
-            # which marks the end of a reply split over several packets.
-            sock.sendall(encode(END_ID, TYPE_RESPONSE, ""))
+            # Factorio 2.1 does not echo an empty end-marker packet (checked 2026-12-08), so
+            # the reply ends when no further packet arrives within a short quiet period after
+            # the first one.
             parts = []
             while True:
                 try:
                     req_id, ptype, body = recv_packet(sock)
                 except socket.timeout:
                     if parts:
-                        sys.stderr.write(
-                            "probe: warning: no end-marker echo within %.0fs; "
-                            "printing what arrived\n" % timeout)
                         break
                     raise ProbeError("timed out waiting for a reply after %.0fs" % timeout, 4)
-                if req_id == END_ID:
-                    break
                 if req_id == CMD_ID:
                     parts.append(body)
+                    sock.settimeout(QUIET_S)
             return "".join(parts)
         except socket.timeout:
             raise ProbeError("timed out talking to %s:%d" % (host, port), 4)

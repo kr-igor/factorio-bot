@@ -110,8 +110,8 @@ def rcon(cmd, args=None, show=True):
     if show:
         short = raw if len(raw) < 300 else raw[:300] + " ..."
         print("   %s (%.2fs): %s" % (cmd, dt, short))
-    if dt >= TIMEOUT - 0.5:
-        note("%s took %.1fs - Factorio probably does not echo the end-marker packet" % (cmd, dt))
+    if dt >= 5:
+        note("%s took %.1fs - slow reply" % (cmd, dt))
     return reply
 
 
