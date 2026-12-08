@@ -21,7 +21,7 @@ This plan covers only the first two stages of the design: checking the risky ass
 - The action runner may only produce effects a player's input could produce, at the speed it would produce them. No `create_entity` of real buildings, no `teleport`, no `insert` from nowhere, no instant crafting.
 - Real-time cap per action tool call: 120 seconds (setting `ACTION_CAP_S`). Claude Code is launched with `MCP_TOOL_TIMEOUT=600000`.
 - Claude Code isolation: own config dir (`CLAUDE_CONFIG_DIR`), empty working dir, `--strict-mcp-config`, `--tools ""`, `--disable-slash-commands`, `--setting-sources ""`, `--allowedTools "mcp__factorio__*"`, `--system-prompt-file`. Never `--bare` (it refuses OAuth, and the player runs on their plan).
-- Lua under test runs in `lupa`'s Lua 5.4; mod code must stay Lua 5.2-compatible: no `//`, no bitwise operators, no `utf8` library, no integer/float distinctions relied upon.
+- Lua under test runs in `lupa.lua52` (Lua 5.2, as in Factorio; catch `lupa.lua52.LuaError`); mod code must stay Lua 5.2-compatible: no `//`, no bitwise operators, no `utf8` library, no integer/float distinctions relied upon.
 - Development machine: macOS (Apple Silicon) with Factorio 2.0.77 + Space Age from Steam. Paths: mods folder `~/Library/Application Support/factorio/mods`; config `~/Library/Application Support/factorio/config/config.ini`; game binary `~/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/MacOS/factorio`. Shell commands must work with macOS (BSD) tools.
 - RCON is enabled by the player's `config.ini` (`local-rcon-socket=127.0.0.1:27015`, `local-rcon-password=<pw>`), so hosting from Multiplayer → Host new game is enough; no launch flags. The password is kept in `~/.local/share/claude-autopilot/rcon-password` (mode 600, never in the repo). The companion's RCON host, port and password are settings (`FACTORIO_RCON_HOST`, `FACTORIO_RCON_PORT`, `FACTORIO_RCON_PASSWORD`); defaults `127.0.0.1`, `27015`, and the password read from that file when the env var is unset.
 - Test runs use only the built-in mods: `base`, `space-age`, `quality`, `elevated-rails`, and in 2.1 `recycler`. Other mods (the player has AutoSwitchTechs, which picks research, plus canal-excavator and flib) must be disabled for runs: `ap_setup` reports `active_mods`, and the companion logs a warning and records `extra_mods` in the setup when anything beyond those is active.
@@ -46,7 +46,7 @@ spike/CHECKLIST.md                the player's manual check, with expected resul
 docs/superpowers/specs/2026-12-08-assumption-check-results.md
 
 mod/claude-autopilot/
-  info.json                       name, version 0.1.0, factorio_version 2.0, deps base>=2.0, space-age
+  info.json                       name, version 0.1.0, factorio_version 2.1, deps base>=2.0, space-age
   data.lua                        custom inputs linked to movement/build/mine/shoot controls
   control.lua                     wires modules to events only
   scripts/bridge.lua              RCON-only command registration and JSON replies
