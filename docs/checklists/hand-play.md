@@ -37,3 +37,27 @@ Factorio restarted to load the craft code; the controller acted as the companion
 | 3 gears | **Pass**: finished in 94 ticks (3×31+1) |
 | Player queued 15 iron chests (real right-clicks in the crafting menu) before Take over; then `craft` 10 gears | **Pass**: `queued_before` 15, the gears waited behind the player's chests; the player's GUI queue showed the chest entry, then the gear entry |
 | Real W while the gears waited | **Pass**: `interrupted` / `take_back`, `cancelled` 10, plates back (120 before and after); the player's chests went on crafting (67 → 75 → 81) |
+
+## Place and pickup task, 2026-12-08
+
+Controller acting as the companion over RCON during runs started with the real Take over button.
+
+First try (5cceea0): **every player-path build was refused** ("the game refused it from the
+cursor"): `can_build_from_cursor` / `build_from_cursor` refuse while `game.tick_paused` is true,
+and `place` built inside `start` while the run kept the game paused. Fixed in 4eea68c (the
+player path builds on the command's first running tick). Results after the fix:
+
+| Check | Result |
+|---|---|
+| Furnace on open ground | **Pass**: `path: player`, `ticks: 1`, 1 consumed; hover shows "Last user: naliva1k0" |
+| Belt placed east, then rotated to south in place | **Pass**: `replaced` the east belt, net 1 belt used for both |
+| Reach: belt with box 9.75 / 10.75 tiles away | **Pass**: built / `out_of_reach` (nothing consumed) |
+| Furnace over coal on the ground | **Pass**: `picked_up: {coal: 1}` |
+| Player holds 21 belts in the cursor (real pipette Q), furnace placed | **Pass**: built on the player path, `cursor_restored`, the belts stayed in the cursor |
+| Map open (real M) | **Pass**: `path: fallback`, `path_reason` "not in character view", built |
+| Pickup a furnace holding 5 coal + 10 iron ore, the player's mouse resting on another furnace | **Pass**: 26 ticks, gained furnace + 4 coal (one was burning) + 10 ore, furnace gone |
+| Undo entry | Not checked by hand here (the same `build_from_cursor` call gave +1 undo item in the placement measurements) |
+| Blueprint in the cursor | Not checked |
+
+Found: the pipette (Q) does nothing while the game is paused — a player can't change their
+cursor while Claude is thinking; not a problem.
