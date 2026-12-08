@@ -9,12 +9,14 @@ ap_status call while unpaused.
 
 Things tests look at: state, run_id, objective, paused, tick, position, inventory, entities,
 acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), received (every
-command line), connections_accepted, type0_packets_received. Game events: tests put dicts in
-game_events; ap_poll / ap_status with game_events = true hand them over and clear them (with
-game_events_dropped when set). Research: research_queue (names), researched (a set),
-available_techs (ap_research's available list). ap_entity reads `entities` (with optional
-status / recipe / contents ...), ap_data `data` ((kind, name) -> fields), ap_production
-`production` (name -> (produced, consumed) within the window).
+command line), connections_accepted, type0_packets_received. fail_next[name] = (code, detail)
+makes the next ap_<name> fail with that error (any command: the observations' error path).
+Game events: tests put dicts in game_events; ap_poll / ap_status with game_events = true hand them
+over and clear them (with game_events_dropped when set). Research: research_queue (names),
+researched (a set), available_techs (ap_research's available list). ap_entity reads `entities`
+(with optional status / recipe / contents ...), ap_data `data` ((kind, name) -> fields),
+ap_production `production` (name -> (produced, consumed) within the window). mine by x, y and name
+finds the entity at exactly that position: a resource tile gives `count` of its name.
 
 RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
 packet (the srcds end-marker trick). Knobs: max_packet_body + packet_gap_s split a reply over
@@ -85,6 +87,8 @@ class FakeGame:
         self.type0_packets_received = 0  # empty end-marker packets a client sent (ignored)
         self.reply_delay_s = 0.0         # delay before answering each exec
         self.raw_reply_override: str | None = None  # one-shot: next exec replies with this text
+        # one-shot per command name (e.g. "scan"): its next call fails with (code, detail)
+        self.fail_next: dict[str, tuple[str, str]] = {}
         self.connections_accepted = 0
         self.received: list[str] = []
         # Game state.
@@ -280,6 +284,9 @@ class FakeGame:
         handler = getattr(self, "_cmd_" + name[3:], None) if name.startswith("ap_") else None
         if handler is None:
             return f'Unknown command "{name}".\n'  # Factorio's plain-text answer, not JSON
+        if name[3:] in self.fail_next:
+            code, detail = self.fail_next.pop(name[3:])
+            return json.dumps({"ok": False, "error": code, "detail": detail}) + "\n"
         try:
             args = json.loads(rest) if rest.strip() else {}
             if not isinstance(args, dict):
@@ -471,14 +478,24 @@ class FakeGame:
         if kind == "walk_to" and _num(args.get("x")) and _num(args.get("y")):
             self.position = {"x": args["x"], "y": args["y"]}
             cmd["report"].setdefault("position", dict(self.position))
-        elif kind == "mine" and "unit_number" in args:
+        elif kind == "mine":
+            # by unit_number, or by x, y and name (exact position). A resource tile gives
+            # `count` of its own name and stays; a tree gives 4 wood, a rock 4 stone, and goes.
             for e in self.entities:
-                if e.get("unit_number") == args["unit_number"]:
+                if "unit_number" in args:
+                    if e.get("unit_number") != args["unit_number"]:
+                        continue
+                elif e["name"] != args.get("name") or e["position"] != {
+                        "x": args.get("x"), "y": args.get("y")}:
+                    continue
+                if e["type"] == "resource":
+                    item, n = e["name"], args.get("count", 1)
+                else:
                     self.entities.remove(e)
-                    item = "wood" if e["type"] == "tree" else "stone"
-                    self.inventory[item] = self.inventory.get(item, 0) + 4
-                    cmd["report"].setdefault("gained", {item: 4})
-                    break
+                    item, n = ("wood" if e["type"] == "tree" else "stone"), 4
+                self.inventory[item] = self.inventory.get(item, 0) + n
+                cmd["report"].setdefault("gained", {item: n})
+                break
         elif kind == "craft" and isinstance(args.get("recipe"), str) and \
                 isinstance(args.get("count"), int):
             # no recipes here: the product is named after the recipe, one per craft

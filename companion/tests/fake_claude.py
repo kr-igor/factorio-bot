@@ -10,8 +10,10 @@ $FAKE_CLAUDE_SCENARIO:
 connects to the `factorio` server in the --mcp-config file it was given (streamable HTTP, the MCP
 client library), lists its tools, prints a stream-json init event (tools as mcp__factorio__*),
 performs the steps (printing each tool result as a stream-json event), prints a result event and
-exits with exit_code. Each invocation appends one JSON line (argv, cwd, selected env, results) to
-$FAKE_CLAUDE_RECORD, written before the steps so tests can inspect a process they kill.
+exits with exit_code. A step's args may hold {"$ref": "<i>.<key>.<key>..."}: the value at that path
+in the i-th call's result (0-based; list indexes are numbers), e.g. a unit_number built earlier.
+Each invocation appends one JSON line (argv, cwd, selected env, results) to $FAKE_CLAUDE_RECORD,
+written before the steps so tests can inspect a process they kill.
 """
 from __future__ import annotations
 
@@ -35,6 +37,21 @@ def record(entry: dict) -> None:
     if path:
         with open(path, "a") as f:
             f.write(json.dumps(entry) + "\n")
+
+
+def resolve(v, results: list[dict]):
+    """Replace every {"$ref": "i.path"} in a step's args with that value from results[i]."""
+    if isinstance(v, dict) and set(v) == {"$ref"}:
+        index, *path = v["$ref"].split(".")
+        cur = results[int(index)]
+        for key in path:
+            cur = cur[int(key)] if isinstance(cur, list) else cur[key]
+        return cur
+    if isinstance(v, dict):
+        return {k: resolve(x, results) for k, x in v.items()}
+    if isinstance(v, list):
+        return [resolve(x, results) for x in v]
+    return v
 
 
 def arg_after(argv: list[str], flag: str) -> str | None:
@@ -71,7 +88,7 @@ async def main(argv: list[str]) -> int:
                 if "sleep" in step:
                     await asyncio.sleep(step["sleep"])
                     continue
-                r = await client.call_tool(step["call"], step.get("args", {}))
+                r = await client.call_tool(step["call"], resolve(step.get("args", {}), results))
                 text = r.content[0].text
                 results.append(json.loads(text))
                 emit({"type": "user", "session_id": session,
@@ -91,6 +108,37 @@ async def main(argv: list[str]) -> int:
           "is_error": code != 0, "result": result, "session_id": session})
     record({"pid": os.getpid(), "results": results, "exit_code": code})
     return code
+
+
+class FakeClaude:
+    """For tests: writes scenarios for this script and reads back what each invocation
+    recorded (environment set through pytest's monkeypatch)."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.scenario_path = tmp_path / "scenario.json"
+        self.record_path = tmp_path / "claude-record.jsonl"
+        monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(self.scenario_path))
+        monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record_path))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent-session")
+        self.set()
+
+    def set(self, **scenario):
+        self.scenario_path.write_text(json.dumps({"session_id": "sess-1", **scenario}))
+
+    def records(self):
+        if not self.record_path.exists():
+            return []
+        return [json.loads(line) for line in self.record_path.read_text().splitlines()]
+
+    def launches(self):
+        return [r for r in self.records() if "argv" in r]
+
+    def started_with_objective(self, objective):
+        return any(objective in r["argv"][r["argv"].index("-p") + 1] for r in self.launches())
+
+    def results(self):
+        return [r for r in self.records() if "results" in r]
 
 
 if __name__ == "__main__":

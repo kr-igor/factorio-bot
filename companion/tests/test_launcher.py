@@ -62,8 +62,10 @@ def test_system_prompt_is_package_data_with_objective():
     for must in ("OBJECTIVE COMPLETE", "GIVING UP", "yielded", "take_back", "notes_write",
                  "walk_to", "observe_self", "continue_command", "place", "pickup",
                  "cannot_place", "out_of_reach", "no_item", "inventory_full", "insert", "take",
-                 "not_accepted", "fuel slot", "short_reason", "configure", "recipe_unavailable",
-                 "set_research", "prerequisites_missing", "game_events", "trigger"):
+                 "not_accepted", "short_reason", "configure", "recipe_unavailable",
+                 "set_research", "prerequisites_missing", "game_events", "trigger", "why",
+                 "wait", "production", "build_plan", "place_line", "underground", "2.7",
+                 "notes_read"):
         assert must in text
 
 

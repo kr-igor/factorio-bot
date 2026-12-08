@@ -48,6 +48,8 @@ MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTOTYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 MAX_CRAFT_COUNT = 10000
+MAX_MINE_COUNT = 10000
+MAX_NOTES_CHARS = 20000
 MAX_TRANSFER_COUNT = 1000000
 TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
@@ -135,9 +137,9 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
     if by_pos:
         x, y = _number(args, "x"), _number(args, "y")
         name = args.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ArgError("bad_args", f"name is required with x and y (the entity name, "
-                           f"{example})")
+        if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+            raise ArgError("bad_args", f"name is required with x and y: the entity name as scan "
+                           f"gives it ({example}), got {name!r}")
         return {"x": x, "y": y, "name": name}
     raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
 
@@ -416,8 +418,9 @@ class FactorioServer(MCPServer):
         game_args = _target_args(args, "e.g. iron-ore")
         if _given(args, "count"):
             count = args["count"]
-            if not _is_int(count) or count <= 0:
-                raise ArgError("bad_args", f"count must be a positive integer, got {count!r}")
+            if not _is_int(count) or not 1 <= count <= MAX_MINE_COUNT:
+                raise ArgError("bad_args", f"count must be an integer from 1 to "
+                               f"{MAX_MINE_COUNT}, got {count!r}")
             game_args["count"] = count
         return self._action_result(await self.game.run_command(
             protocol.MINE, game_args, **self._wait_kwargs()))
@@ -683,6 +686,9 @@ class FactorioServer(MCPServer):
         text = args.get("text")
         if not isinstance(text, str):
             raise ArgError("bad_args", f"text must be a string, got {text!r}")
+        if len(text) > MAX_NOTES_CHARS:
+            raise ArgError("bad_args", f"the notebook holds at most {MAX_NOTES_CHARS} characters, "
+                           f"got {len(text)}: keep it short")
         self.run_record.notes_write(text)
         return {"status": "ok", "chars": len(text)}
 
@@ -700,61 +706,59 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     calls the SDK's own path, and they forward to the same dispatcher."""
 
     async def observe_self() -> str:
-        """Your character: position, health, alive, inventory, cursor, crafting queue, reach
-        distances (build, mine, resource) and the game tick. The game stays paused."""
+        """Your character: position, health, inventory, cursor, crafting queue, reach distances
+        (reach.build 10, reach.resource / reach.mine about 2.7) and the game tick. No game time
+        passes."""
         return dumps(await server.dispatch("observe_self", {}))
 
     async def scan(
-        radius: Annotated[int, Field(description="Tiles, 1 to 64.")] = 32,
+        radius: Annotated[int, Field(description="Tiles, 1 to 64 (default 32).")] = 32,
         types: Annotated[list[str] | None, Field(
-            description="Only these entity types, e.g. [\"furnace\", \"mining-drill\"] "
-                        "(\"resource\", \"tree\", \"simple-entity\" for rocks; \"corpse\" and "
-                        "\"item-entity\" (items on the ground) appear only when asked for).")]
+            description="Only these entity types, e.g. [\"furnace\", \"mining-drill\"]; "
+                        "\"resource\", \"tree\", \"simple-entity\" (rocks). \"corpse\" and "
+                        "\"item-entity\" (items on the ground) appear only when asked for.")]
         = None,
     ) -> str:
-        """What is around your character within `radius` tiles. The game stays paused.
-        - resources: ore patches, nearest first: {name, tiles, amount (total), bbox (tile edges
-          left_top / right_bottom), nearest {position, distance}} - only the part within the
-          radius is counted. Mine a resource at any tile of the patch (x, y and name).
+        """What is around you within `radius` tiles; no game time passes.
+        - resources: ore patches nearest first {name, tiles, amount, bbox, nearest {position,
+          distance}} (counted within the radius). Mine any tile of a patch by x, y and name.
         - trees / rocks: {count, nearest: up to 10 {name, position, distance}}; mine them by
-          position and name.
-        - entities: everything else (buildings, characters, ...), nearest first, at most 30 per
-          type: {unit_number (when it has one), name, type, position, distance};
-          entity_counts gives the total found per type.
-        - truncated: true when the reply hit its size limit and the farthest items were left
-          out: use a smaller radius or `types`."""
+          position and name (they have no unit_number).
+        - entities: everything else nearest first, at most 30 per type {unit_number, name, type,
+          position, distance}; entity_counts has the totals per type.
+        - truncated: true when the reply hit its size limit: use a smaller radius or `types`."""
         args: dict[str, Any] = {"radius": radius}
         if types is not None:
             args["types"] = types
         return dumps(await server.dispatch("scan", args))
 
     async def walk_to(x: Coord, y: Coord, why: Why) -> str:
-        """Walk your character to (x, y) at normal walking speed, along a path the game finds.
-        The game runs while you walk (things around you keep happening) and pauses again when
-        the walk ends. Result status: finished (arrived), blocked (reason no_path or stuck),
-        interrupted (e.g. take_back: the player took control; damaged; died), or yielded (the
-        real-time cap per call was reached: call continue_command to keep walking)."""
+        """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
+        tile of it. Game time passes while you walk. finished: report.position,
+        distance_walked. blocked: no_path (nothing leads there: choose another point) or stuck
+        (something is in the way: walk around it in shorter legs)."""
         return dumps(await server.dispatch("walk_to", {"x": x, "y": y, "why": why}))
 
     async def mine(
         why: Why,
         unit_number: Annotated[int | None, Field(
-            description="The entity's unit_number from scan.")] = None,
-        x: Annotated[float | None, Field(description="Position of the tree, rock or resource "
-                                                     "tile (with y and name).")] = None,
+            description="The entity's unit_number, when scan gave one.")] = None,
+        x: Annotated[float | None, Field(description="Position of the tree, rock or ore tile "
+                                                     "(with y and name), from scan.")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
-        name: Annotated[str | None, Field(description="Entity or resource name at (x, y), "
-                                                      "e.g. iron-ore.")] = None,
+        name: Annotated[str | None, Field(description="Its name, e.g. iron-ore, tree-08, "
+                                                      "huge-rock.")] = None,
         count: Annotated[int | None, Field(
-            description="How many to mine; default 1 for trees and rocks, required for "
-                        "resources.")] = None,
+            description="Ore: how many to gain (required, 1 to 10000). Trees and rocks are mined "
+                        "whole: leave it out.")] = None,
     ) -> str:
-        """Mine a tree, rock or resource by hand, at hand-mining speed. Identify it by
-        unit_number (from scan) or by x, y and name (trees and rocks have no unit_number: use
-        their position and name from scan). It must be within your mining reach (reach.mine in
-        observe_self, a few tiles): walk_to about 1 tile from it first, or the result is
-        blocked / out_of_reach and nothing happens. The game runs while you mine and pauses when mining ends. Same result
-        statuses as walk_to; on yielded, call continue_command."""
+        """Mine a tree, rock or ore tile by hand at hand-mining speed (game time passes). Name
+        it by x, y and name from scan. HAND REACH IS SHORT: about 2.7 tiles from you to the
+        target's edge (reach.resource), so walk_to within about 1 tile of it first.
+        finished: report.gained (a tree gives wood, a rock stone, ore its ore). blocked:
+        out_of_reach (walk closer; nothing happened), depleted (that ore tile ran out: pick
+        another tile of the patch), no_progress (usually your inventory is full), cannot_select.
+        interrupted / target_gone: it disappeared. Buildings are picked up with pickup."""
         args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name,
                 "count": count}
         return dumps(await server.dispatch("mine", {k: v for k, v in args.items()
@@ -763,98 +767,75 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def craft(
         recipe: Annotated[str, Field(description="Recipe name, e.g. iron-gear-wheel, "
                                                  "stone-furnace, burner-mining-drill.")],
-        count: Annotated[int, Field(description="How many crafts (a positive integer); a craft "
-                                                "makes the recipe's product amount (one for "
-                                                "most, two for copper-cable).")],
+        count: Annotated[int, Field(description="How many crafts, 1 to 10000; a craft makes the "
+                                                "recipe's product amount (2 for copper-cable).")],
         why: Why,
     ) -> str:
-        """Hand-craft `count` of a recipe from your inventory, as a player does from the crafting
-        menu. Reach does not matter (you can craft anywhere). The game takes the ingredients at
-        once and also queues the intermediates it can make (gears and a stone furnace for a
-        burner-mining-drill); report.queued lists what it queued. Crafting takes the recipe's
-        real time at your crafting speed (iron-gear-wheel 0.5 s each, burner-mining-drill 2 s
-        plus its intermediates); the game runs while you craft and pauses when the crafts are
-        done. Results: finished (report.crafted, report.produced); blocked with reason
-        recipe_unavailable (not researched yet, or needs a machine, e.g. iron-plate is smelted
-        in a furnace), missing_ingredients (report.missing lists the base items you are short;
-        nothing was used), inventory_full; interrupted (take_back, cancelled, ...) cancels the
-        crafts not done yet and gives their ingredients back (report.crafted says what was
-        done); yielded: call continue_command."""
+        """Hand-craft from your inventory, anywhere (reach does not matter). The game takes the
+        ingredients at once and queues the intermediates it can make (gears for a
+        burner-mining-drill: report.queued). It takes the recipe's real time (gear 0.5 s,
+        burner-mining-drill 2 s plus its gears and furnace); game time passes until the crafts
+        are done. finished: report.crafted, report.produced. blocked (nothing used):
+        missing_ingredients (report.missing [{name, count}]: mine or smelt those first),
+        recipe_unavailable (not researched, or made only in a machine: iron-plate is smelted in
+        a furnace), inventory_full. interrupted: crafts not done are cancelled and their
+        ingredients given back."""
         return dumps(await server.dispatch("craft", {"recipe": recipe, "count": count,
                                                      "why": why}))
 
     async def place(
         item: Annotated[str, Field(description="The item to build from your inventory, e.g. "
-                                               "stone-furnace, burner-mining-drill, "
-                                               "transport-belt.")],
-        x: Annotated[float, Field(description="Where to build (map tiles); snapped to the grid "
-                                              "as the game's cursor does: report.entity."
-                                              "position is where it went.")],
+                                               "stone-furnace, burner-mining-drill.")],
+        x: Annotated[float, Field(description="The building's centre in map tiles; snapped to "
+                                              "the grid as the game's cursor does "
+                                              "(report.entity.position is where it went).")],
         y: Annotated[float, Field(description="See x.")],
         why: Why,
         direction: Annotated[str | None, Field(
-            description="north (default), east, south or west: where the building faces "
-                        "(a burner-mining-drill drops its ore on that side, a belt moves items "
-                        "that way).")] = None,
+            description="north (default), east, south or west: where it faces (a burner drill "
+                        "drops its ore on that side; a belt moves items that way).")] = None,
         entity: Annotated[str | None, Field(
-            description="Only when the item can place more than one entity; default: the "
-                        "item's own building.")] = None,
+            description="Only for an item that places more than one entity.")] = None,
     ) -> str:
-        """Build one item from your inventory at (x, y), as a player's click does: instant (at
-        most one game tick passes). Your character does not move: the building's box must be within your
-        build reach (reach.build in observe_self, 10 tiles from you to the nearest edge of the
-        building), so walk_to near the spot first. Placing a belt over a belt facing another way
-        turns it (the old belt comes back to you). Results: finished (report.entity: name,
-        position, direction, unit_number; report.picked_up: items that lay on the ground under
-        it and went into your inventory); blocked with reason no_item (none in your inventory),
-        out_of_reach (too far: walk closer), cannot_place (the spot is taken, the ground is wrong
-        (water), a drill is not on ore, an offshore pump not facing water); nothing is used or
-        changed when blocked."""
+        """Build one building from your inventory, as a player's click: instant (at most one
+        tick). You do not move: the building's box must be within build reach, 10 tiles from you
+        to its nearest edge. finished: report.entity {name, position, direction, unit_number};
+        report.picked_up: items from the ground under it. blocked (nothing used): no_item
+        (craft it), out_of_reach (walk_to closer), cannot_place (spot taken by a building, tree
+        or rock; water; a drill not on ore). Placing a belt over a belt turns it."""
         args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
                 "entity": entity}
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
                                                      if v is not None}))
 
     async def place_line(
-        item: Annotated[str, Field(description="transport-belt (or fast-/express-), pipe, "
+        item: Annotated[str, Field(description="transport-belt (or fast- / express-), pipe, "
                                                "stone-wall, small-electric-pole or "
-                                               "medium-electric-pole, from your inventory.")],
+                                               "medium-electric-pole.")],
         from_: Annotated[dict[str, float], Field(
-            alias="from", description="First tile of the line: {\"x\": ..., \"y\": ...}.")],
+            alias="from", description="First tile: {\"x\": ..., \"y\": ...}.")],
         to: Annotated[dict[str, float], Field(
-            description="Last tile: {\"x\": ..., \"y\": ...}; same x or same y as from "
-                        "(straight lines only).")],
+            description="Last tile: {\"x\": ..., \"y\": ...}, same x or same y as from.")],
         why: Why,
         direction: Annotated[str | None, Field(
-            description="Belts only: north, east, south or west; default: along the line, from "
+            description="Belts only: north, east, south or west; default along the line, from "
                         "`from` towards `to`.")] = None,
         underground: Annotated[bool | None, Field(
-            description="Pipes only. Default true: the line is laid with underground pipes "
-                        "(pipe-to-ground pairs); false: plain pipe on every tile.")] = None,
+            description="Pipes only. Default true (pipe-to-ground pairs); false: plain pipe on "
+                        "every tile.")] = None,
     ) -> str:
-        """Build a straight line of belts, pipes, walls or electric poles from `from` to `to`,
-        in order, as a player dragging the cursor along it does: one tile per game tick, each
-        with the same checks as place. Your character WALKS along beside the line (at walking
-        speed, along a path the game finds) whenever the next tile is out of build reach or
-        under it; the game runs meanwhile and pauses when the command ends. Belts, pipes and
-        walls go on every tile; belts face along the line unless you give direction. Poles go
-        every report.spacing tiles (their wire reach rounded down: 7 for small, 9 for medium),
-        with one at each end, so each pole connects to the one before it (report.connected).
-        PIPES GO UNDERGROUND by default: pipe-to-ground pairs (an entrance and its exit up to 11
-        tiles apart inclusive, running under anything in between, even water) cover the line,
-        so it takes almost no ground and does not join pipes or machines beside it; plain pipe
-        only for a one-tile remainder, a tile with no free exit within reach, or an end with a
-        machine or pipe beside it (report.segments: {kind underground|pipe, from, to, tiles,
-        reason}). It costs pipe-to-ground (2 per pair; craft 2 from 10 pipe + 5 iron-plate),
-        not pipe: report.need / have per item. underground: false lays plain pipe.
-        You must hold enough for the whole line first (report.need / have), else blocked /
-        no_item and nothing is built: craft first. It stops at the first tile it cannot build
-        and never skips one: blocked with reason cannot_place (water, a tree, rock or building
-        in the way), out_of_reach (no path to walk near it), no_item; report.placed lists what
-        was built ({name, position, direction, unit_number}), report.remaining the positions
-        not built, report.failed the tile and why, report.walked the tiles walked.
-        interrupted (take_back, damaged, ...) keeps what was built (same report); yielded:
-        call continue_command. For one building use place; an L-shaped line is two calls."""
+        """Build a straight line from `from` to `to`, one tile per tick, each with place's
+        checks. Your character WALKS beside the line (walking speed, game time passes) whenever
+        the next tile is out of build reach. Belts and walls on every tile; poles every
+        report.spacing tiles (7 small, 9 medium) with one at each end, each wired to the one
+        before. PIPES GO UNDERGROUND: pipe-to-ground pairs up to 11 tiles apart (under anything,
+        even water), plain pipe only where a pair can't go (report.segments says where and
+        why); that costs pipe-to-ground (2 per pair), not pipe. You must hold enough for the
+        whole line first (report.need / have), else blocked / no_item and nothing is built.
+        It stops at the first tile it can't build and never skips: blocked cannot_place or
+        out_of_reach (no path near it), with report.placed (built), report.remaining (positions
+        left) and report.failed (where and why): clear the way, then place_line the rest. An L
+        is two lines."""
         args = {"item": item, "from": from_, "to": to, "why": why, "direction": direction,
                 "underground": underground}
         return dumps(await server.dispatch("place_line", {k: v for k, v in args.items()
@@ -863,37 +844,26 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def build_plan(
         why: Why,
         entities: Annotated[list[dict[str, Any]] | None, Field(
-            description="The buildings: [{\"name\": entity name, \"x\": ..., \"y\": ..., "
-                        "\"direction\"?: north|east|south|west, \"item\"?: the item that "
-                        "places it (default: the usual one)}], at most 300. Positions as for "
-                        "place (the building's centre; snapped to the grid).")] = None,
+            description="[{\"name\": entity, \"x\", \"y\", \"direction\"?, \"item\"? (default: "
+                        "the usual item)}], at most 300; positions as for place.")] = None,
         lines: Annotated[list[dict[str, Any]] | None, Field(
-            description="Straight lines laid as part of the plan, each as place_line takes it: "
-                        "[{\"item\", \"from\": {x, y}, \"to\": {x, y}, \"direction\"?, "
-                        "\"underground\"?}]; pipes go underground as in place_line.")] = None,
+            description="Straight lines, each as place_line takes it: [{\"item\", \"from\", "
+                        "\"to\", \"direction\"?, \"underground\"?}].")] = None,
         partial: Annotated[bool | None, Field(
-            description="Default false: if you lack items for the whole plan nothing is built. "
-                        "true: build what your items cover (in list order) and report the "
-                        "rest.")] = None,
+            description="Default false: short of items, nothing is built. true: build what your "
+                        "items cover (in list order) and report the rest.")] = None,
     ) -> str:
-        """Build a whole layout by hand with one command: a list of buildings (and optional
-        straight lines of belts, pipes, poles or walls). Use it for any group of 2+ buildings
-        placed together, e.g. a smelting block: burner mining drills on ore, each facing a stone
-        furnace right in front of its output, so the drill drops ore straight into the furnace.
-        First everything is checked: each entry (bad_args names it, entities[i] / lines[j]
-        1-based), the plan must not overlap itself (bad_args names both entries), and you must
-        hold every item (report.need / have; short -> blocked / no_item with
-        report.missing_items {item: how many more} and NOTHING built, unless partial: true).
-        Then the buildings are placed one per game tick, nearest first from where you stand
-        (report.order), each with the same checks as place; your character WALKS (at walking
-        speed) to beside the next one when it is out of build reach; the game runs meanwhile.
-        It stops at the first building it cannot place and never skips one: blocked with
-        cannot_place (water, a tree, rock or building in the way, a drill not on ore),
-        out_of_reach (no path near it) or no_item; report.built lists what was built ({index or
-        line + tile, name, position, direction, unit_number}), report.remaining what was not,
-        report.failed the entry and why. interrupted (take_back, damaged, ...) keeps what was
-        built (same report); yielded: call continue_command. Buildings come empty: fuel and
-        fill them with insert afterwards."""
+        """Build a layout of several buildings (and optional lines) by hand with one command,
+        e.g. a smelting block: burner drills on ore, each facing a stone furnace right in front
+        of it. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
+        that no two entries overlap, and that you hold every item (else blocked / no_item with
+        report.missing_items {item: how many more}, NOTHING built, unless partial). Then it
+        places them one per tick, nearest first (report.order), and WALKS you to the next one
+        when it is out of build reach (game time passes). It stops at the first one it can't
+        build and never skips: blocked cannot_place / out_of_reach / no_item, with report.built
+        ({index or line + tile, name, position, direction, unit_number}), report.remaining and
+        report.failed: fix that spot and send the remaining entries as a new plan. Buildings
+        come empty: insert fuel afterwards."""
         args = {"why": why, "entities": entities, "lines": lines, "partial": partial}
         return dumps(await server.dispatch("build_plan", {k: v for k, v in args.items()
                                                           if v is not None}))
@@ -901,98 +871,73 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def pickup(
         why: Why,
         unit_number: Annotated[int | None, Field(
-            description="The building's unit_number from scan or place.")] = None,
-        x: Annotated[float | None, Field(description="Position of the building (with y and "
-                                                     "name).")] = None,
+            description="The building's unit_number.")] = None,
+        x: Annotated[float | None, Field(description="Its position (with y and name).")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
-        name: Annotated[str | None, Field(description="The building's name at (x, y), e.g. "
-                                                      "stone-furnace.")] = None,
+        name: Annotated[str | None, Field(description="Its name at (x, y).")] = None,
     ) -> str:
-        """Pick up (mine) one of your buildings by hand, as a player holding the mine key over
-        it. It takes the building's real mining time (a stone furnace about 0.4 s); the game runs
-        meanwhile and pauses when it is done. The building's item and everything inside it (fuel,
-        ore, plates) go into your inventory: report.gained lists them. It must be within reach
-        (10 tiles to the building's edge). Results: finished; blocked with reason out_of_reach,
-        inventory_full (the building and its contents don't fit: report.slots_needed /
-        slots_free; nothing was moved), cannot_select, no_progress; interrupted (take_back,
-        damaged, ...); yielded: call continue_command. Trees, rocks and ore: use mine."""
+        """Pick up one of your buildings by hand: its real mining time (a stone furnace about
+        0.4 s; game time passes). Within reach: 10 tiles to the building's edge. The building and
+        everything in it come to your inventory (report.gained). blocked (nothing moved):
+        out_of_reach, inventory_full (report.slots_needed / slots_free: make room),
+        cannot_select, no_progress. Trees, rocks and ore: use mine."""
         args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name}
         return dumps(await server.dispatch("pickup", {k: v for k, v in args.items()
                                                       if v is not None}))
 
     async def insert(
-        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
-                                                      "or place.")],
-        item: Annotated[str, Field(description="The item from your inventory, e.g. coal, "
-                                               "iron-ore, wood.")],
-        count: Annotated[int, Field(description="How many (a positive integer); you must hold "
-                                                "that many.")],
+        unit_number: Annotated[int, Field(description="The building's unit_number.")],
+        item: Annotated[str, Field(description="An item you hold, e.g. coal, wood, iron-ore.")],
+        count: Annotated[int, Field(description="How many, 1 or more; you must hold that "
+                                                "many.")],
         why: Why,
     ) -> str:
-        """Put items from your inventory into one of your buildings, as a player's click does:
-        instant (no game time passes). The game decides where they go, as for a player: fuel
-        (coal, wood) into the fuel slot, ore into a furnace's input, a recipe's ingredients into
-        an assembler, anything into a chest. The building must be within reach (10 tiles from
-        you to its edge). Results: finished (report.moved, report.contents: the building's
-        fuel / input / output / chest after); if the building took only part, still finished
-        with report.short (how many stayed with you) and short_reason not_accepted (a slot holds
-        one stack: 50 ore in a furnace's input). Blocked
-        with reason out_of_reach (walk closer), no_item (you hold fewer: report.have),
-        not_accepted (it took none: it doesn't use that item, or that slot is full or holds
-        another item); nothing moves when blocked."""
+        """Put items from your inventory into one of your buildings: instant. Within reach: 10
+        tiles to the building's edge. The game picks the slot as for a player's click: fuel (coal,
+        wood) into the fuel slot, ore into a furnace's input, anything into a chest; a slot
+        holds one stack (50 ore). finished: report.moved, report.contents after; if only part
+        went in, report.short and short_reason not_accepted. blocked (nothing moved):
+        out_of_reach, no_item (report.have), not_accepted (it takes none of that)."""
         return dumps(await server.dispatch("insert", {"unit_number": unit_number, "item": item,
                                                       "count": count, "why": why}))
 
     async def take(
-        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
-                                                      "or place.")],
+        unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
-        item: Annotated[str | None, Field(description="Only this item; default: everything "
-                                                      "in that inventory.")] = None,
+        item: Annotated[str | None, Field(description="Only this item; default: all of that "
+                                                      "inventory.")] = None,
         count: Annotated[int | None, Field(description="How many of `item` (needs item); "
-                                                       "default: all of it.")] = None,
+                                                       "default all.")] = None,
         inventory: Annotated[str | None, Field(
-            description="output (default for furnaces, drills, assemblers: the products), "
-                        "chest (default for chests), fuel, input, or any.")] = None,
+            description="output (default for machines: the products), chest (default for "
+                        "chests), fuel, input or any.")] = None,
     ) -> str:
-        """Take items out of one of your buildings into your inventory, as a player does from
-        its window: instant (no game time passes). From a furnace you normally take the output
-        (the plates); fuel and input only to move them elsewhere. A burner-mining-drill has no
-        output (it drops its ore in front of it): only fuel. Within reach (10 tiles to the
-        building's edge). Results: finished (report.moved, report.contents after); if not all
-        of it moved, still finished with report.short and short_reason full (your inventory
-        filled up: report.stayed is what is left in the building) or only_had (you asked for
-        more than was there). Blocked with reason out_of_reach, no_item (nothing of that there),
-        full (no room in your inventory at all); nothing moves when blocked."""
+        """Take items from one of your buildings into your inventory: instant. Within reach: 10
+        tiles to the building's edge. From a furnace take the output (plates). A
+        burner-mining-drill has no output (it drops ore in front of it): only fuel. finished:
+        report.moved, report.contents; partial: report.short with short_reason full (your
+        inventory filled) or only_had. blocked (nothing moved): out_of_reach, no_item (none
+        there yet: wait), full (no room at all)."""
         args = {"unit_number": unit_number, "why": why, "item": item, "count": count,
                 "inventory": inventory}
         return dumps(await server.dispatch("take", {k: v for k, v in args.items()
                                                     if v is not None}))
 
     async def configure(
-        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
-                                                      "or place.")],
+        unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
         recipe: Annotated[str | None, Field(
-            description="Assembling machines only: the recipe it should make, e.g. "
-                        "iron-gear-wheel.")] = None,
+            description="Assembling machines only: the recipe to make.")] = None,
         rotate: Annotated[str | None, Field(
-            description="cw (clockwise, as R) or ccw (counter-clockwise, as shift+R): turn the "
-                        "building one step.")] = None,
+            description="cw (as R) or ccw (as shift+R): turn it one step.")] = None,
     ) -> str:
-        """Set an assembling machine's recipe and / or turn a building, as a player does in the
-        machine's window and with R: instant. Within reach (10 tiles to the building's edge).
-        An assembling machine makes nothing until it has a recipe (and power, and its
-        ingredients). Furnaces choose their recipe themselves from what you put in: no recipe
-        for them. Changing a recipe hands back to you the machine's products and the ingredients
-        the new recipe doesn't use (report.returned; report.spilled if some had to go on the
-        ground at your feet). Turn
-        inserters (they take from behind and drop in front), drills (they drop ore in front),
-        belts; assemblers and furnaces without pipes don't turn. Results: finished
-        (report.entity: name, recipe, direction); blocked with reason out_of_reach,
-        recipe_unavailable (not researched yet, or the machine can't make it),
-        inventory_full (what a recipe change hands back would not fit: nothing changed),
-        cannot_rotate; nothing changes when blocked."""
+        """Set an assembling machine's recipe and / or turn a building: instant. Within reach:
+        10 tiles to its edge. Furnaces choose their recipe from what you put in: never set one.
+        Turn drills (they drop ore in front), inserters (take from behind, drop in front),
+        belts. A recipe change hands back products and unused ingredients (report.returned).
+        finished: report.entity {name, recipe, direction}. blocked (nothing changed):
+        out_of_reach, recipe_unavailable (not researched, or not this machine's),
+        inventory_full, cannot_rotate."""
         args = {"unit_number": unit_number, "why": why, "recipe": recipe, "rotate": rotate}
         return dumps(await server.dispatch("configure", {k: v for k, v in args.items()
                                                          if v is not None}))
@@ -1000,22 +945,17 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def set_research(
         why: Why,
         technology: Annotated[str | None, Field(
-            description="Research this next: it becomes the current research and the rest of "
-                        "the queue stays after it.")] = None,
+            description="Research this next (the rest of the queue stays after it).")] = None,
         queue: Annotated[list[str] | None, Field(
-            description="Replace the whole research queue with these, in order (at most 7; "
-                        "[] stops researching).")] = None,
+            description="Replace the whole queue, in order (at most 7; [] stops "
+                        "research).")] = None,
     ) -> str:
-        """Choose what your force researches, from anywhere, instantly (no game time passes).
-        Research then progresses only in labs that have power and science packs (automation
-        science packs for the first technologies). Give technology or queue. A technology can be
-        queued when its prerequisites are researched or queued before it. Results: finished
-        (report.current, report.queue); blocked with reason already_researched,
-        prerequisites_missing (report.missing: research or queue those first), unavailable
-        (report.trigger: technologies like electronics or steam-power are not researched in labs
-        but complete by themselves when you do what the trigger says, e.g. craft 10
-        copper-plate), queue_full; nothing changes when blocked. See `research` for what can be
-        researched now."""
+        """Choose research, from anywhere: instant. Give technology or queue. Lab research needs
+        labs with power and science packs. finished: report.current, report.queue. blocked
+        (nothing changed): prerequisites_missing (report.missing: research or queue those first),
+        unavailable (a trigger technology: it is not researched in labs but completes when you
+        do what report.trigger says, e.g. craft 10 copper-plate), already_researched,
+        queue_full."""
         args: dict[str, Any] = {"why": why, "technology": technology}
         if queue is not None:
             args["queue"] = queue
@@ -1024,67 +964,52 @@ def _declarations(server: FactorioServer) -> list[Callable]:
 
     async def research(
         technology: Annotated[str | None, Field(
-            description="Also show this technology in detail (prerequisites, cost, what it "
-                        "unlocks).")] = None,
+            description="Also show this technology in detail.")] = None,
     ) -> str:
-        """Your force's research: current (and progress 0..1), queue, and the technologies you
-        can research now (available: name and cost {packs: {science pack: per unit}, count
-        units, seconds_per_unit} - or trigger, for technologies completed by doing something,
-        e.g. "craft-item 10 copper-plate"). The game stays paused."""
+        """Your force's research: current (progress 0..1), queue, and what can be researched
+        now (available: name with cost {packs, count, seconds_per_unit}, or trigger for
+        technologies completed by doing something). No game time passes."""
         args = {} if technology is None else {"technology": technology}
         return dumps(await server.dispatch("research", args))
 
     async def wait(
         why: Why,
         ticks: Annotated[int | None, Field(
-            description="Wait exactly this many game ticks (60 ticks = 1 second), 1 to "
-                        "36000.")] = None,
+            description="Wait exactly this many ticks (60 = 1 s), 1 to 36000.")] = None,
         until: Annotated[dict[str, Any] | None, Field(
-            description="Wait until ONE condition holds: {\"entity_output\": {\"unit_number\", "
-                        "\"item\", \"count\"}} (a building's output - a chest's contents - "
-                        "holds at least count), {\"item_count\": {\"name\", \"count\"}} (your "
-                        "inventory holds at least count), {\"entity_status\": {\"unit_number\", "
-                        "\"status\"}} (e.g. working, no_fuel, no_ingredients, full_output, "
-                        "waiting_for_space_in_destination, no_minable_resources), "
-                        "{\"research_done\": true} (the current research) or "
-                        "{\"research_done\": \"<technology>\"}.")] = None,
+            description="ONE condition: {\"entity_output\": {\"unit_number\", \"item\", "
+                        "\"count\"}} (a building's output or chest holds count), "
+                        "{\"item_count\": {\"name\", \"count\"}} (your inventory), "
+                        "{\"entity_status\": {\"unit_number\", \"status\"}} (working, no_fuel, "
+                        "no_ingredients, full_output, ...), {\"research_done\": true} (the "
+                        "current one) or {\"research_done\": \"<technology>\"}.")] = None,
         max_ticks: Annotated[int | None, Field(
             description="With until: give up after this many ticks (default and at most "
                         "36000 = 10 game minutes).")] = None,
     ) -> str:
-        """Let game time pass while your character stands still and does nothing: your
-        furnaces smelt, drills mine, labs research, your crafting queue goes on. Use it instead
-        of repeated observations or pointless actions when you are waiting for machines, e.g.
-        until a furnace holds 10 iron plates (entity_output) before you take them. The condition
-        is checked every tick. Results: finished with report.condition_met true (report.value
-        is the count / status / research progress now; report.waited the ticks waited; at once,
-        waited 0, if it already held), or finished with reason max_ticks and condition_met
-        false (it did not happen in time: look at why with entity); blocked / entity_gone (the
-        building disappeared); interrupted (take_back, damaged: something hurts you, ...);
-        yielded at the real-time cap per call (about 2 minutes of real time, ~7200 ticks): call
-        continue_command to keep waiting. Refused (error bad_args, no time passes) for an
-        unknown item / status / technology, a building not yours or more than 64 tiles away,
-        entity_output on a burner-mining-drill (it has no output: watch the furnace it feeds)."""
+        """Let game time pass while you stand still: furnaces smelt, drills mine, labs research.
+        Use it instead of repeated observations when machines need time. finished with
+        report.condition_met true (report.waited, report.value; waited 0 if it already held),
+        or finished / max_ticks with condition_met false (it did not happen: look with entity).
+        blocked / entity_gone. About 2 real minutes per call: then yielded, call
+        continue_command to wait on. A burner-mining-drill has no output: watch the furnace it
+        feeds."""
         args = {"why": why, "ticks": ticks, "until": until, "max_ticks": max_ticks}
         return dumps(await server.dispatch("wait", {k: v for k, v in args.items()
                                                     if v is not None}))
 
     async def entity(
         unit_number: Annotated[int | None, Field(
-            description="The entity's unit_number from scan or place.")] = None,
+            description="The entity's unit_number.")] = None,
         x: Annotated[float | None, Field(description="Its position (with y and name).")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
         name: Annotated[str | None, Field(description="Its name at (x, y).")] = None,
     ) -> str:
-        """One entity in detail, as you see it hovering over or opening it (within 64 tiles of
-        you; the game stays paused): name, type, position, direction, entity_status (working,
-        no_fuel, no_ingredients, waiting_for_space_in_destination, full_output,
-        no_minable_resources, ...), health, recipe and crafting_progress (0..1; furnaces show
-        the recipe they are smelting), products_finished, inventories (your buildings only: fuel / input / output /
-        chest, item -> count, the same names as take uses), burner {burning, remaining_mj},
-        energy_kj, fluids, drop_position and drop_target (where a drill or inserter puts its
-        items: check a drill really feeds its furnace), mining_target (the ore under a drill and
-        how much is left), pickup_position / pickup_target / held (inserters), on_belt (belts).
+        """One entity in detail (within 64 tiles; no game time passes): entity_status (working,
+        no_fuel, no_ingredients, full_output, waiting_for_space_in_destination,
+        no_minable_resources, ...), recipe, crafting_progress, inventories (yours: fuel / input /
+        output / chest), burner {burning, remaining_mj}, drop_position / drop_target (where a
+        drill or inserter puts items: check a drill feeds its furnace), mining_target, health.
         Use it to find out why a machine is not working."""
         args = {"unit_number": unit_number, "x": x, "y": y, "name": name}
         return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
@@ -1093,63 +1018,53 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def data(
         recipe: Annotated[str | None, Field(description="A recipe name.")] = None,
         item: Annotated[str | None, Field(description="An item name.")] = None,
-        entity: Annotated[str | None, Field(description="An entity (building) name.")] = None,
+        entity: Annotated[str | None, Field(description="An entity name.")] = None,
         technology: Annotated[str | None, Field(description="A technology name.")] = None,
     ) -> str:
-        """Game facts a player can read in the game (crafting menu tooltips, Factoriopedia, the
-        technology screen); give exactly one name; the game stays paused.
-        - recipe: seconds (at crafting speed 1), ingredients, products, categories, enabled (for
-          your force: researched), hand_craftable, made_in (machines that can make it).
-        - item: stack_size, place_result (the building it places), fuel_value_mj and
-          fuel_categories (fuels), subgroup, made_by (recipes that make it).
-        - entity: size [w, h], collision_box, crafting_speed / crafting_categories, mining_speed
-          / mining_area_radius / drop_offset (drills), energy_source (burner, electric, ...),
-          fuel_categories, energy_usage_kw, module_slots, max_underground_distance
-          (pipe-to-ground, underground belts), wire_reach / supply_area_distance (poles),
-          belt_items_per_s, max_health, placed_by.
-        - technology: cost or trigger, researched, prerequisites, unlocks.
-        Use it instead of guessing numbers."""
+        """Game facts a player can read in game (tooltips, Factoriopedia); exactly one name; no
+        game time passes. recipe: seconds, ingredients, products, enabled (researched),
+        hand_craftable, made_in. item: stack_size, place_result, fuel_value_mj, made_by.
+        entity: size, collision_box, crafting / mining speed, drop_offset, energy_source,
+        energy_usage_kw, max_underground_distance, wire_reach. technology: cost or trigger,
+        prerequisites, unlocks. Use it instead of guessing numbers."""
         args = {"recipe": recipe, "item": item, "entity": entity, "technology": technology}
         return dumps(await server.dispatch("data", {k: v for k, v in args.items()
                                                     if v is not None}))
 
     async def production(
         items: Annotated[list[str] | None, Field(
-            description="Item names, e.g. [\"iron-plate\", \"iron-ore\", \"coal\"] (at most "
-                        "20).")] = None,
+            description="Item names, e.g. [\"iron-plate\", \"iron-ore\"] (at most 20).")] = None,
         fluids: Annotated[list[str] | None, Field(
-            description="Fluid names, e.g. [\"water\"] (at most 20).")] = None,
+            description="Fluid names (at most 20).")] = None,
         seconds: Annotated[int | None, Field(
             description="The window: 60 (default), 600 or 3600 seconds of game time.")] = None,
     ) -> str:
-        """Your force's production statistics on your surface, as the production window (P)
-        shows them; the game stays paused. Per name: produced_per_min and consumed_per_min
-        (averaged over the last `seconds` of game time), produced / consumed (how many in that
-        window) and produced_total / consumed_total (since the map began). Everything counts:
-        smelting, mining, crafting by hand and in machines. Use it to check an objective (e.g.
-        iron plates are being produced) after letting the game run with wait."""
+        """Your force's production statistics, as the production window (P) shows them; no game
+        time passes. Per name: produced_per_min / consumed_per_min over the last `seconds`,
+        produced / consumed in that window, and totals since the map began. Everything counts
+        (hand crafting too). Use it to verify an objective: wait a game minute, then check."""
         args = {"items": items, "fluids": fluids, "seconds": seconds}
         return dumps(await server.dispatch("production", {k: v for k, v in args.items()
                                                           if v is not None}))
 
     async def continue_command(why: Why) -> str:
-        """Resume your last command after it hit the real-time cap (status yielded). The game
-        runs again until the command ends or the cap is reached again."""
+        """Resume your last command after it yielded (the real-time cap per call, about 2
+        minutes). The game runs until it ends or yields again."""
         return dumps(await server.dispatch("continue_command", {"why": why}))
 
     async def cancel(why: Why) -> str:
-        """Cancel your last command if it is still yielded or running; the character stops and
-        the game stays paused. Result status interrupted, reason cancelled."""
+        """Cancel your last command if it is yielded or running: you stop, the game stays
+        paused. Result: interrupted / cancelled (what was done stays done)."""
         return dumps(await server.dispatch("cancel", {"why": why}))
 
     async def notes_read() -> str:
-        """Read your notebook for this run (empty at the start)."""
+        """Read your notebook for this run."""
         return dumps(await server.dispatch("notes_read", {}))
 
     async def notes_write(text: Annotated[str, Field(
-            description="The whole notebook; replaces what was there.")]) -> str:
-        """Replace your notebook for this run with `text`. Keep what you learn and plan here:
-        positions of resources, what worked, what to do next."""
+            description="The whole notebook (replaces it), at most 20000 characters.")]) -> str:
+        """Replace your notebook: plan, positions of resources and buildings (unit_numbers),
+        what worked, what is next. Long runs lose old context: keep what matters here."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
     return [observe_self, scan, research, entity, data, production, walk_to, mine, craft, place,

@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import sys
 import time
 from pathlib import Path
 
@@ -9,61 +8,6 @@ import pytest
 
 from autopilot.daemon import Daemon, ResumeError, work_dir
 from autopilot.runs import Run
-
-FAKE_CLAUDE = Path(__file__).parent / "fake_claude.py"
-
-
-class FakeClaude:
-    """Writes scenarios for fake_claude.py and reads back what each invocation recorded."""
-
-    def __init__(self, tmp_path, monkeypatch):
-        self.scenario_path = tmp_path / "scenario.json"
-        self.record_path = tmp_path / "claude-record.jsonl"
-        monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(self.scenario_path))
-        monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record_path))
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude")
-        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent-session")
-        self.set()
-
-    def set(self, **scenario):
-        self.scenario_path.write_text(json.dumps({"session_id": "sess-1", **scenario}))
-
-    def records(self):
-        if not self.record_path.exists():
-            return []
-        return [json.loads(l) for l in self.record_path.read_text().splitlines()]
-
-    def launches(self):
-        return [r for r in self.records() if "argv" in r]
-
-    def started_with_objective(self, objective):
-        return any(objective in r["argv"][r["argv"].index("-p") + 1] for r in self.launches())
-
-    def results(self):
-        return [r for r in self.records() if "results" in r]
-
-
-@pytest.fixture
-def fake_claude(tmp_path, monkeypatch):
-    return FakeClaude(tmp_path, monkeypatch)
-
-
-@pytest.fixture
-def dsettings(settings):
-    settings.claude_bin = [sys.executable, str(FAKE_CLAUDE)]
-    settings.poll_interval_s = 0.02
-    settings.unreachable_give_up_s = 1.0
-    return settings
-
-
-@pytest.fixture
-async def daemon(dsettings):
-    d = Daemon(dsettings)
-    try:
-        yield d
-    finally:
-        await d.shutdown()
-
 
 async def step_until(daemon, cond, timeout=10.0):
     deadline = time.monotonic() + timeout

@@ -1180,3 +1180,79 @@ async def test_notes_round_trip(tools, run):
     assert [e["tool"] for e in _tool_calls(run)] == ["notes_read", "notes_write", "notes_read"]
     r = await tools.call("notes_write", {"text": 5})
     assert r["reason"] == "bad_args" and run.notes_read() == "trees to the east"
+
+
+# ------------------------------------------------------------------ every tool: happy and blocked
+
+VALID = {
+    "observe_self": {}, "scan": {"radius": 10}, "research": {},
+    "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
+    "production": {"items": ["iron-plate"]},
+    "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
+    "craft": {"recipe": "iron-gear-wheel", "count": 1},
+    "place": {"item": "stone-furnace", "x": 3, "y": 0},
+    "place_line": {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 3, "y": 2}},
+    "build_plan": {"entities": [{"name": "stone-furnace", "x": 0, "y": 6}]},
+    "pickup": {"unit_number": 103}, "insert": {"unit_number": 103, "item": "iron-plate",
+                                               "count": 1},
+    "take": {"unit_number": 103}, "configure": {"unit_number": 103, "rotate": "cw"},
+    "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
+}
+KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
+
+
+def test_every_tool_is_in_the_matrix():
+    assert set(VALID) == set(KIND_TOOLS) | set(OBSERVATION_TOOLS)
+
+
+@pytest.mark.parametrize("name", KIND_TOOLS)
+async def test_every_action_happy_and_blocked(tools, fake_game, run, name):
+    r = await tools.call(name, {**VALID[name], "why": f"happy {name}"})
+    assert r["status"] == "finished", r
+    assert set(r) >= {"status", "reason", "report", "events", "tick"}
+    fake_game.set_outcome(name, "blocked", "out_of_reach", 0, {"detail": "too far"})
+    r = await tools.call(name, {**VALID[name], "why": f"blocked {name}"})
+    assert r["status"] == "blocked" and r["reason"] == "out_of_reach"
+    assert r["report"] == {"detail": "too far"}
+    calls = _tool_calls(run)
+    assert [(c["tool"], c["why"]) for c in calls] == [(name, f"happy {name}"),
+                                                      (name, f"blocked {name}")]
+    assert [k for k, _ in fake_game.acts] == [name, name]
+
+
+@pytest.mark.parametrize("name", OBSERVATION_TOOLS)
+async def test_every_observation_happy_and_game_error(tools, fake_game, run, name):
+    r = await tools.call(name, VALID[name])
+    assert r["status"] == "ok" and "tick" in r, r
+    fake_game.fail_next[name] = ("bad_args", f"refused {name}")
+    r = await tools.call(name, VALID[name])
+    assert r == {"status": "error", "reason": "bad_args", "detail": f"refused {name}"}
+    assert [(c["tool"], c["why"]) for c in _tool_calls(run)] == [(name, None), (name, None)]
+    assert fake_game.acts == []
+
+
+@pytest.mark.parametrize("name", OBSERVATION_TOOLS + ("notes_read", "notes_write"))
+async def test_why_is_not_an_argument_of_observations(tools, fake_game, name):
+    args = {**VALID.get(name, {}), "why": "looking"}
+    if name == "notes_write":
+        args["text"] = "x"
+    r = await tools.call(name, args)
+    assert r["reason"] == "bad_args" and "why" in r["detail"]
+
+
+async def test_notes_write_too_long_is_refused(tools, run):
+    r = await tools.call("notes_write", {"text": "x" * 20001})
+    assert r["reason"] == "bad_args"
+    assert run.notes_read() == ""
+    r = await tools.call("notes_write", {"text": "x" * 20000})
+    assert r == {"status": "ok", "chars": 20000}
+
+
+@pytest.mark.parametrize("args", [
+    {"why": "w", "x": 1, "y": 2, "name": "Iron Ore"},
+    {"why": "w", "x": 1, "y": 2, "name": 5},
+    {"why": "w", "x": 1, "y": 2, "name": "iron-ore", "count": 10001},
+])
+async def test_mine_names_and_counts_checked_like_the_other_tools(tools, fake_game, args):
+    r = await tools.call("mine", args)
+    assert r["reason"] == "bad_args" and fake_game.acts == []

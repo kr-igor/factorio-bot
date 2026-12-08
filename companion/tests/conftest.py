@@ -1,8 +1,14 @@
+import sys
+from pathlib import Path
+
 import pytest
 
 from autopilot.config import Settings
 from autopilot.rcon import RconClient
+from fake_claude import FakeClaude
 from fake_game import PASSWORD, TEST_QUIET_S, FakeGame
+
+FAKE_CLAUDE = Path(__file__).parent / "fake_claude.py"
 
 
 @pytest.fixture(autouse=True)
@@ -100,3 +106,28 @@ def tools(game, run, settings, live_run):
     settings.poll_interval_s = 0.02
     settings.unreachable_give_up_s = 1.0
     return ToolCaller(build_server(game, run, settings))
+
+
+# ------------------------------------------------------------------ the daemon with fake Claude
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    return FakeClaude(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def dsettings(settings):
+    settings.claude_bin = [sys.executable, str(FAKE_CLAUDE)]
+    settings.poll_interval_s = 0.02
+    settings.unreachable_give_up_s = 1.0
+    return settings
+
+
+@pytest.fixture
+async def daemon(dsettings):
+    from autopilot.daemon import Daemon
+    d = Daemon(dsettings)
+    try:
+        yield d
+    finally:
+        await d.shutdown()
