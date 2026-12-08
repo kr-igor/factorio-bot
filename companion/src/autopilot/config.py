@@ -4,12 +4,17 @@ RCON: FACTORIO_RCON_HOST, FACTORIO_RCON_PORT, FACTORIO_RCON_PASSWORD (when unset
 read from ~/.local/share/claude-autopilot/rcon-password if that file exists, else it is empty).
 Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_UNREACHABLE_GIVE_UP_S,
 AUTOPILOT_RUNS_DIR,
-AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN.
+AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN, AUTOPILOT_CLAUDE_MODEL (unset: the account's
+default model; set: passed to Claude Code as --model).
+
+`claude_bin` is the Claude Code executable: a path or name, or (in tests) a list such as
+[sys.executable, "fake_claude.py"]; the launcher puts it in front of the arguments.
 """
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,7 +46,8 @@ class Settings:
     unreachable_give_up_s: float = 5.0
     runs_dir: Path = None  # type: ignore[assignment]  # filled in __post_init__
     claude_config_dir: Path = None  # type: ignore[assignment]
-    claude_bin: str = "claude"
+    claude_bin: str | Sequence[str] = "claude"
+    claude_model: str | None = None
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -65,6 +71,7 @@ class Settings:
             "poll_interval_s": float(env.get("AUTOPILOT_POLL_INTERVAL_S", "0.25")),
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
+            "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or None,
         }
         if "AUTOPILOT_RUNS_DIR" in env:
             kwargs["runs_dir"] = Path(env["AUTOPILOT_RUNS_DIR"]).expanduser()

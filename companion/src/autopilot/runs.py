@@ -23,14 +23,16 @@ from autopilot.timeline import Timeline
 log = logging.getLogger(__name__)
 
 TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails"})
+OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
 _MAX_SUFFIX = 100
 
 
 def extra_mods(active_mods: Any) -> list[str]:
-    """Mods beyond the four test mods; `active_mods` is a name→version dict or a list of names."""
+    """Mods beyond the four test mods and our own; `active_mods` is a name→version dict or a
+    list of names."""
     names = active_mods.keys() if isinstance(active_mods, dict) else active_mods
-    return sorted(str(n) for n in names if n not in TEST_MODS)
+    return sorted(str(n) for n in names if n not in TEST_MODS and n != OWN_MOD)
 
 
 def _check_name(name: str, what: str) -> None:

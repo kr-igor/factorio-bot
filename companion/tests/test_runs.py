@@ -121,8 +121,8 @@ def test_extra_mods_recorded_and_warned(tmp_path, caplog, active):
 
 def test_no_extra_mods_no_warning(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="autopilot.runs"):
-        r = Run.create(tmp_path, "run-1", "x", {"active_mods": {"base": "2.0", "space-age": "2.0"}},
-                       {}, now=T0)
+        r = Run.create(tmp_path, "run-1", "x", {"active_mods": {
+            "base": "2.0", "space-age": "2.0", "claude-autopilot": "0.1.0"}}, {}, now=T0)
     assert r.setup["extra_mods"] == []
     assert not caplog.records
 

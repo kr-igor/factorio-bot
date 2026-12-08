@@ -1,7 +1,9 @@
 """The run timeline: one JSON object per line, appended and flushed as it happens.
 
 Every entry has `ts` (ISO 8601, UTC) and `kind`. A `tool_call` carries `tool`, `args`, `why`,
-`result`, `tick_before`, `tick_after`, `duration_s`. Values JSON can't encode are written with
+`result`, `tick_before`, `tick_after`, `duration_s`. `claude_init` records what Claude Code
+reported when a session started (session id, actual model, Claude Code version, tools);
+`run_resume` marks a suspended run relaunched with `python -m autopilot resume`. Values JSON can't encode are written with
 str() rather than failing the run.
 """
 from __future__ import annotations
@@ -12,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-KINDS = ("run_start", "tool_call", "notes", "run_end", "error")
+KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume")
 
 
 def utc_now_iso() -> str:

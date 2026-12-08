@@ -43,3 +43,11 @@ def test_unreachable_give_up_setting(monkeypatch):
     assert Settings.from_env().unreachable_give_up_s == 5.0
     monkeypatch.setenv("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "2.5")
     assert Settings.from_env().unreachable_give_up_s == 2.5
+
+
+def test_claude_model_setting(monkeypatch):
+    assert Settings.from_env().claude_model is None
+    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "claude-sonnet-5")
+    assert Settings.from_env().claude_model == "claude-sonnet-5"
+    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "")
+    assert Settings.from_env().claude_model is None
