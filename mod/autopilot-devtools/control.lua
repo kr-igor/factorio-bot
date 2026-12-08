@@ -910,6 +910,47 @@ script.on_event(defines.events.on_tick, function()
 end)
 
 -- {msg}: writes to the server's factorio-current.log.
+-- {}: the burner-iron objective, judged from the world (for the end-to-end run's checks).
+-- Every burner mining drill of the player force: what it mines, whether it has fuel, and the
+-- stone furnace at its drop position (fuelled?). `pairs` counts drills on iron ore, fuelled,
+-- dropping into a fuelled stone furnace. Plus iron plates produced (per minute) over the last
+-- ten minutes and the last minute, from the force's production statistics.
+handlers.dev_iron_check = function(args)
+  local s = game.surfaces["nauvis"]
+  local force = game.forces["player"]
+  local function fuelled(e)
+    local inv = e.get_fuel_inventory()
+    local b = e.burner
+    return (inv and not inv.is_empty()) or (b and b.currently_burning ~= nil) or false
+  end
+  local drills, pairs_ok = {}, 0
+  for _, d in pairs(s.find_entities_filtered{name = "burner-mining-drill", force = force}) do
+    local target = d.mining_target
+    local dp = d.drop_position
+    local furnace = s.find_entities_filtered{type = "furnace", area = {{dp.x - 0.05, dp.y - 0.05}, {dp.x + 0.05, dp.y + 0.05}}}[1]
+    local info = {position = pos_of(d.position), direction = DIR_NAMES[d.direction] or d.direction,
+                  mines = target and target.valid and target.name or nil, fuelled = fuelled(d),
+                  furnace = furnace and {name = furnace.name, position = pos_of(furnace.position),
+                                         fuelled = fuelled(furnace),
+                                         plates = furnace.get_item_count("iron-plate")} or nil}
+    for k, v in pairs(defines.entity_status) do if v == d.status then info.status = k end end
+    if info.mines == "iron-ore" and info.fuelled and furnace and furnace.name == "stone-furnace"
+        and info.furnace.fuelled then
+      pairs_ok = pairs_ok + 1
+    end
+    drills[#drills + 1] = info
+  end
+  local stats = force.get_item_production_statistics(s)
+  local function rate(idx)
+    return stats.get_flow_count{name = "iron-plate", category = "input", precision_index = idx}
+  end
+  return {drills = drills, pairs = pairs_ok,
+          iron_plates_per_min_1m = rate(defines.flow_precision_index.one_minute),
+          iron_plates_per_min_10m = rate(defines.flow_precision_index.ten_minutes),
+          iron_plates_total = stats.get_input_count("iron-plate"),
+          furnaces = #s.find_entities_filtered{name = "stone-furnace", force = force}}
+end
+
 handlers.dev_log = function(args)
   log("[dev_log] " .. tostring(args.msg))
   return {}

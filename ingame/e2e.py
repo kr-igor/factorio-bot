@@ -41,6 +41,11 @@ FAKE_CLAUDE = COMPANION / "tests" / "fake_claude.py"
 RUNS_DIR = BASE_DIR / "runs"
 E2E_DIR = BASE_DIR / "e2e"
 CHOP_OBJECTIVE = "Walk to the nearest tree and chop it down"
+IRON_OBJECTIVE = ("Automate iron plate smelting with burner drills: at least 2 burner drills on "
+                  "iron ore feeding stone furnaces, all fuelled, producing iron plates.")
+# Freeplay's starting kit (2.x freeplay `created_items`), given to the test character.
+FREEPLAY_KIT = {"iron-plate": 8, "wood": 1, "pistol": 1, "firearm-magazine": 10,
+                "burner-mining-drill": 1, "stone-furnace": 1}
 WALK_LEN = 50
 
 
@@ -186,6 +191,12 @@ def setup_take_back(h: Harness, scenario_path: Path) -> dict:
     return {"start": at, "goal": goal}
 
 
+def setup_iron(h: Harness) -> dict:
+    """The test character starts with Freeplay's kit and nothing else, where it was created."""
+    given = h.rcon("dev_give", {"items": FREEPLAY_KIT, "clear": True})
+    return {"start": h.rcon("dev_state", {})["position"], "inventory": given.get("inventory")}
+
+
 def fake_claude_bin() -> str:
     wrapper = E2E_DIR / "fake-claude.sh"
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLAUDE}" "$@"\n')
@@ -214,6 +225,10 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
             objective = CHOP_OBJECTIVE
             summary["setup"] = setup_chop(h)
             claude_bin = None  # the real `claude`
+        elif scenario == "iron":
+            objective = IRON_OBJECTIVE
+            summary["setup"] = setup_iron(h)
+            claude_bin = None
         else:
             objective = "e2e: take back mid-walk"
             scen = E2E_DIR / "take_back-scenario.json"
@@ -309,7 +324,25 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
             "seed_matches": setup.get("seed") == MAP_SEED,
             "back_to_idle_unpaused": p_end["state"] == "idle" and p_end["paused"] is False,
         }
-        if scenario == "chop":
+        if scenario == "iron":
+            iron = h.rcon("dev_iron_check", {})
+            by_tool: dict = {}
+            blocked: dict = {}
+            for c in calls:
+                by_tool[c.get("tool")] = by_tool.get(c.get("tool"), 0) + 1
+                r = c.get("result") or {}
+                if r.get("status") == "blocked":
+                    key = f"{c.get('tool')}:{r.get('reason')}"
+                    blocked[key] = blocked.get(key, 0) + 1
+            summary.update(world=iron, calls_by_tool=by_tool, blocked=blocked,
+                           inventory_end=h.rcon("dev_give", {"items": {}}).get("inventory"))
+            checks.update({
+                "two_fuelled_drill_furnace_pairs_on_iron": iron.get("pairs", 0) >= 2,
+                "iron_plates_produced_last_minute": (iron.get("iron_plates_per_min_1m") or 0) > 0,
+                "objective_complete_claimed": bool(end_entry.get("objective_complete")),
+                "not_capped": capped is None,
+            })
+        elif scenario == "chop":
             used = {c.get("tool") for c in calls}
             checks.update({
                 "called_observe_scan_walk_mine": {"observe_self", "scan", "walk_to",
@@ -346,12 +379,20 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenario", choices=["chop", "take_back"])
+    ap.add_argument("scenario", choices=["chop", "take_back", "iron"])
     ap.add_argument("--max-wall-s", type=float, default=600)
     ap.add_argument("--max-calls", type=int, default=40)
     a = ap.parse_args(argv)
     summary = run(a.scenario, a.max_wall_s, a.max_calls)
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    out = E2E_DIR / f"{a.scenario}-summary.json"
+    out.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    if a.scenario == "iron":  # hundreds of calls: print the totals, the full list is in the file
+        short = {k: v for k, v in summary.items() if k != "tool_calls"}
+        short["tool_calls"] = len(summary.get("tool_calls") or [])
+        short["summary_file"] = str(out)
+        print(json.dumps(short, indent=2, ensure_ascii=False))
+    else:
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0 if summary.get("ok") else 1
 
 
