@@ -260,8 +260,14 @@ def key(name: str, hold_s: float = 0.08) -> None:
         raise DesktopError(f"unknown key {name!r}; known: {sorted(KEYS)}")
     _ensure_front()
     cg, _ = _lib()
+    # One key-down held does not walk the character: the game needs repeated key-downs while
+    # the key is held (as the OS's autorepeat sends), so repeat every 30 ms.
+    end = time.time() + hold_s
     _post(cg.CGEventCreateKeyboardEvent(None, KEYS[name], True))
-    time.sleep(hold_s)
+    while time.time() + 0.03 < end:
+        time.sleep(0.03)
+        _post(cg.CGEventCreateKeyboardEvent(None, KEYS[name], True))
+    time.sleep(max(0.0, end - time.time()))
     _post(cg.CGEventCreateKeyboardEvent(None, KEYS[name], False))
 
 
