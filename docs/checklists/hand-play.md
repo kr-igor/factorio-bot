@@ -61,3 +61,24 @@ player path builds on the command's first running tick). Results after the fix:
 
 Found: the pipette (Q) does nothing while the game is paused — a player can't change their
 cursor while Claude is thinking; not a problem.
+
+## Insert and take task, 2026-12-08
+
+| Check | Result |
+|---|---|
+| Insert 5 coal into a stone furnace | **Pass**: fuel slot, 5 moved |
+| Insert 100 iron ore | Moved **70** into the input slot, `short` 30 `not_accepted` |
+| Insert iron plates | **Pass**: `blocked` / `not_accepted`, nothing changed |
+| 600 ticks later, `take` (default output) | **Pass**: 3 plates (192 ticks per plate) into the inventory |
+| Take 50 plates when none are left | **Pass**: `blocked` / `no_item`, `have` 0 |
+| The real player: ore stack in the cursor, click the furnace's input slot | the slot stops at **50** (the stack size); a second stack stays in the cursor |
+| The real player: Ctrl/Cmd-click with ore in hand | Not measured: modifier clicks from `desktop.py` didn't register as Factorio's Ctrl-click |
+
+Finding: the mod's `insert` puts 70 ore into a furnace's input where a player's slot click
+stops at 50. Until Ctrl-click is measured, `insert` is capped at what a player is known to
+manage (one stack per slot).
+
+Controller's mistake: a Cmd-flagged synthetic click left Command held in the system event state;
+the next Q press quit Factorio (Cmd+Q; log "Quitting: window closed"). Only the test game was
+open; it was reloaded from its autosave. Modifier flags must not be posted without releasing the
+modifier keys.
