@@ -1,0 +1,9 @@
+{
+  "name": "autopilot-spike",
+  "version": "0.0.1",
+  "title": "Autopilot assumption-check spike",
+  "author": "claude-autopilot",
+  "description": "Throwaway mod that checks Factorio 2.0 assumptions for the Claude autopilot: RCON while paused, walking/mining state hold, build-from-cursor reach, linked custom inputs, chat guard.",
+  "factorio_version": "2.0",
+  "dependencies": ["base >= 2.0"]
+}
