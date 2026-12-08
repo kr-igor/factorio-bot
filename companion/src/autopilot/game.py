@@ -131,6 +131,22 @@ class GameClient:
             _lists(tech, "prerequisites", "unlocks")
         return reply
 
+    async def entity(self, target: dict) -> dict:
+        """One entity in detail: target is {unit_number} or {x, y, name}."""
+        return await self._call(protocol.ENTITY, target)
+
+    async def data(self, query: dict) -> dict:
+        """A prototype: query is exactly one of {recipe | item | entity | technology: name}."""
+        reply = _lists(await self._call(protocol.DATA, query), "ingredients", "products",
+                       "categories", "made_in", "made_by", "fuel_categories",
+                       "crafting_categories", "resource_categories", "placed_by",
+                       "prerequisites", "unlocks")
+        return reply
+
+    async def production(self, args: dict) -> dict:
+        """{items?, fluids?, seconds?}: per-minute flows and totals for the run's force."""
+        return await self._call(protocol.PRODUCTION, args)
+
     async def yield_(self, command_id: str) -> dict:
         return await self._call(protocol.YIELD, {"command_id": command_id})
 

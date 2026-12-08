@@ -93,8 +93,8 @@ one JSON line each:
   (shore spots where an offshore pump passes the manual check, per direction),
   `dev_pump_line {length?}` (an offshore-pump spot whose outlet leads onto `length` free tiles in a
   line: `pump {x, y, direction}`, `from` = the outlet tile, `to`; probes with a temporary pump)
-- `dev_run_ticks {ticks}` → unpauses for `ticks` game ticks, then pauses again (smelting between
-  commands; there is no `wait` action yet); returns `{tick, until}` at once, poll `dev_ping`
+- `dev_run_ticks {ticks}` → unpauses for `ticks` game ticks, then pauses again (test set-up between
+  commands; runs need the `wait` action); returns `{tick, until}` at once, poll `dev_ping`
 - `dev_research {technology, researched?=true}` → completes (or un-researches) a technology at once
   (raises on_research_finished); returns the current research and queue
 - `dev_kill {unit_number}` → the building dies (`entity.die()`: on_entity_died fires)

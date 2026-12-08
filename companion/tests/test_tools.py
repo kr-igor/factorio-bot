@@ -13,7 +13,8 @@ from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
              "build_plan", "pickup",
-             "insert", "take", "configure", "set_research",
+             "insert", "take", "configure", "set_research", "wait",
+             "entity", "data", "production",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
 
@@ -896,6 +897,168 @@ async def test_game_events_reach_observations_after_an_action(tools, fake_game):
     r = await tools.call("walk_to", {"x": 1, "y": 1, "why": "w"})
     assert r["game_events"]["events"][0]["event"] == "destroyed"
     assert any('"game_events":true' in line for line in fake_game.received)
+
+
+# ------------------------------------------------------------------ wait
+
+async def test_wait_schema(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    w = listed["wait"].input_schema
+    assert set(w["required"]) == {"why"}
+    assert set(w["properties"]) == {"why", "ticks", "until", "max_ticks"}
+    assert "continue_command" in listed["wait"].description
+
+
+@pytest.mark.parametrize("args", [
+    {},
+    {"ticks": 0}, {"ticks": 36001}, {"ticks": 1.5}, {"ticks": "60"}, {"ticks": True},
+    {"ticks": 60, "until": {"research_done": True}},
+    {"ticks": 60, "max_ticks": 100},
+    {"until": {}}, {"until": "soon"}, {"until": {"sunrise": True}},
+    {"until": {"research_done": True, "item_count": {"name": "wood", "count": 1}}},
+    {"until": {"research_done": False}}, {"until": {"research_done": "Bad Name"}},
+    {"until": {"item_count": {"name": "wood"}}},
+    {"until": {"item_count": {"name": "wood", "count": 0}}},
+    {"until": {"item_count": {"name": "wood", "count": 1, "extra": 1}}},
+    {"until": {"item_count": {"name": "Wood", "count": 1}}},
+    {"until": {"entity_output": {"unit_number": -1, "item": "iron-plate", "count": 3}}},
+    {"until": {"entity_output": {"unit_number": 5, "item": "iron-plate"}}},
+    {"until": {"entity_status": {"unit_number": 5, "status": "Working!"}}},
+    {"until": {"item_count": {"name": "wood", "count": 1}}, "max_ticks": 0},
+    {"until": {"item_count": {"name": "wood", "count": 1}}, "max_ticks": 36001},
+])
+async def test_wait_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("wait", {**args, "why": "let it smelt"})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "wait"
+
+
+async def test_wait_needs_why(tools, fake_game):
+    r = await tools.call("wait", {"ticks": 60})
+    assert r["reason"] == "why_required" and fake_game.acts == []
+
+
+async def test_wait_ticks_and_until_round_trip_is_recorded(tools, fake_game, run):
+    fake_game.set_outcome("wait", "finished", None, ticks=120)
+    tick = fake_game.tick
+    r = await tools.call("wait", {"ticks": 120, "why": "let the furnace work"})
+    assert r["status"] == "finished" and r["report"]["waited"] == 120
+    assert fake_game.tick == tick + 120
+    until = {"entity_output": {"unit_number": 103, "item": "iron-plate", "count": 10}}
+    r = await tools.call("wait", {"until": until, "max_ticks": 3000, "why": "plates"})
+    assert r["status"] == "finished" and r["report"]["condition_met"] is True
+    assert fake_game.acts == [("wait", {"ticks": 120}),
+                              ("wait", {"until": until, "max_ticks": 3000})]
+    for cond in ({"research_done": True}, {"research_done": "automation"},
+                 {"item_count": {"name": "iron-plate", "count": 5}},
+                 {"entity_status": {"unit_number": 103, "status": "no_fuel"}}):
+        r = await tools.call("wait", {"until": cond, "why": "w"})
+        assert r["status"] == "finished" and fake_game.acts[-1] == ("wait", {"until": cond})
+    e = [c for c in _tool_calls(run) if c["tool"] == "wait"][0]
+    assert e["why"] == "let the furnace work" and e["tick_after"] == tick + 120
+
+
+async def test_wait_max_ticks_reason_passes_through(tools, fake_game):
+    fake_game.set_outcome("wait", "finished", "max_ticks", ticks=600,
+                          report={"waited": 600, "condition_met": False, "value": 2, "ticks": 600})
+    r = await tools.call("wait", {"until": {"item_count": {"name": "wood", "count": 5}},
+                                  "max_ticks": 600, "why": "w"})
+    assert (r["status"], r["reason"]) == ("finished", "max_ticks")
+    assert r["report"]["condition_met"] is False and r["report"]["value"] == 2
+
+
+async def test_wait_yields_at_the_cap_continues_and_take_back(tools, fake_game, settings):
+    settings.action_cap_s = 0.2
+    fake_game.set_outcome("wait", "running", None, ticks=None)
+    r = await tools.call("wait", {"ticks": 36000, "why": "a long wait"})
+    assert r["status"] == "yielded" and fake_game.paused
+    task = asyncio.create_task(tools.call("continue_command", {"why": "keep waiting"}))
+    await asyncio.sleep(0.1)
+    fake_game.press_take_back()
+    r = await asyncio.wait_for(task, 2)
+    assert (r["status"], r["reason"]) == ("interrupted", "take_back")
+
+
+# ------------------------------------------------------------------ entity / data / production
+
+async def test_entity_data_production_schemas(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert set(listed["entity"].input_schema["properties"]) == {"unit_number", "x", "y", "name"}
+    assert set(listed["data"].input_schema["properties"]) == {"recipe", "item", "entity",
+                                                              "technology"}
+    assert set(listed["production"].input_schema["properties"]) == {"items", "fluids",
+                                                                    "seconds"}
+    for name in ("entity", "data", "production"):
+        assert listed[name].input_schema.get("required", []) == []
+        assert "why" not in listed[name].input_schema["properties"]
+
+
+async def test_entity_by_unit_number_and_position(tools, fake_game, run):
+    fake_game.entities[2].update(entity_status="working", contents={"chest": {"wood": 3}})
+    r = await tools.call("entity", {"unit_number": 103})
+    assert r["status"] == "ok" and r["name"] == "wooden-chest"
+    assert r["inventories"] == {"chest": {"wood": 3}} and r["entity_status"] == "working"
+    r = await tools.call("entity", {"x": 3, "y": -4, "name": "wooden-chest"})
+    assert r["unit_number"] == 103
+    r = await tools.call("entity", {"unit_number": 999})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    calls = _tool_calls(run)
+    assert [c["tool"] for c in calls] == ["entity"] * 3 and calls[0]["why"] is None
+
+
+@pytest.mark.parametrize("args", [{}, {"unit_number": 0}, {"unit_number": "103"},
+                                  {"unit_number": 103, "x": 1},
+                                  {"x": 1, "y": 2}, {"x": "1", "y": 2, "name": "pipe"}])
+async def test_entity_bad_args_never_reach_the_game(tools, fake_game, args):
+    received = len(fake_game.received)
+    r = await tools.call("entity", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert len(fake_game.received) == received
+
+
+async def test_data_recipe_and_entity_lists_normalised(tools, fake_game):
+    r = await tools.call("data", {"recipe": "iron-gear-wheel"})
+    assert r["status"] == "ok" and r["seconds"] == 0.5 and r["made_in"] == []
+    assert r["ingredients"] == [{"type": "item", "name": "iron-plate", "amount": 2}]
+    r = await tools.call("data", {"entity": "pipe-to-ground"})
+    assert r["max_underground_distance"] == 10 and r["placed_by"] == []
+    r = await tools.call("data", {"item": "unobtainium"})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+
+
+@pytest.mark.parametrize("args", [{}, {"recipe": "a", "item": "b"}, {"recipe": ""},
+                                  {"recipe": 5}, {"technology": "Bad Name"}])
+async def test_data_bad_args_never_reach_the_game(tools, fake_game, args):
+    received = len(fake_game.received)
+    r = await tools.call("data", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert len(fake_game.received) == received
+
+
+async def test_production(tools, fake_game, run):
+    fake_game.production["iron-plate"] = (10, 4)
+    r = await tools.call("production", {"items": ["iron-plate"]})
+    assert r["status"] == "ok" and r["seconds"] == 60
+    assert r["items"]["iron-plate"]["produced_per_min"] == 10
+    r = await tools.call("production", {"items": ["iron-plate"], "fluids": ["water"],
+                                        "seconds": 600})
+    assert r["items"]["iron-plate"]["produced_per_min"] == 1 and "water" in r["fluids"]
+    assert any('"seconds":600' in line for line in fake_game.received)
+    assert _tool_calls(run)[-1]["why"] is None
+
+
+@pytest.mark.parametrize("args", [{}, {"items": []}, {"items": "iron-plate"},
+                                  {"items": ["Iron Plate"]}, {"items": ["coal"] * 21},
+                                  {"items": ["coal"], "seconds": 5},
+                                  {"items": ["coal"], "seconds": 60.0},
+                                  {"fluids": [3]}])
+async def test_production_bad_args_never_reach_the_game(tools, fake_game, args):
+    received = len(fake_game.received)
+    r = await tools.call("production", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert len(fake_game.received) == received
 
 
 # ------------------------------------------------------------------ RCON trouble

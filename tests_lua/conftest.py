@@ -40,6 +40,9 @@ defines = {
   events = {},
   controllers = { ghost = 0, character = 1, god = 2, editor = 4, cutscene = 6, spectator = 5,
                   remote = 7 },
+  entity_status = { working = 1, normal = 2, no_ingredients = 18, no_minable_resources = 21,
+                    full_output = 32, waiting_for_space_in_destination = 38, no_fuel = 59 },
+  flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },
 }
@@ -377,7 +380,7 @@ function world.add_entity(spec)
   local e = { valid = true, name = spec.name, type = spec.type,
               position = { x = spec.x, y = spec.y }, amount = spec.amount,
               direction = spec.direction or 0, force = spec.force or world.force,
-              minable = spec.minable ~= false }
+              minable = spec.minable ~= false, status = spec.status, surface = world.surface }
   local half = spec.half or 0.9
   e.selection_box = { left_top = { x = spec.x - half, y = spec.y - half },
                       right_bottom = { x = spec.x + half, y = spec.y + half } }
@@ -1262,6 +1265,56 @@ for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wo
   it.stack_size = size
   prototypes.item[name] = it
 end
+prototypes.item.coal.fuel_value = 4000000
+prototypes.item.coal.fuel_categories = { "chemical" }
+prototypes.fluid = { water = { name = "water" } }
+prototypes.entity["stone-furnace"].crafting_categories = { smelting = true }
+prototypes.entity["stone-furnace"].get_crafting_speed = function() return 1 end
+prototypes.entity["character"].crafting_categories = { crafting = true }
+-- recipe prototypes from the force's recipes (2.1.25 fields: energy, categories, ingredients,
+-- products, hidden, hidden_from_player_crafting)
+prototypes.recipe = {}
+for name, r in pairs(world.recipes) do
+  prototypes.recipe[name] = { name = name, energy = r.energy, categories = r.categories,
+                              ingredients = r.ingredients, products = r.products, hidden = false,
+                              hidden_from_player_crafting = false }
+end
+-- prototypes.get_entity_filtered{{filter = "crafting-category", crafting_category}} only; as on
+-- 2.1.25 the character is not among them (measured: iron-gear-wheel -> assembling machines 1-3)
+prototypes.get_entity_filtered = function(filters)
+  local out = {}
+  for name, p in pairs(prototypes.entity) do
+    for _, f in ipairs(filters) do
+      if f.filter == "crafting-category" and p.type ~= "character" and
+         p.crafting_categories and p.crafting_categories[f.crafting_category] then
+        out[name] = p
+      end
+    end
+  end
+  return out
+end
+-- Production statistics as measured on 2.1.25: get_flow_count is items per minute averaged over
+-- the window (count = true: the number in the window); world.flows[name] = {input, output} =
+-- counts within every window here, world.totals[name] = {input, output}.
+world.flows, world.totals, world.stats_surfaces = {}, {}, {}
+local WINDOW_MIN = { [0] = 5 / 60, [1] = 1, [2] = 10, [3] = 60 }
+local function stats(kind)
+  return function(surface)
+    world.stats_surfaces[#world.stats_surfaces + 1] = kind .. ":" .. surface.name
+    return {
+      get_flow_count = function(spec)
+        local f = world.flows[spec.name] or {}
+        local n = f[spec.category] or 0
+        if spec.count then return n end
+        return n / WINDOW_MIN[spec.precision_index]
+      end,
+      get_input_count = function(name) return (world.totals[name] or {}).input or 0 end,
+      get_output_count = function(name) return (world.totals[name] or {}).output or 0 end,
+    }
+  end
+end
+rawset(world.force, "get_item_production_statistics", stats("item"))
+rawset(world.force, "get_fluid_production_statistics", stats("fluid"))
 """
 
 

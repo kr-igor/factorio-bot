@@ -20,8 +20,11 @@ YIELD = "yield"
 CONTINUE = "continue"
 CANCEL = "cancel"
 RESEARCH = "research"
+ENTITY = "entity"
+DATA = "data"
+PRODUCTION = "production"
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
-            RESEARCH)
+            RESEARCH, ENTITY, DATA, PRODUCTION)
 
 # ap_poll states.
 IDLE, REQUESTED, RUNNING, TAKE_BACK = "idle", "requested", "running", "take_back"
@@ -34,6 +37,7 @@ INSERT, TAKE = "insert", "take"
 CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"
 BUILD_PLAN = "build_plan"
+WAIT = "wait"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
 BAD_REPLY = "bad_reply"

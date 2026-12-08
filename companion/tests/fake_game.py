@@ -12,7 +12,9 @@ acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), r
 command line), connections_accepted, type0_packets_received. Game events: tests put dicts in
 game_events; ap_poll / ap_status with game_events = true hand them over and clear them (with
 game_events_dropped when set). Research: research_queue (names), researched (a set),
-available_techs (ap_research's available list).
+available_techs (ap_research's available list). ap_entity reads `entities` (with optional
+status / recipe / contents ...), ap_data `data` ((kind, name) -> fields), ap_production
+`production` (name -> (produced, consumed) within the window).
 
 RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
 packet (the srcds end-marker trick). Knobs: max_packet_body + packet_gap_s split a reply over
@@ -39,7 +41,7 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research", "place_line", "build_plan")
+         "set_research", "place_line", "build_plan", "wait")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -114,6 +116,16 @@ class FakeGame:
         self.available_techs: list[dict] = [
             {"name": "electronics", "trigger": "craft-item 10 copper-plate"},
             {"name": "steam-power", "trigger": "craft-item 50 iron-plate"}]
+        self.data: dict[tuple[str, str], dict] = {
+            ("recipe", "iron-gear-wheel"): {
+                "seconds": 0.5, "categories": ["crafting"],
+                "ingredients": [{"type": "item", "name": "iron-plate", "amount": 2}],
+                "products": [{"type": "item", "name": "iron-gear-wheel", "amount": 1}],
+                "enabled": True, "hand_craftable": True, "made_in": {}},
+            ("entity", "pipe-to-ground"): {"type": "pipe-to-ground", "size": [1, 1],
+                                           "max_underground_distance": 10, "placed_by": {}},
+        }
+        self.production: dict[str, tuple[float, float]] = {}  # name -> (produced, consumed)
         self.acts: list[tuple[str, dict]] = []
         self.commands: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
@@ -598,6 +610,15 @@ class FakeGame:
                                                 "recipe": e.get("recipe"),
                                                 "direction": e.get("direction", "north")})
             cmd["report"].setdefault("returned", returned)
+        elif kind == "wait":
+            rep = cmd["report"]
+            rep.setdefault("waited", rep.get("ticks") or 0)
+            rep.setdefault("condition_met", True)
+            if "ticks" in args:
+                rep.setdefault("wait_ticks", args["ticks"])
+            else:
+                rep.setdefault("until", args.get("until"))
+                rep.setdefault("max_ticks", args.get("max_ticks", 36000))
         elif kind == "set_research":
             if isinstance(args.get("technology"), str):
                 t = args["technology"]
@@ -636,6 +657,63 @@ class FakeGame:
             reply["technology"] = {"name": tech, "researched": tech in self.researched,
                                    "enabled": True, "prerequisites": {}, "unlocks": {}}
         return reply
+
+    def _cmd_entity(self, args: dict) -> dict:
+        """ap_entity: an entity of `entities` by unit_number or by x, y and name (exact)."""
+        self._require_run()
+        e = None
+        if "unit_number" in args:
+            e = self._entity(args["unit_number"])
+        else:
+            for x in self.entities:
+                if x["name"] == args.get("name") and x["position"] == {
+                        "x": args.get("x"), "y": args.get("y")}:
+                    e = x
+        if e is None:
+            raise _BadArgs("no such entity within 64 tiles of you")
+        out = {"name": e["name"], "type": e["type"], "position": e["position"],
+               "tick": self.tick, "inventories": {}}
+        if "unit_number" in e:
+            out["unit_number"] = e["unit_number"]
+        for k in ("entity_status", "recipe", "direction", "drop_position", "burner"):
+            if k in e:
+                out[k] = e[k]
+        for box, items in e.get("contents", {}).items():
+            out["inventories"][box] = dict(items)
+        return out
+
+    def _cmd_data(self, args: dict) -> dict:
+        """ap_data: entries of `data` keyed (kind, name); empty lists arrive as {}."""
+        self._require_run()
+        given = [k for k in ("recipe", "item", "entity", "technology") if k in args]
+        if len(given) != 1:
+            raise _BadArgs("give exactly one of recipe, item, entity, technology (a name)")
+        kind, name = given[0], args[given[0]]
+        d = self.data.get((kind, name))
+        if d is None:
+            raise _BadArgs(f"unknown {kind} {name}")
+        return {"name": name, "kind": kind, **d, "tick": self.tick}
+
+    def _cmd_production(self, args: dict) -> dict:
+        """ap_production: per-minute flows from `production` ({name: (produced, consumed) in
+        the window}); per minute = count / window minutes."""
+        self._require_run()
+        seconds = args.get("seconds", 60)
+        if seconds not in (60, 600, 3600):
+            raise _BadArgs("seconds must be 60, 600 or 3600")
+        out: dict[str, Any] = {"seconds": seconds, "surface": "nauvis", "tick": self.tick}
+        for key in ("items", "fluids"):
+            if key in args:
+                out[key] = {}
+                for n in args[key]:
+                    p, c = self.production.get(n, (0, 0))
+                    out[key][n] = {"produced_per_min": p * 60 / seconds,
+                                   "consumed_per_min": c * 60 / seconds,
+                                   "produced": p, "consumed": c,
+                                   "produced_total": p, "consumed_total": c}
+        if "items" not in out and "fluids" not in out:
+            raise _BadArgs("give items")
+        return out
 
     def _cmd_yield(self, args: dict) -> dict:
         cmd = self._command(args)

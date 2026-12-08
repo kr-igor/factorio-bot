@@ -1,5 +1,6 @@
 -- What Claude can see: the run's setup, the character's own state, a scan of the entities around
--- it, and the force's research.
+-- it, the force's research, one entity in detail (ap_entity), prototype data (ap_data) and the
+-- force's production statistics (ap_production). Reads only.
 
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
@@ -311,6 +312,30 @@ local function tech_brief(tech)
   return {name = tech.name, cost = cost, trigger = trigger}
 end
 
+-- One technology in detail for `force`: cost or trigger, researched, enabled, prerequisites (with
+-- researched flags), the recipes it unlocks. nil, why for an unknown name.
+function observe.technology(force, name)
+  local ok, t = pcall(function() return force.technologies[name] end)
+  if not ok or t == nil then return nil, "unknown technology " .. tostring(name) end
+  local d = tech_brief(t)
+  d.researched = t.researched
+  d.enabled = t.enabled
+  d.prerequisites = {}
+  local names = {}
+  for pname in pairs(t.prerequisites or {}) do names[#names + 1] = pname end
+  table.sort(names)
+  for _, pname in ipairs(names) do
+    d.prerequisites[#d.prerequisites + 1] = {name = pname,
+                                             researched = t.prerequisites[pname].researched}
+  end
+  d.unlocks = {}
+  local oke, effects = pcall(function() return t.prototype.effects end)
+  for _, e in pairs(oke and effects or {}) do
+    if e.type == "unlock-recipe" and e.recipe then d.unlocks[#d.unlocks + 1] = e.recipe end
+  end
+  return d
+end
+
 -- What a player sees in the technology screen, kept small: the current research and its progress
 -- (0..1), the queue, and the technologies researchable now (enabled, not hidden, not researched,
 -- every prerequisite researched; trigger technologies say what completes them instead of a cost),
@@ -347,27 +372,393 @@ function observe.research(force, name)
     out.available[i] = tech_brief(force.technologies[avail[i]])
   end
   if name ~= nil then
-    local ok, t = pcall(function() return force.technologies[name] end)
-    if not ok or t == nil then return nil, "unknown technology " .. tostring(name) end
-    local d = tech_brief(t)
-    d.researched = t.researched
-    d.enabled = t.enabled
-    d.prerequisites = {}
-    local names = {}
-    for pname in pairs(t.prerequisites or {}) do names[#names + 1] = pname end
-    table.sort(names)
-    for _, pname in ipairs(names) do
-      d.prerequisites[#d.prerequisites + 1] = {name = pname,
-                                               researched = t.prerequisites[pname].researched}
-    end
-    d.unlocks = {}
-    local oke, effects = pcall(function() return t.prototype.effects end)
-    for _, e in pairs(oke and effects or {}) do
-      if e.type == "unlock-recipe" and e.recipe then d.unlocks[#d.unlocks + 1] = e.recipe end
-    end
+    local d, why = observe.technology(force, name)
+    if d == nil then return nil, why end
     out.technology = d
   end
   out.tick = game.tick
+  return out
+end
+
+---------------------------------------------------------------------------- entity detail
+
+-- pcall'd read: nil when the field doesn't exist for this entity / prototype.
+local function get(f)
+  local ok, v = pcall(f)
+  if ok then return v end
+  return nil
+end
+
+-- A name from a string, a prototype ({name = "coal"}) or an ID-with-quality pair ({name =
+-- LuaItemPrototype, quality = ...}: LuaBurner.currently_burning on 2.1.25, measured).
+local function name_of(v)
+  if v == nil then return nil end
+  if type(v) == "string" then return v end
+  local n = get(function() return v.name end)
+  if type(n) == "string" then return n end
+  if n ~= nil then
+    local nn = get(function() return n.name end)
+    if type(nn) == "string" then return nn end
+  end
+  return nil
+end
+
+local direction_names = nil
+local function direction_name(v)
+  if v == nil then return nil end
+  if direction_names == nil then
+    direction_names = {}
+    for k, n in pairs(defines.direction) do direction_names[n] = k end
+  end
+  return direction_names[v] or v
+end
+
+local status_names = nil
+function observe.status_name(v)
+  if v == nil then return nil end
+  if status_names == nil then
+    status_names = {}
+    for k, n in pairs(defines.entity_status or {}) do status_names[n] = k end
+  end
+  return status_names[v] or tostring(v)
+end
+
+-- {class = {item = count}}: the building's inventories by the classes insert / take use (fuel,
+-- input, output, chest, trash).
+function observe.contents(entity)
+  local out = {}
+  for _, e in ipairs(honesty.entity_inventories(entity)) do
+    for _, it in pairs(e.inventory.get_contents()) do
+      local t = out[e.class] or {}
+      local key = item_key(it.name, it.quality)
+      t[key] = (t[key] or 0) + it.count
+      out[e.class] = t
+    end
+  end
+  return out
+end
+
+local function brief(e)
+  if e == nil or not e.valid then return nil end
+  return {name = e.name, unit_number = e.unit_number, position = pos_of(e.position)}
+end
+
+-- What a player sees hovering over / opening `entity` (the character's force only gets
+-- inventories: a player can't open another force's buildings). Every field is read only when the
+-- entity has it; absent fields are left out. Small: no lists longer than the entity's own
+-- inventories / fluid boxes.
+function observe.entity(character, e)
+  local out = {name = e.name, type = e.type, unit_number = e.unit_number,
+               position = pos_of(e.position),
+               distance = r1(geom.distance(character.position, e.position)),
+               tick = game.tick}
+  local ours = e.force == character.force
+  if not ours then out.force = name_of(e.force) end
+  out.direction = direction_name(get(function() return e.direction end))
+  out.health = get(function() return e.health end)
+  out.max_health = get(function() return e.max_health end)
+  -- (not `status`: the companion's results use that key for the call's own outcome)
+  out.entity_status = observe.status_name(get(function() return e.status end))
+  local recipe = get(function() return e.get_recipe() end)
+  if recipe ~= nil then out.recipe = recipe.name end
+  if out.recipe == nil and e.type == "furnace" then
+    out.previous_recipe = name_of(get(function() return e.previous_recipe end))
+  end
+  local cp = get(function() return e.crafting_progress end)
+  if cp ~= nil then out.crafting_progress = r2(cp) end
+  out.products_finished = get(function() return e.products_finished end)
+  if e.type == "mining-drill" then
+    out.mining_progress = r2(get(function() return e.mining_progress end) or 0)
+    local mt = get(function() return e.mining_target end)
+    if mt ~= nil and mt.valid then
+      out.mining_target = {name = mt.name, position = pos_of(mt.position), amount = mt.amount}
+    end
+  end
+  local drop = get(function() return e.drop_position end)
+  if drop ~= nil then
+    out.drop_position = pos_of(drop)
+    out.drop_target = brief(get(function() return e.drop_target end))
+  end
+  if e.type == "inserter" then
+    local pick = get(function() return e.pickup_position end)
+    if pick ~= nil then out.pickup_position = pos_of(pick) end
+    out.pickup_target = brief(get(function() return e.pickup_target end))
+    local held = get(function() return e.held_stack end)
+    if held ~= nil and held.valid_for_read then out.held = {[held.name] = held.count} end
+  end
+  local burner = get(function() return e.burner end)
+  if burner ~= nil then
+    out.burner = {burning = name_of(get(function() return burner.currently_burning end)),
+                  remaining_mj = r2((get(function() return burner.remaining_burning_fuel end)
+                                     or 0) / 1e6)}
+  end
+  local energy = get(function() return e.energy end)
+  if energy ~= nil then out.energy_kj = r1(energy / 1000) end
+  local fluids = get(function() return e.get_fluid_contents() end)
+  if fluids ~= nil and next(fluids) ~= nil then
+    out.fluids = {}
+    for k, v in pairs(fluids) do out.fluids[k] = r1(v) end
+  end
+  if e.type == "transport-belt" or e.type == "underground-belt" or e.type == "splitter" then
+    local items = {}
+    local n = get(function() return e.get_max_transport_line_index() end) or 0
+    for i = 1, n do
+      local line = get(function() return e.get_transport_line(i) end)
+      for _, it in pairs(line and get(function() return line.get_contents() end) or {}) do
+        items[it.name] = (items[it.name] or 0) + it.count
+      end
+    end
+    out.on_belt = items
+  end
+  if ours then out.inventories = observe.contents(e) end
+  return out
+end
+
+---------------------------------------------------------------------------- game data
+
+observe.MAX_MADE_IN = 12
+observe.MAX_MADE_BY = 8
+
+local function sorted_keys(t)
+  local out = {}
+  for k, v in pairs(t or {}) do
+    if type(k) == "string" and v then out[#out + 1] = k
+    elseif type(v) == "string" then out[#out + 1] = v end
+  end
+  table.sort(out)
+  return out
+end
+
+local function amounts(list)
+  local out = {}
+  for _, p in pairs(list or {}) do
+    local a = {type = p.type, name = p.name, amount = p.amount}
+    if p.amount == nil then a.amount_min, a.amount_max = p.amount_min, p.amount_max end
+    if p.probability ~= nil and p.probability < 1 then a.probability = p.probability end
+    out[#out + 1] = a
+  end
+  return out
+end
+
+local function hidden(p)
+  return get(function() return p.hidden end) == true
+end
+
+-- Machines (not hidden) whose crafting categories include one of `cats`, and the character.
+local function made_in(cats)
+  local names, seen = {}, {}
+  for _, cat in ipairs(cats) do
+    local found = get(function()
+      return prototypes.get_entity_filtered{{filter = "crafting-category",
+                                             crafting_category = cat}}
+    end) or {}
+    for name, p in pairs(found) do
+      if not seen[name] and not hidden(p) then
+        seen[name] = true
+        names[#names + 1] = name
+      end
+    end
+  end
+  table.sort(names)
+  local out = {}
+  for i = 1, math.min(#names, observe.MAX_MADE_IN) do out[i] = names[i] end
+  return out
+end
+
+-- A recipe as a player reads it in the crafting menu / Factoriopedia; nil, why when unknown.
+function observe.recipe_data(force, character, name)
+  local p = get(function() return prototypes.recipe[name] end)
+  if p == nil then return nil, "unknown recipe " .. tostring(name) end
+  local cats = {}
+  for _, c in pairs(get(function() return p.categories end) or {}) do cats[#cats + 1] = c end
+  local fr = get(function() return force.recipes[name] end)
+  local hand = false
+  local ccats = character and get(function() return character.prototype.crafting_categories end)
+                or {}
+  for _, c in ipairs(cats) do if ccats[c] then hand = true end end
+  if get(function() return p.hidden_from_player_crafting end) == true or hidden(p) then
+    hand = false
+  end
+  return {name = name, kind = "recipe", seconds = p.energy, categories = cats,
+          ingredients = amounts(p.ingredients), products = amounts(p.products),
+          enabled = fr ~= nil and fr.enabled == true, hand_craftable = hand,
+          hidden = hidden(p) or nil, made_in = made_in(cats)}
+end
+
+-- An item's player-relevant fields; nil, why when unknown.
+function observe.item_data(name)
+  local p = get(function() return prototypes.item[name] end)
+  if p == nil then return nil, "unknown item " .. tostring(name) end
+  local out = {name = name, kind = "item", type = p.type, stack_size = p.stack_size,
+               place_result = name_of(get(function() return p.place_result end)),
+               subgroup = name_of(get(function() return p.subgroup end)),
+               group = name_of(get(function() return p.group end))}
+  local fv = get(function() return p.fuel_value end) or 0
+  if fv > 0 then
+    out.fuel_value_mj = r2(fv / 1e6)
+    out.fuel_categories = get(function() return p.fuel_categories end)
+    out.burnt_result = name_of(get(function() return p.burnt_result end))
+  end
+  local by = get(function()
+    return prototypes.get_recipe_filtered{{filter = "has-product-item",
+                                           elem_filters = {{filter = "name", name = name}}}}
+  end) or {}
+  local names = {}
+  for rname, r in pairs(by) do
+    if not hidden(r) then names[#names + 1] = rname end
+  end
+  table.sort(names)
+  out.made_by = {}
+  for i = 1, math.min(#names, observe.MAX_MADE_BY) do out.made_by[i] = names[i] end
+  return out
+end
+
+local function box_of(b)
+  if b == nil then return nil end
+  return {left_top = pos_of(b.left_top), right_bottom = pos_of(b.right_bottom)}
+end
+
+local function energy_source(p)
+  if get(function() return p.burner_prototype end) then return "burner" end
+  if get(function() return p.electric_energy_source_prototype end) then return "electric" end
+  if get(function() return p.heat_energy_source_prototype end) then return "heat" end
+  if get(function() return p.fluid_energy_source_prototype end) then return "fluid" end
+  if get(function() return p.void_energy_source_prototype end) then return "void" end
+  return nil
+end
+
+-- The longest underground run: underground belts (max_underground_distance) and pipe-to-ground
+-- (its underground pipe connection's max_underground_distance; 2.1.25: 10).
+local function underground_distance(p)
+  if p.type == "underground-belt" then
+    return get(function() return p.max_underground_distance end)
+  end
+  if p.type ~= "pipe-to-ground" then return nil end
+  local best = nil
+  for _, fb in pairs(get(function() return p.fluidbox_prototypes end) or {}) do
+    for _, pc in pairs(fb.pipe_connections or {}) do
+      if pc.connection_type == "underground" and pc.max_underground_distance then
+        best = math.max(best or 0, pc.max_underground_distance)
+      end
+    end
+  end
+  return best
+end
+
+-- An entity (building) prototype's player-relevant fields; nil, why when unknown.
+function observe.entity_data(name)
+  local p = get(function() return prototypes.entity[name] end)
+  if p == nil then return nil, "unknown entity " .. tostring(name) end
+  local out = {name = name, kind = "entity", type = p.type,
+               size = {p.tile_width, p.tile_height},
+               collision_box = box_of(p.collision_box),
+               max_health = get(function() return p.get_max_health() end)
+                            or get(function() return p.max_health end),
+               energy_source = energy_source(p)}
+  local cats = get(function() return p.crafting_categories end)
+  if cats ~= nil then
+    out.crafting_categories = sorted_keys(cats)
+    out.crafting_speed = get(function() return p.get_crafting_speed() end)
+  end
+  local ms = get(function() return p.mining_speed end)
+  if ms ~= nil then
+    out.mining_speed = ms
+    out.resource_categories = sorted_keys(get(function() return p.resource_categories end))
+    out.mining_area_radius = get(function() return p.mining_drill_radius end)
+    local v = get(function() return p.vector_to_place_result end)
+    if v ~= nil then out.drop_offset = {x = v[1] or v.x, y = v[2] or v.y} end
+  end
+  if p.type == "inserter" then
+    local d = get(function() return p.inserter_drop_position end)
+    local k = get(function() return p.inserter_pickup_position end)
+    if d then out.drop_offset = {x = d[1] or d.x, y = d[2] or d.y} end
+    if k then out.pickup_offset = {x = k[1] or k.x, y = k[2] or k.y} end
+  end
+  if out.energy_source == "burner" then
+    out.fuel_categories = sorted_keys(get(function() return p.burner_prototype.fuel_categories end))
+  end
+  local eu = get(function() return p.energy_usage end)
+  if eu ~= nil and eu > 0 then out.energy_usage_kw = r1(eu * 60 / 1000) end
+  local mods = get(function() return p.module_inventory_size end)
+  if mods ~= nil and mods > 0 then out.module_slots = mods end
+  out.max_underground_distance = underground_distance(p)
+  if p.type == "electric-pole" then
+    out.wire_reach = get(function() return p.get_max_wire_distance() end)
+    out.supply_area_distance = get(function() return p.get_supply_area_distance() end)
+  end
+  local bs = get(function() return p.belt_speed end)
+  if bs ~= nil then out.belt_items_per_s = r2(bs * 480) end
+  local items = {}
+  for _, it in pairs(get(function() return p.items_to_place_this end) or {}) do
+    items[#items + 1] = name_of(it)
+  end
+  if #items > 0 then out.placed_by = items end
+  return out
+end
+
+-- ap_data: exactly one of recipe / item / entity / technology.
+function observe.data(force, character, args)
+  local which, n = nil, 0
+  for _, k in ipairs({"recipe", "item", "entity", "technology"}) do
+    if args[k] ~= nil then which, n = k, n + 1 end
+  end
+  if n ~= 1 then return nil, "give exactly one of recipe, item, entity, technology (a name)" end
+  local name = args[which]
+  if type(name) ~= "string" or name == "" then return nil, which .. " must be a name" end
+  local out, why
+  if which == "recipe" then out, why = observe.recipe_data(force, character, name)
+  elseif which == "item" then out, why = observe.item_data(name)
+  elseif which == "entity" then out, why = observe.entity_data(name)
+  else
+    out, why = observe.technology(force, name)
+    if out then out.kind = "technology" end
+  end
+  if out == nil then return nil, why end
+  out.tick = game.tick
+  return out
+end
+
+---------------------------------------------------------------------------- production
+
+observe.MAX_PRODUCTION_NAMES = 20
+-- seconds -> defines.flow_precision_index name (the production window's 1 m / 10 m / 1 h tabs)
+observe.PRECISION = {[60] = "one_minute", [600] = "ten_minutes", [3600] = "one_hour"}
+
+-- Production and consumption of `items` (and `fluids`) by the character's force on its surface,
+-- as the production statistics window (P) shows: per minute averaged over the last `seconds`
+-- (60 / 600 / 3600), how many in that window, and totals since the map started.
+-- LuaFlowStatistics (force.get_item_production_statistics(surface)) on 2.1.25, measured: 10
+-- plates smelted within the last minute read get_flow_count{name, category = "input"
+-- (produced) | "output" (consumed), precision_index} = 10 (one_minute), 1 (ten_minutes), 0.1667
+-- (one_hour): items PER MINUTE averaged over the window; with count = true it is the number in
+-- the window (10 for all three); get_input_count / get_output_count are the totals.
+function observe.production(character, items, fluids, seconds)
+  local force, surface = character.force, character.surface
+  local idx = defines.flow_precision_index[observe.PRECISION[seconds]]
+  local function read(stats, name)
+    local function flow(cat, count)
+      return get(function()
+        return stats.get_flow_count{name = name, category = cat, precision_index = idx,
+                                    count = count}
+      end) or 0
+    end
+    return {produced_per_min = r2(flow("input", false)),
+            consumed_per_min = r2(flow("output", false)),
+            produced = r2(flow("input", true)), consumed = r2(flow("output", true)),
+            produced_total = get(function() return stats.get_input_count(name) end) or 0,
+            consumed_total = get(function() return stats.get_output_count(name) end) or 0}
+  end
+  local out = {seconds = seconds, surface = surface.name, tick = game.tick}
+  if items and #items > 0 then
+    local stats = force.get_item_production_statistics(surface)
+    out.items = {}
+    for _, n in ipairs(items) do out.items[n] = read(stats, n) end
+  end
+  if fluids and #fluids > 0 then
+    local stats = force.get_fluid_production_statistics(surface)
+    out.fluids = {}
+    for _, n in ipairs(fluids) do out.fluids[n] = read(stats, n) end
+  end
   return out
 end
 

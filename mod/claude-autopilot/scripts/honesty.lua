@@ -95,6 +95,11 @@
 --     at most one entity per game tick, every check place's (can_place), made per entity. Its
 --     lines are planned by place_line's own planner (reads only); its item check reads the
 --     character's main inventory (item_count) before anything is built.
+-- 15. actions/wait.lua writes nothing at all: the runner unpauses the game for it (item 3) and it
+--     only reads, once per tick, what it watches (the character's item count, a building's
+--     output count or status, a technology's researched flag). The character is left as it is
+--     (no walking / mining / selection state is set), so a player standing still is all it is;
+--     the player's machines, research and the character's own crafting queue run meanwhile.
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -113,8 +118,9 @@
 --     at the character's crafting speed and gives the ingredients back on cancel; the mod moves no
 --     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.)
 --
--- Not world changes: observe.lua (find_entities_filtered, reads), the GUI, the devtools mod
--- (test-only, never active in a player's run).
+-- Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data and
+-- ap_production read an entity, prototypes and the force's production statistics), the GUI, the
+-- devtools mod (test-only, never active in a player's run).
 -- ==============================================================================
 
 local honesty = {}

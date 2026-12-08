@@ -40,8 +40,8 @@ log = logging.getLogger(__name__)
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "build_plan", "pickup",
                 "insert", "take",
-                "configure", "set_research", "continue_command", "cancel")
-OBSERVATION_TOOLS = ("observe_self", "scan", "research")
+                "configure", "set_research", "wait", "continue_command", "cancel")
+OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
@@ -53,6 +53,12 @@ TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
+MAX_WAIT_TICKS = 36000  # the mod's cap: 10 game minutes
+WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status")
+ENTITY_STATUS_RE = re.compile(r"^[a-z][a-z_]*$")
+DATA_KINDS = ("recipe", "item", "entity", "technology")
+PRODUCTION_SECONDS = (60, 600, 3600)
+MAX_PRODUCTION_NAMES = 20
 MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
@@ -243,6 +249,56 @@ def _transfer_count(args: dict, *, required: bool) -> int | None:
 
 # ------------------------------------------------------------------ the server
 
+def _wait_condition(u: Any) -> dict[str, Any]:
+    """wait's `until`: exactly one condition, its fields checked."""
+    if not isinstance(u, dict) or len(u) != 1 or next(iter(u)) not in WAIT_CONDITIONS:
+        raise ArgError("bad_args", f"until must be an object with exactly one of "
+                       f"{', '.join(WAIT_CONDITIONS)}, got {u!r}")
+    (key, v), = u.items()
+
+    def fields(expected: tuple[str, ...]) -> dict:
+        if not isinstance(v, dict) or set(v) != set(expected):
+            raise ArgError("bad_args", f"until.{key} must be an object with exactly "
+                           f"{', '.join(expected)}, got {v!r}")
+        return v
+
+    def count(c: Any) -> int:
+        if not _is_int(c) or c < 1:
+            raise ArgError("bad_args", f"until.{key}.count must be a positive integer, got {c!r}")
+        return c
+
+    def name(n: Any, what: str) -> str:
+        if not isinstance(n, str) or not PROTOTYPE_NAME_RE.match(n):
+            raise ArgError("bad_args", f"until.{key}.{what} must be a name like "
+                           f"\"iron-plate\", got {n!r}")
+        return n
+
+    if key == "research_done":
+        if v is True:
+            return {key: True}
+        if isinstance(v, str) and PROTOTYPE_NAME_RE.match(v):
+            return {key: v}
+        raise ArgError("bad_args", f"until.research_done must be true (the current research) "
+                       f"or a technology name, got {v!r}")
+    if key == "item_count":
+        f = fields(("name", "count"))
+        return {key: {"name": name(f["name"], "name"), "count": count(f["count"])}}
+    if key == "entity_output":
+        f = fields(("unit_number", "item", "count"))
+        out = {"item": name(f["item"], "item"), "count": count(f["count"])}
+    else:
+        f = fields(("unit_number", "status"))
+        if not isinstance(f["status"], str) or not ENTITY_STATUS_RE.match(f["status"]):
+            raise ArgError("bad_args", f"until.entity_status.status must be a status name like "
+                           f"\"working\" or \"no_fuel\", got {f['status']!r}")
+        out = {"status": f["status"]}
+    unit = f["unit_number"]
+    if not _is_int(unit) or unit <= 0:
+        raise ArgError("bad_args", f"until.{key}.unit_number must be a positive integer, "
+                       f"got {unit!r}")
+    return {key: {"unit_number": unit, **out}}
+
+
 class FactorioServer(MCPServer):
     def __init__(self, game: GameClient, run: Run, settings: Settings):
         self.game = game
@@ -255,7 +311,8 @@ class FactorioServer(MCPServer):
             "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take,
             "configure": self._configure, "set_research": self._set_research,
-            "research": self._research,
+            "research": self._research, "wait": self._wait,
+            "entity": self._entity, "data": self._data, "production": self._production,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -543,6 +600,68 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"technology must be a technology name like "
                                f"\"automation\", got {tech!r}")
         return self._ok(await self.game.research(tech))
+
+    async def _wait(self, args: dict) -> dict:
+        has_ticks, has_until = _given(args, "ticks"), _given(args, "until")
+        if has_ticks == has_until:
+            raise ArgError("bad_args", f"give ticks (1 to {MAX_WAIT_TICKS}; 60 ticks = 1 s) or "
+                           "until (one condition), not both")
+        if has_ticks:
+            if _given(args, "max_ticks"):
+                raise ArgError("bad_args", "max_ticks goes with until; with ticks the wait is "
+                               "exactly that long")
+            ticks = args["ticks"]
+            if not _is_int(ticks) or not 1 <= ticks <= MAX_WAIT_TICKS:
+                raise ArgError("bad_args", f"ticks must be an integer from 1 to "
+                               f"{MAX_WAIT_TICKS} (60 ticks = 1 second), got {ticks!r}")
+            game_args: dict[str, Any] = {"ticks": ticks}
+        else:
+            game_args = {"until": _wait_condition(args["until"])}
+            if _given(args, "max_ticks"):
+                mt = args["max_ticks"]
+                if not _is_int(mt) or not 1 <= mt <= MAX_WAIT_TICKS:
+                    raise ArgError("bad_args", f"max_ticks must be an integer from 1 to "
+                                   f"{MAX_WAIT_TICKS}, got {mt!r}")
+                game_args["max_ticks"] = mt
+        return self._action_result(await self.game.run_command(
+            protocol.WAIT, game_args, **self._wait_kwargs()))
+
+    async def _entity(self, args: dict) -> dict:
+        return self._ok(await self.game.entity(_target_args(args, "e.g. stone-furnace")))
+
+    async def _data(self, args: dict) -> dict:
+        given = [k for k in DATA_KINDS if _given(args, k)]
+        if len(given) != 1:
+            raise ArgError("bad_args", "give exactly one of recipe, item, entity, technology")
+        name = args[given[0]]
+        if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+            raise ArgError("bad_args", f"{given[0]} must be a name like \"iron-gear-wheel\" "
+                           f"(lowercase, dashes), got {name!r}")
+        return self._ok(await self.game.data({given[0]: name}))
+
+    async def _production(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        for key in ("items", "fluids"):
+            if not _given(args, key):
+                continue
+            names = args[key]
+            if not isinstance(names, list) or not 1 <= len(names) <= MAX_PRODUCTION_NAMES:
+                raise ArgError("bad_args", f"{key} must be a list of 1 to "
+                               f"{MAX_PRODUCTION_NAMES} names, got {names!r}")
+            for n in names:
+                if not isinstance(n, str) or not PROTOTYPE_NAME_RE.match(n):
+                    raise ArgError("bad_args", f"{key} must hold names like \"iron-plate\", "
+                                   f"got {n!r}")
+            game_args[key] = names
+        if not game_args:
+            raise ArgError("bad_args", "give items (a list of item names, e.g. [\"iron-plate\"])"
+                           " and / or fluids")
+        if _given(args, "seconds"):
+            sec = args["seconds"]
+            if not _is_int(sec) or sec not in PRODUCTION_SECONDS:
+                raise ArgError("bad_args", f"seconds must be 60, 600 or 3600, got {sec!r}")
+            game_args["seconds"] = sec
+        return self._ok(await self.game.production(game_args))
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -915,6 +1034,104 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {} if technology is None else {"technology": technology}
         return dumps(await server.dispatch("research", args))
 
+    async def wait(
+        why: Why,
+        ticks: Annotated[int | None, Field(
+            description="Wait exactly this many game ticks (60 ticks = 1 second), 1 to "
+                        "36000.")] = None,
+        until: Annotated[dict[str, Any] | None, Field(
+            description="Wait until ONE condition holds: {\"entity_output\": {\"unit_number\", "
+                        "\"item\", \"count\"}} (a building's output - a chest's contents - "
+                        "holds at least count), {\"item_count\": {\"name\", \"count\"}} (your "
+                        "inventory holds at least count), {\"entity_status\": {\"unit_number\", "
+                        "\"status\"}} (e.g. working, no_fuel, no_ingredients, full_output, "
+                        "waiting_for_space_in_destination, no_minable_resources), "
+                        "{\"research_done\": true} (the current research) or "
+                        "{\"research_done\": \"<technology>\"}.")] = None,
+        max_ticks: Annotated[int | None, Field(
+            description="With until: give up after this many ticks (default and at most "
+                        "36000 = 10 game minutes).")] = None,
+    ) -> str:
+        """Let game time pass while your character stands still and does nothing: your
+        furnaces smelt, drills mine, labs research, your crafting queue goes on. Use it instead
+        of repeated observations or pointless actions when you are waiting for machines, e.g.
+        until a furnace holds 10 iron plates (entity_output) before you take them. The condition
+        is checked every tick. Results: finished with report.condition_met true (report.value
+        is the count / status / research progress now; report.waited the ticks waited; at once,
+        waited 0, if it already held), or finished with reason max_ticks and condition_met
+        false (it did not happen in time: look at why with entity); blocked / entity_gone (the
+        building disappeared); interrupted (take_back, damaged: something hurts you, ...);
+        yielded at the real-time cap per call (about 2 minutes of real time, ~7200 ticks): call
+        continue_command to keep waiting. Refused (error bad_args, no time passes) for an
+        unknown item / status / technology, a building not yours or more than 64 tiles away,
+        entity_output on a burner-mining-drill (it has no output: watch the furnace it feeds)."""
+        args = {"why": why, "ticks": ticks, "until": until, "max_ticks": max_ticks}
+        return dumps(await server.dispatch("wait", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
+    async def entity(
+        unit_number: Annotated[int | None, Field(
+            description="The entity's unit_number from scan or place.")] = None,
+        x: Annotated[float | None, Field(description="Its position (with y and name).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        name: Annotated[str | None, Field(description="Its name at (x, y).")] = None,
+    ) -> str:
+        """One entity in detail, as you see it hovering over or opening it (within 64 tiles of
+        you; the game stays paused): name, type, position, direction, entity_status (working,
+        no_fuel, no_ingredients, waiting_for_space_in_destination, full_output,
+        no_minable_resources, ...), health, recipe and crafting_progress (0..1; furnaces show
+        the recipe they are smelting), products_finished, inventories (your buildings only: fuel / input / output /
+        chest, item -> count, the same names as take uses), burner {burning, remaining_mj},
+        energy_kj, fluids, drop_position and drop_target (where a drill or inserter puts its
+        items: check a drill really feeds its furnace), mining_target (the ore under a drill and
+        how much is left), pickup_position / pickup_target / held (inserters), on_belt (belts).
+        Use it to find out why a machine is not working."""
+        args = {"unit_number": unit_number, "x": x, "y": y, "name": name}
+        return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
+                                                      if v is not None}))
+
+    async def data(
+        recipe: Annotated[str | None, Field(description="A recipe name.")] = None,
+        item: Annotated[str | None, Field(description="An item name.")] = None,
+        entity: Annotated[str | None, Field(description="An entity (building) name.")] = None,
+        technology: Annotated[str | None, Field(description="A technology name.")] = None,
+    ) -> str:
+        """Game facts a player can read in the game (crafting menu tooltips, Factoriopedia, the
+        technology screen); give exactly one name; the game stays paused.
+        - recipe: seconds (at crafting speed 1), ingredients, products, categories, enabled (for
+          your force: researched), hand_craftable, made_in (machines that can make it).
+        - item: stack_size, place_result (the building it places), fuel_value_mj and
+          fuel_categories (fuels), subgroup, made_by (recipes that make it).
+        - entity: size [w, h], collision_box, crafting_speed / crafting_categories, mining_speed
+          / mining_area_radius / drop_offset (drills), energy_source (burner, electric, ...),
+          fuel_categories, energy_usage_kw, module_slots, max_underground_distance
+          (pipe-to-ground, underground belts), wire_reach / supply_area_distance (poles),
+          belt_items_per_s, max_health, placed_by.
+        - technology: cost or trigger, researched, prerequisites, unlocks.
+        Use it instead of guessing numbers."""
+        args = {"recipe": recipe, "item": item, "entity": entity, "technology": technology}
+        return dumps(await server.dispatch("data", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
+    async def production(
+        items: Annotated[list[str] | None, Field(
+            description="Item names, e.g. [\"iron-plate\", \"iron-ore\", \"coal\"] (at most "
+                        "20).")] = None,
+        fluids: Annotated[list[str] | None, Field(
+            description="Fluid names, e.g. [\"water\"] (at most 20).")] = None,
+        seconds: Annotated[int | None, Field(
+            description="The window: 60 (default), 600 or 3600 seconds of game time.")] = None,
+    ) -> str:
+        """Your force's production statistics on your surface, as the production window (P)
+        shows them; the game stays paused. Per name: produced_per_min and consumed_per_min
+        (averaged over the last `seconds` of game time), produced / consumed (how many in that
+        window) and produced_total / consumed_total (since the map began). Everything counts:
+        smelting, mining, crafting by hand and in machines. Use it to check an objective (e.g.
+        iron plates are being produced) after letting the game run with wait."""
+        args = {"items": items, "fluids": fluids, "seconds": seconds}
+        return dumps(await server.dispatch("production", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it hit the real-time cap (status yielded). The game
         runs again until the command ends or the cap is reached again."""
@@ -935,10 +1152,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, research, walk_to, mine, craft, place, place_line, build_plan,
-            pickup,
+    return [observe_self, scan, research, entity, data, production, walk_to, mine, craft, place,
+            place_line, build_plan, pickup,
             insert, take,
-            configure, set_research, continue_command, cancel,
+            configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write]
 
 

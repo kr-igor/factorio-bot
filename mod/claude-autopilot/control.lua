@@ -20,6 +20,9 @@ runner.register("configure", require("scripts.actions.configure"))
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
+runner.register("wait", require("scripts.actions.wait"))
+local targets = require("scripts.target")
+local geom = require("scripts.geom")
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",
@@ -195,6 +198,70 @@ bridge.register("ap_research", function(args)
   local out, why = observe.research(force, name)
   if out == nil then bridge.fail("bad_args", why) end
   return out
+end)
+
+-- {unit_number} or {x, y, name}: one entity in detail (observe.entity), as a player hovering over
+-- it or opening it sees it. Any entity within observe.MAX_RADIUS (64, scan's largest radius: about
+-- what a player sees on screen) of the character, on its surface; inventories only for the
+-- character's own force (a player can't open another force's buildings).
+bridge.register("ap_entity", function(args)
+  local _, character = observed()
+  if character == nil then bridge.fail("no_character", "the run's player has no character") end
+  local e, why = targets.find({character = character}, args)
+  if e == nil then bridge.fail("bad_args", why) end
+  if e.surface ~= character.surface or
+     geom.distance(character.position, e.position) > observe.MAX_RADIUS then
+    bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
+                " tiles from you: walk closer to inspect it")
+  end
+  return observe.entity(character, e)
+end)
+
+-- {recipe | item | entity | technology}: what a player reads about a prototype in the game
+-- (crafting menu tooltips, Factoriopedia, the technology screen). Reads prototypes only.
+bridge.register("ap_data", function(args)
+  local player, character = observed()
+  local ctl = character or player
+  local out, why = observe.data(ctl.force, character, args)
+  if out == nil then bridge.fail("bad_args", why) end
+  return out
+end)
+
+-- {items?, fluids?, seconds? = 60 | 600 | 3600}: the force's production statistics on the
+-- character's surface (observe.production), as the production window (P) shows them.
+bridge.register("ap_production", function(args)
+  local _, character = observed()
+  if character == nil then bridge.fail("no_character", "the run's player has no character") end
+  local seconds = args.seconds
+  if seconds == nil then seconds = 60 end
+  if observe.PRECISION[seconds] == nil then
+    bridge.fail("bad_args", "seconds must be 60, 600 or 3600 (the production window's 1 m, 10 m "
+                .. "and 1 h)")
+  end
+  local function names(key, protos)
+    local list = args[key]
+    if list == nil then return {} end
+    if type(list) ~= "table" then bridge.fail("bad_args", key .. " must be a list of names") end
+    local n = 0
+    for _ in pairs(list) do n = n + 1 end
+    if n ~= #list or #list > observe.MAX_PRODUCTION_NAMES then
+      bridge.fail("bad_args", key .. " must be a list of at most " ..
+                  observe.MAX_PRODUCTION_NAMES .. " names")
+    end
+    for _, name in ipairs(list) do
+      local ok, p = pcall(function() return protos[name] end)
+      if type(name) ~= "string" or not ok or p == nil then
+        bridge.fail("bad_args", "unknown " .. key:sub(1, -2) .. " " .. tostring(name))
+      end
+    end
+    return list
+  end
+  local items, fluids = names("items", prototypes.item), names("fluids", prototypes.fluid)
+  if #items == 0 and #fluids == 0 then
+    bridge.fail("bad_args", "give items (and / or fluids): a list of names, e.g. "
+                .. "[\"iron-plate\"]")
+  end
+  return observe.production(character, items, fluids, seconds)
 end)
 
 local function args_table(args)
