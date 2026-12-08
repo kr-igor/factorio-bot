@@ -142,7 +142,9 @@ end
 -- {objective, player_index?}
 handlers.dev_take_over = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
-  local res = remote.call(AUTOPILOT, "take_over", tonumber(args.player_index) or 0, args.objective)
+  -- The test character stands in for the run's character (there is no player on the server).
+  local res = remote.call(AUTOPILOT, "take_over", tonumber(args.player_index) or 0, args.objective,
+                          test_character())
   if not res.ok then return {ok = false, error = res.error} end
   return {run_id = res.run_id}
 end
@@ -152,6 +154,135 @@ handlers.dev_press_input = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
   remote.call(AUTOPILOT, "press_input", tonumber(args.player_index) or 0)
   return {}
+end
+
+------------------------------------------------------------------------------ test-character helpers
+-- Test tooling only: these move the TEST character and place / remove obstacles so in-game tests
+-- can set up a situation. The real mod never does any of this.
+
+local function need_test_character()
+  local c = test_character()
+  if not c then error("no test character (dev_character first)") end
+  return c
+end
+
+local function pos_of(p) return {x = p.x, y = p.y} end
+
+-- {x, y}: teleport the test character to the nearest free spot.
+handlers.dev_teleport = function(args)
+  local c = need_test_character()
+  local pos = c.surface.find_non_colliding_position("character", {x = args.x, y = args.y}, 16, 0.25)
+  if not pos then return {ok = false, error = "no_position"} end
+  c.walking_state = {walking = false, direction = defines.direction.north}
+  c.mining_state = {mining = false}
+  c.teleport(pos)
+  return {position = pos_of(c.position)}
+end
+
+-- The test character's control state, for checks the protocol doesn't expose.
+handlers.dev_state = function(args)
+  local c = need_test_character()
+  local sel = c.selected
+  return {tick = game.tick, paused = game.tick_paused, position = pos_of(c.position),
+          walking_state = c.walking_state, mining_state = c.mining_state,
+          mining_progress = c.mining_progress,
+          selected = sel and {name = sel.name, position = pos_of(sel.position)} or nil,
+          wood = c.get_item_count("wood")}
+end
+
+local function by_distance(list, p)
+  table.sort(list, function(a, b)
+    local ax, ay, bx, by = a.position.x - p.x, a.position.y - p.y, b.position.x - p.x, b.position.y - p.y
+    return ax * ax + ay * ay < bx * bx + by * by
+  end)
+  return list
+end
+
+-- A strip `length` tiles east of `p`, 3 tiles wide, with no entities and no water.
+local function clear_strip(surface, p, length)
+  local area = {{p.x - 1, p.y - 1.5}, {p.x + length + 1, p.y + 1.5}}
+  if surface.count_entities_filtered{area = area, type = "character", invert = true} > 0 then return false end
+  return surface.count_tiles_filtered{area = area, collision_mask = "water_tile"} == 0
+end
+
+-- {what = "trees"|"water"|"open", radius?=128, n?=5, length?=25}, around the test character.
+--   trees: nearest trees with products and mining_time;
+--   water: nearest water tile with water all around it (radius 3), and the nearest dry spot to it;
+--   open:  nearest spot with a clear strip `length` tiles east (no entities, no water).
+handlers.dev_find = function(args)
+  local c = need_test_character()
+  local s, p = c.surface, c.position
+  local r = tonumber(args.radius) or 128
+  if args.what == "trees" then
+    local trees = by_distance(s.find_entities_filtered{position = p, radius = r, type = "tree"}, p)
+    local out = {}
+    for i = 1, math.min(#trees, tonumber(args.n) or 5) do
+      local t = trees[i]
+      local mp = t.prototype.mineable_properties
+      local wood = 0
+      for _, pr in pairs(mp.products or {}) do if pr.name == "wood" then wood = wood + (pr.amount or 0) end end
+      out[#out + 1] = {name = t.name, position = pos_of(t.position), mining_time = mp.mining_time,
+                       wood = wood, unit_number = t.unit_number}
+    end
+    return {trees = out, character_mining_speed = c.prototype.mining_speed}
+  elseif args.what == "water" then
+    local tiles = s.find_tiles_filtered{position = p, radius = r, collision_mask = "water_tile"}
+    local best, best_d
+    for _, t in pairs(tiles) do
+      local tp = {x = t.position.x + 0.5, y = t.position.y + 0.5}
+      local dx, dy = tp.x - p.x, tp.y - p.y
+      local d = dx * dx + dy * dy
+      if (best_d == nil or d < best_d) and
+         s.count_tiles_filtered{position = tp, radius = 3, collision_mask = "water_tile", invert = true} == 0 then
+        best, best_d = tp, d
+      end
+    end
+    if not best then return {ok = false, error = "no_water"} end
+    local shore = s.find_non_colliding_position("character", best, 40, 0.5)
+    return {water = best, shore = shore and pos_of(shore) or nil}
+  elseif args.what == "open" then
+    local length = tonumber(args.length) or 25
+    for ring = 0, 8 do
+      for dx = -ring, ring do
+        for dy = -ring, ring do
+          if math.max(math.abs(dx), math.abs(dy)) == ring then
+            local q = {x = math.floor(p.x) + 0.5 + dx * 8, y = math.floor(p.y) + 0.5 + dy * 8}
+            if clear_strip(s, q, length) then return {start = q, goal = {x = q.x + length - 5, y = q.y}} end
+          end
+        end
+      end
+    end
+    return {ok = false, error = "no_open_ground"}
+  end
+  return {ok = false, error = "bad_args", detail = "what must be trees, water or open"}
+end
+
+-- {name, positions = [{x, y}, ...]}: create obstacle entities (force player). Returns unit_numbers.
+handlers.dev_place = function(args)
+  local s = game.surfaces["nauvis"]
+  local placed = {}
+  for _, q in ipairs(args.positions or {}) do
+    local e = s.create_entity{name = args.name, position = {x = q.x, y = q.y}, force = "player"}
+    if e then placed[#placed + 1] = e.unit_number end
+  end
+  return {unit_numbers = placed}
+end
+
+-- {unit_numbers = [...]}: remove what dev_place created.
+handlers.dev_remove = function(args)
+  local n = 0
+  for _, u in ipairs(args.unit_numbers or {}) do
+    local e = game.get_entity_by_unit_number(u)
+    if e and e.valid then e.destroy() n = n + 1 end
+  end
+  return {removed = n}
+end
+
+-- As if the run's player pressed the GUI's Take back button (works in `requested` too).
+handlers.dev_take_back_button = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  local res = remote.call(AUTOPILOT, "take_back_button")
+  return {taken_back = res.ok}
 end
 
 -- {msg}: writes to the server's factorio-current.log.

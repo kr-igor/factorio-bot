@@ -61,11 +61,21 @@ one JSON line each:
   to `server/script-output/<file>`
 - `dev_log {msg}` → `log()` to the server's `factorio-current.log`
 - `dev_take_over {objective, player_index?=0}` → `{run_id}`: the Take over button's path
-  (`run.request`) in claude-autopilot; errors `busy`, `no_objective`, `no_autopilot`
+  (`run.request`) in claude-autopilot; errors `busy`, `no_objective`, `no_autopilot`. It also
+  hands the test character to the mod: with no player, that is the character the action runner
+  drives.
 - `dev_press_input {player_index?=0}` → as if that player pressed a linked movement / build / mine /
   shoot key (take back while `running` and the player is the run's player)
+- `dev_take_back_button` → `{taken_back}`: the GUI's Take back button (works in `requested` too)
+- `dev_teleport {x, y}` → moves the **test character** to the nearest free spot (test set-up only)
+- `dev_state` → the test character's position, walking/mining state, `mining_progress`,
+  `selected`, wood count
+- `dev_find {what=trees|water|open, radius?, n?, length?}` → nearest trees (with wood and
+  mining_time), a water tile deep in a lake plus the nearest dry spot, or a start with a clear strip
+  `length` tiles east
+- `dev_place {name, positions}` / `dev_remove {unit_numbers}` → place / remove obstacles (walls)
 
-The last two go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
+The take-over, input and button commands go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
 only when autopilot-devtools is active (never in a player's run; the companion flags extra mods in
 a run's setup). There is no connected player on the server, so the run's player is index 0.
 
