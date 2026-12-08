@@ -104,7 +104,7 @@ function mine.tick(ctx)
   if not honesty.reach_mine(c, target) then return {status = "blocked", reason = "out_of_reach"} end
   if not targets.select(c, target) then return {status = "blocked", reason = "cannot_select"} end
   slot.mining = true
-  c.mining_state = {mining = true, position = target.position}
+  c.mining_state = {mining = true, position = target.position}  -- audit: 2
 
   local mp, n = targets.mining_progress(c), total(got)
   if slot.last_progress == nil or mp ~= slot.last_progress or n ~= slot.last_total then
@@ -122,7 +122,7 @@ end
 function mine.stop(ctx)
   local c = ctx.character
   if c and c.valid and ctx.slot.mining then
-    c.mining_state = {mining = false}
+    c.mining_state = {mining = false}  -- audit: 2
   end
 end
 

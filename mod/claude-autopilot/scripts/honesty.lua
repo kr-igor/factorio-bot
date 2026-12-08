@@ -11,6 +11,15 @@
 -- Every place the mod changes the world other than through a player-path API, with the reason.
 -- Keep this list complete: a new write to game state outside these lines is a review finding.
 --
+-- This list is the single allowlist of the static audit check (tests_lua/test_honesty_suite.py):
+-- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
+-- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
+-- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-15, P, R). The
+-- test fails on such a line without a marker, on a key not listed here, and on a key whose item
+-- does not name the line's file (an item in this file says "below"); an item no line points at
+-- must say it "writes nothing" / "changes nothing".
+--
 --  1. actions/walk.lua: `character.walking_state = {walking, direction}` every tick, and
 --     {walking = false} in stop(). The game's own walking (speed, collision) does the moving;
 --     this is the state a player's movement keys set. Held states are reset by the game after one
@@ -19,7 +28,8 @@
 --     each tick (what a player's mouse-over does), and `character.mining_state = {mining = true,
 --     position}` each tick, {mining = false} in stop(). The game mines at the character's real
 --     speed and puts the products in the inventory itself. Mining needs `selected == target` every
---     tick (assumption check, item 3).
+--     tick (assumption check, item 3). The selection itself is target.lua's select (shared with
+--     pickup, item 7).
 --  3. runner.lua / run.lua: `game.tick_paused` (the game pauses while Claude thinks and runs only
 --     while an action runs). Not a world change a player makes, but it only stops time.
 --  4. actions/place.lua, the checked fallback (no player attached: the test server; or the player
@@ -100,7 +110,7 @@
 --     output count or status, a technology's researched flag). The character is left as it is
 --     (no walking / mining / selection state is set), so a player standing still is all it is;
 --     the player's machines, research and the character's own crafting queue run meanwhile.
---  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
+--  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
 --     `build_from_cursor` (a player's click: the game consumes the item, fast-replaces, picks up
@@ -116,11 +126,12 @@
 --     `character.cancel_crafting{index, count}`, the calls behind a player's click in the crafting
 --     menu and on a queue slot. The game takes the ingredients, auto-queues intermediates, crafts
 --     at the character's crafting speed and gives the ingredients back on cancel; the mod moves no
---     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.)
---
--- Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data and
--- ap_production read an entity, prototypes and the force's production statistics), the GUI, the
--- devtools mod (test-only, never active in a player's run).
+--     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.
+--  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data and
+--     ap_production read an entity, prototypes and the force's production statistics; it builds
+--     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI
+--     (gui.lua: the mod's own GUI elements, created and destroyed), the devtools mod (test-only,
+--     never active in a player's run). Changes nothing in the world.
 -- ==============================================================================
 
 local honesty = {}
@@ -276,7 +287,7 @@ end
 function honesty.take_items(ctl, name, count)
   local inv = main_inventory(ctl)
   if inv == nil or count <= 0 then return 0 end
-  return inv.remove{name = name, count = count}
+  return inv.remove{name = name, count = count}  -- audit: 6
 end
 
 -- Put stacks ({name, count, quality?}, ...) into the character's main inventory. Returns the
@@ -288,7 +299,7 @@ function honesty.give_items(ctl, stacks)
   for _, s in ipairs(stacks) do
     local inserted = 0
     if inv ~= nil and s.count > 0 then
-      inserted = inv.insert{name = s.name, count = s.count, quality = s.quality}
+      inserted = inv.insert{name = s.name, count = s.count, quality = s.quality}  -- audit: 6
     end
     if inserted < s.count then
       overflow[#overflow + 1] = {name = s.name, count = s.count - inserted, quality = s.quality}
@@ -381,12 +392,12 @@ function honesty.pick_up_ground_items(ctl, box)
   for _, e in ipairs(honesty.ground_items(ctl, box)) do
     local stack = e.stack
     local name, n = stack.name, stack.count
-    local inserted = inv and inv.insert(stack) or 0
+    local inserted = inv and inv.insert(stack) or 0  -- audit: 5
     if inserted > 0 then picked[name] = (picked[name] or 0) + inserted end
     if inserted >= n then
-      e.destroy()
+      e.destroy()  -- audit: 5
     else
-      stack.count = n - inserted
+      stack.count = n - inserted  -- audit: 5
       left[name] = (left[name] or 0) + (n - inserted)
     end
   end
@@ -525,24 +536,25 @@ end
 -- moved (0 = the entity took none) and capped (how many the cap sent back).
 function honesty.insert_into(ctl, entity, name, count)
   local invs = honesty.entity_inventories(entity)
-  local moved = entity.insert{name = name, count = count}
+  local moved = entity.insert{name = name, count = count}  -- audit: 8
   if moved <= 0 then return 0, 0 end
   local size, capped = stack_size(name), 0
   for _, e in ipairs(invs) do
     local over = e.inventory.get_item_count(name) - slot_count(e.inventory) * size
     if over > 0 and capped < moved then
-      local back = e.inventory.remove{name = name, count = math.min(over, moved - capped)}
+      local n = math.min(over, moved - capped)
+      local back = e.inventory.remove{name = name, count = n}  -- audit: 8
       capped = capped + back
     end
   end
   moved = moved - capped
   if moved <= 0 then return 0, capped end
-  local removed = honesty.take_items(ctl, name, moved)
+  local removed = honesty.take_items(ctl, name, moved)  -- audit: 8
   if removed < moved then -- can't happen when the caller checked has_items; never create items
     local extra = moved - removed
     for _, e in ipairs(invs) do
       if extra <= 0 then break end
-      extra = extra - e.inventory.remove{name = name, count = extra}
+      extra = extra - e.inventory.remove{name = name, count = extra}  -- audit: 8
     end
     moved = removed
   end
@@ -561,10 +573,12 @@ function honesty.take_from(ctl, inv, name, count)
       local want = it.count
       if count ~= nil then want = math.min(want, count) end
       local q = it.quality or "normal"
-      local got = cinv and cinv.insert{name = it.name, count = want, quality = q} or 0
+      local got = cinv and cinv.insert{name = it.name, count = want, quality = q} or 0  -- audit: 8
       if got > 0 then
-        local removed = inv.remove{name = it.name, count = got, quality = q}
-        if removed < got then cinv.remove{name = it.name, count = got - removed, quality = q} end
+        local removed = inv.remove{name = it.name, count = got, quality = q}  -- audit: 8
+        if removed < got then
+          cinv.remove{name = it.name, count = got - removed, quality = q}  -- audit: 8
+        end
         got = removed
         moved[it.name] = (moved[it.name] or 0) + got
       end
@@ -583,7 +597,7 @@ function honesty.spill(ctl, stacks)
   for _, s in ipairs(stacks) do
     if s.count > 0 then
       pcall(function()
-        ctl.surface.spill_item_stack{position = ctl.position,
+        ctl.surface.spill_item_stack{position = ctl.position,  -- audit: 9
                                      stack = {name = s.name, count = s.count, quality = s.quality},
                                      enable_looted = true, allow_belts = false}
       end)

@@ -46,6 +46,7 @@ BASE_DIR = Path(os.environ.get("AUTOPILOT_INGAME_DIR",
 RCON_HOST = "127.0.0.1"
 RCON_PORT = 27016
 GAME_PORT = 34198
+PLAYER_RCON_PORT, PLAYER_GAME_PORT = 27015, 34197  # never used by the harness
 # The test server's map seed: chosen in ingame/seeds.md (ores, coal, stone, trees near spawn, no
 # enemies within ~400 tiles, with ingame/map-gen-settings.json). Override with AUTOPILOT_MAP_SEED or `start --seed`.
 DEFAULT_MAP_SEED = 424242
@@ -83,8 +84,17 @@ def _pid_command(pid: int) -> str | None:
 class Harness:
     def __init__(self, base: Path = BASE_DIR, factorio: Path = FACTORIO_BIN,
                  client_bin: Path = CLIENT_BIN, seed: int = MAP_SEED,
-                 map_gen_settings: Path | None = MAP_GEN_SETTINGS):
+                 map_gen_settings: Path | None = MAP_GEN_SETTINGS, *, devtools: bool = True,
+                 rcon_port: int = RCON_PORT, game_port: int = GAME_PORT):
+        # devtools=False: claude-autopilot alone (no autopilot-devtools, no test character), as in a
+        # player's game; give it its own base dir and ports so it can run beside the normal harness.
         self.base = Path(base)
+        self.devtools = devtools
+        self.dev_mods = DEV_MODS if devtools else [m for m in DEV_MODS if m != "autopilot-devtools"]
+        self.rcon_port = int(rcon_port)
+        self.game_port = int(game_port)
+        if self.rcon_port == PLAYER_RCON_PORT or self.game_port == PLAYER_GAME_PORT:
+            raise HarnessError("those are the player's own game's ports")
         self.seed = int(seed)
         self.map_gen_settings = map_gen_settings
         self.factorio = Path(factorio)
@@ -141,14 +151,14 @@ class Harness:
                 "\n[other]\n"
                 "check-updates=false\n"
                 "enable-new-mods=false\n")
-        for name in DEV_MODS:
+        for name in self.dev_mods:
             link = self.mods / name
             target = REPO / "mod" / name
             if link.is_symlink() and link.resolve() != target.resolve():
                 link.unlink()
             if not link.exists():
                 link.symlink_to(target)
-        mod_list = {"mods": [{"name": m, "enabled": True} for m in BUILTIN_MODS + DEV_MODS]}
+        mod_list = {"mods": [{"name": m, "enabled": True} for m in BUILTIN_MODS + self.dev_mods]}
         (self.mods / "mod-list.json").write_text(json.dumps(mod_list, indent=2) + "\n")
         # The client's name on the server; no factorio.com login is needed (verification off).
         pdata = self.client_dir / "player-data.json"
@@ -223,21 +233,23 @@ class Harness:
         self._spawn("server", [
             "--start-server", str(self.save),
             "--server-settings", str(INGAME_SRC / "server-settings.json"),
-            "--bind", f"127.0.0.1:{GAME_PORT}",
-            "--rcon-bind", f"{RCON_HOST}:{RCON_PORT}",
+            "--bind", f"127.0.0.1:{self.game_port}",
+            "--rcon-bind", f"{RCON_HOST}:{self.rcon_port}",
             "--rcon-password", self._password(),
             "--disable-audio",
         ])
         self.wait_server()
         t_server = time.monotonic() - t0
         result = {"server_ready_s": round(t_server, 1)}
+        if not self.devtools:
+            return result
         ch = self.rcon("dev_character")
         if not ch.get("ok"):
             raise HarnessError(f"dev_character failed: {ch}")
         result["test_character"] = ch["character"]
         if client:
             self._spawn("client", [
-                "--mp-connect", f"127.0.0.1:{GAME_PORT}",
+                "--mp-connect", f"127.0.0.1:{self.game_port}",
                 "--disable-audio", "--window-size", "1280x720",
                 "--graphics-quality", "medium", "--video-memory-usage", "low",
                 "--nogamepad",
@@ -270,7 +282,7 @@ class Harness:
         st = {"server_pid": self._alive_pid("server"), "client_pid": self._alive_pid("client")}
         if st["server_pid"]:
             try:
-                st["ping"] = self.rcon("dev_ping")
+                st["ping"] = self.rcon("dev_ping" if self.devtools else "ap_poll")
             except (HarnessError, RconError) as e:
                 st["ping_error"] = str(e)
         return st
@@ -279,7 +291,7 @@ class Harness:
 
     def rcon_raw(self, line: str, timeout_s: float = 10.0) -> str:
         async def go() -> str:
-            c = RconClient(RCON_HOST, RCON_PORT, self._password(), timeout_s=timeout_s)
+            c = RconClient(RCON_HOST, self.rcon_port, self._password(), timeout_s=timeout_s)
             try:
                 return await c.command(line)
             finally:
@@ -313,7 +325,7 @@ class Harness:
         while time.monotonic() < deadline:
             self._check_alive("server")
             try:
-                r = self.rcon("dev_ping", timeout_s=5)
+                r = self.rcon("dev_ping" if self.devtools else "ap_poll", timeout_s=5)
                 if r.get("ok"):
                     return r
                 last = str(r)

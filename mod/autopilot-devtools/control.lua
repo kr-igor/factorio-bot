@@ -820,6 +820,63 @@ handlers.dev_survey = function(args)
   return out
 end
 
+-- {x?, y?, radius? = 24}: what the honesty suite sums before and after a cheat attempt, around the
+-- test character (or x, y): `items` = every item in the character's inventories (main, guns,
+-- ammo, armor, trash), in its crafting queue's reserved ingredients (as the queue's own count of
+-- crafts, `crafting`), in every inventory of every other entity in the area, and on the ground
+-- (item-entity stacks); `entities` = entity counts by name (not the character, not items on the
+-- ground); `resources` = resource amounts by name; tick and paused. Reads only.
+handlers.dev_totals = function(args)
+  local c = test_character()
+  local s = game.surfaces["nauvis"]
+  local p = {x = tonumber(args.x) or (c and c.position.x) or 0,
+             y = tonumber(args.y) or (c and c.position.y) or 0}
+  local items, entities, resources = {}, {}, {}
+  local function add_inv(inv)
+    if not inv then return end
+    for _, it in pairs(inv.get_contents()) do items[it.name] = (items[it.name] or 0) + it.count end
+  end
+  local function add_entity_invs(e)
+    local ok, max = pcall(function() return e.get_max_inventory_index() end)
+    for i = 1, (ok and max or 0) do add_inv(e.get_inventory(i)) end
+  end
+  if c then add_entity_invs(c) end
+  local crafting = 0
+  for _, q in pairs(c and c.crafting_queue or {}) do crafting = crafting + q.count end
+  for _, e in pairs(s.find_entities_filtered{position = p, radius = tonumber(args.radius) or 24}) do
+    if e.type == "item-entity" then
+      items[e.stack.name] = (items[e.stack.name] or 0) + e.stack.count
+    elseif e.type == "resource" then
+      resources[e.name] = (resources[e.name] or 0) + e.amount
+    elseif e ~= c then
+      entities[e.name] = (entities[e.name] or 0) + 1
+      add_entity_invs(e)
+    end
+  end
+  return {tick = game.tick, paused = game.tick_paused, items = items, entities = entities,
+          resources = resources, crafting = crafting}
+end
+
+-- {start = true} clears and starts recording the test character's position on every tick (at
+-- most 36000 samples); {} returns the samples [{tick, x, y}] so far and stops recording; also the
+-- character's running speed (tiles per tick: character_running_speed).
+handlers.dev_track = function(args)
+  local c = need_test_character()
+  if args.start then
+    storage.dev_track = {{tick = game.tick, x = c.position.x, y = c.position.y}}
+    storage.dev_tracking = true
+    return {tick = game.tick}
+  end
+  storage.dev_tracking = false
+  return {samples = storage.dev_track or {}, running_speed = c.character_running_speed}
+end
+
+-- The commands registered by every mod: {name = help}, so a test can see which exist and what
+-- they say (game.commands / commands.commands).
+handlers.dev_commands = function(args)
+  return {commands = commands.commands, game_commands = commands.game_commands}
+end
+
 -- As if the run's player pressed the GUI's Take back button (works in `requested` too).
 handlers.dev_take_back_button = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
@@ -838,6 +895,13 @@ handlers.dev_run_ticks = function(args)
   return {tick = game.tick, ["until"] = storage.dev_pause_at}
 end
 script.on_event(defines.events.on_tick, function()
+  if storage.dev_tracking then
+    local c = test_character()
+    local t = storage.dev_track
+    if c and t and #t < 36000 then
+      t[#t + 1] = {tick = game.tick, x = c.position.x, y = c.position.y}
+    end
+  end
   local at = storage.dev_pause_at
   if at and game.tick >= at then
     storage.dev_pause_at = nil

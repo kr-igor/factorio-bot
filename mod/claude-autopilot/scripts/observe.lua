@@ -131,7 +131,7 @@ local function patches_of(tiles_by_name, dist)
         while #stack > 0 do
           local cur = table.remove(stack)
           patch.tiles = patch.tiles + 1
-          patch.amount = patch.amount + (cur.amount or 0)
+          patch.amount = patch.amount + (cur.amount or 0)  -- audit: R
           if cur.tx < patch.minx then patch.minx = cur.tx end
           if cur.ty < patch.miny then patch.miny = cur.ty end
           if cur.tx > patch.maxx then patch.maxx = cur.tx end
@@ -318,8 +318,8 @@ function observe.technology(force, name)
   local ok, t = pcall(function() return force.technologies[name] end)
   if not ok or t == nil then return nil, "unknown technology " .. tostring(name) end
   local d = tech_brief(t)
-  d.researched = t.researched
-  d.enabled = t.enabled
+  d.researched = t.researched  -- audit: R
+  d.enabled = t.enabled  -- audit: R
   d.prerequisites = {}
   local names = {}
   for pname in pairs(t.prerequisites or {}) do names[#names + 1] = pname end
@@ -454,8 +454,8 @@ function observe.entity(character, e)
                tick = game.tick}
   local ours = e.force == character.force
   if not ours then out.force = name_of(e.force) end
-  out.direction = direction_name(get(function() return e.direction end))
-  out.health = get(function() return e.health end)
+  out.direction = direction_name(get(function() return e.direction end))  -- audit: R
+  out.health = get(function() return e.health end)  -- audit: R
   out.max_health = get(function() return e.max_health end)
   -- (not `status`: the companion's results use that key for the call's own outcome)
   out.entity_status = observe.status_name(get(function() return e.status end))
@@ -465,10 +465,10 @@ function observe.entity(character, e)
     out.previous_recipe = name_of(get(function() return e.previous_recipe end))
   end
   local cp = get(function() return e.crafting_progress end)
-  if cp ~= nil then out.crafting_progress = r2(cp) end
+  if cp ~= nil then out.crafting_progress = r2(cp) end  -- audit: R
   out.products_finished = get(function() return e.products_finished end)
   if e.type == "mining-drill" then
-    out.mining_progress = r2(get(function() return e.mining_progress end) or 0)
+    out.mining_progress = r2(get(function() return e.mining_progress end) or 0)  -- audit: R
     local mt = get(function() return e.mining_target end)
     if mt ~= nil and mt.valid then
       out.mining_target = {name = mt.name, position = pos_of(mt.position), amount = mt.amount}

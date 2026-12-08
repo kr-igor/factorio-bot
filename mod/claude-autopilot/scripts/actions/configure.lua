@@ -154,7 +154,7 @@ local function apply(ctx, e)
     local before = e.direction
     local p = by_player(ctx)
     local ok, turned = pcall(function()
-      return e.rotate{reverse = ROTATIONS[q.rotate], by_player = p}
+      return e.rotate{reverse = ROTATIONS[q.rotate], by_player = p}  -- audit: 10
     end)
     if not ok or not turned or e.direction == before then
       report.entity = brief(e)
@@ -168,7 +168,7 @@ local function apply(ctx, e)
     if recipe_name(e) == q.recipe then
       report.unchanged = true
     else
-      local back = e.set_recipe(q.recipe) or {}
+      local back = e.set_recipe(q.recipe) or {}  -- audit: 9
       local stacks = {}
       for _, s in pairs(back) do
         if s.count and s.count > 0 then
@@ -176,9 +176,9 @@ local function apply(ctx, e)
           report.returned[s.name] = (report.returned[s.name] or 0) + s.count
         end
       end
-      local overflow = honesty.give_items(c, stacks)
+      local overflow = honesty.give_items(c, stacks)  -- audit: 9
       if #overflow > 0 then
-        report.spilled = honesty.spill(c, overflow)
+        report.spilled = honesty.spill(c, overflow)  -- audit: 9
         report.detail = "your inventory filled up: the rest was dropped at your feet"
       end
     end

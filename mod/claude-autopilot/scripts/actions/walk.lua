@@ -97,7 +97,7 @@ function walk.tick(ctx)
   end
   local dir = geom.direction_to(pos, target) or slot.dir or defines.direction.north
   slot.dir = dir
-  c.walking_state = {walking = true, direction = dir}
+  c.walking_state = {walking = true, direction = dir}  -- audit: 1
   return nil
 end
 
@@ -131,7 +131,8 @@ end
 function walk.stop(ctx)
   local c = ctx.character
   if c and c.valid then
-    c.walking_state = {walking = false, direction = ctx.slot.dir or defines.direction.north}
+    local dir = ctx.slot.dir or defines.direction.north
+    c.walking_state = {walking = false, direction = dir}  -- audit: 1
   end
 end
 

@@ -109,7 +109,7 @@ function craft.start(ctx, args)
   slot.seq = storage.craft_seq
   local before = queue_of(c)
   slot.queued_before = queue_total(before)
-  local started = c.begin_crafting{recipe = name, count = count, silent = true}
+  local started = c.begin_crafting{recipe = name, count = count, silent = true}  -- audit: P
   local after = queue_of(c)
   slot.ours = queue_total(after) - slot.queued_before
   storage.craft_newest = {seq = slot.seq, ours = math.max(slot.ours, 0)}
@@ -201,7 +201,9 @@ function craft.stop(ctx)
     end
     if entry == nil then break end
     local n = math.min(avail, total - target)
-    local ok, err = pcall(function() c.cancel_crafting{index = entry.index, count = n} end)
+    local ok, err = pcall(function()
+      c.cancel_crafting{index = entry.index, count = n}  -- audit: P
+    end)
     if not ok then
       log("[claude-autopilot] cancel_crafting failed: " .. tostring(err))
       break

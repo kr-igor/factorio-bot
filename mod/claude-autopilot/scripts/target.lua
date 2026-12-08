@@ -73,7 +73,7 @@ end
 -- box (it can pick an overlapping neighbour; mining without the target selected makes no
 -- progress: assumption check, item 3).
 function target.select(c, entity)
-  pcall(function() c.selected = entity end)
+  pcall(function() c.selected = entity end)  -- audit: 2
   if c.selected == entity then return true end
   local candidates = {entity.position}
   local box = entity.selection_box
@@ -86,7 +86,7 @@ function target.select(c, entity)
     end
   end
   for _, p in ipairs(candidates) do
-    c.update_selected_entity(p)
+    c.update_selected_entity(p)  -- audit: 2
     if c.selected == entity then return true end
   end
   return false

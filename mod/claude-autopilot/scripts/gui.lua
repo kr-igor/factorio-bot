@@ -85,7 +85,7 @@ local function refresh(player)
   last.visible = last_objective ~= nil
   local button = f[ACTION]
   button.caption = idle and "Take over" or "Take back"
-  button.enabled = idle or r.state == "requested" or r.state == "running"
+  button.enabled = idle or r.state == "requested" or r.state == "running"  -- audit: R
 end
 
 local function build_panel(window)
@@ -121,9 +121,9 @@ end
 -- Elements from stage 1 (gui.top button, gui.left frame), removed when a save is upgraded.
 local function remove_old(player)
   local old = player.gui.top[TOGGLE]
-  if old ~= nil and old.valid then old.destroy() end
+  if old ~= nil and old.valid then old.destroy() end  -- audit: R
   old = player.gui.left[FRAME]
-  if old ~= nil and old.valid then old.destroy() end
+  if old ~= nil and old.valid then old.destroy() end  -- audit: R
 end
 
 function gui.ensure(player)

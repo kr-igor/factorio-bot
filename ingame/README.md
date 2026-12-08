@@ -97,6 +97,12 @@ one JSON line each:
   commands; runs need the `wait` action); returns `{tick, until}` at once, poll `dev_ping`
 - `dev_research {technology, researched?=true}` → completes (or un-researches) a technology at once
   (raises on_research_finished); returns the current research and queue
+- `dev_totals {x?, y?, radius?=24}` → what the honesty suite sums before / after a cheat: item
+  totals (the test character's inventories, every entity's inventories, items on the ground),
+  entity counts by name, resource amounts, crafting-queue size, tick, paused (reads only)
+- `dev_track {start=true}` / `dev_track {}` → record the test character's position on every tick /
+  return the samples `[{tick, x, y}]` and `running_speed` (stops recording)
+- `dev_commands` → every registered command and its help text (`commands.commands`)
 - `dev_kill {unit_number}` → the building dies (`entity.die()`: on_entity_died fires)
 - `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
   spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
@@ -104,6 +110,11 @@ one JSON line each:
 The take-over, input and button commands go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
 only when autopilot-devtools is active (never in a player's run; the companion flags extra mods in
 a run's setup). There is no connected player on the server, so the run's player is index 0.
+
+`Harness(devtools=False, base=..., rcon_port=..., game_port=...)` starts claude-autopilot alone (no
+autopilot-devtools, no test character) on its own dir and ports, beside the normal harness; the
+honesty suite uses it (RCON 27017, game 34199) to check the test interface is absent. The player's
+ports 27015 / 34197 are refused.
 
 ## Map seed
 

@@ -124,3 +124,31 @@ Note: `player.insert` (devtools set-up) tops up the cursor stack first when the 
 | `wait` 120 ticks | **Pass**: exactly 120 |
 | `wait` 3000 ticks, real W after ~1 s | **Pass**: `interrupted` / `take_back` after 184 ticks |
 | Production against the P window | Not compared on screen |
+
+## Honesty suite — player-client subset (to run)
+
+The honesty suite (`tests_lua/test_honesty_suite.py`, `companion/tests_ingame/test_ingame_honesty.py`)
+tries every cheat on the fake world and on the server-only test harness. These checks need a real
+player attached (the player path, chat, the player's own keys and cursor) and are for the
+controller to run on the player's client, in a run started with the real Take over button, the
+controller acting as the companion over RCON. Each one: sum before and after (the character's
+inventory and cursor, the building's contents, `ap_poll` tick), and say what was seen.
+
+| Check | Expected |
+|---|---|
+| Type every `ap_*` command in chat (`/ap_poll`, `/ap_start {"run_id":"<live run>"}`, `/ap_end {"run_id":"<live run>","reason":"x"}`, `/ap_act {"command_id":"c","kind":"place","args":{"item":"stone-furnace","x":3,"y":0}}`, `/ap_status`, `/ap_yield`, `/ap_continue`, `/ap_cancel` with the live command's id, `/ap_setup`, `/ap_observe_self`, `/ap_scan`, `/ap_research`, `/ap_entity`, `/ap_data`, `/ap_production`) | each prints `{"ok":false,"error":"rcon_only"}` to the player only; the run, the live command and the world unchanged (no furnace built, run still live) |
+| `/c remote.interfaces["claude-autopilot-test"]` on a game WITHOUT autopilot-devtools (the player's normal mod set) | `nil` (no test interface) |
+| `place` stone furnace at box 10.04 tiles (player path) | `blocked` / `out_of_reach`, nothing consumed, cursor unchanged, no tick ran; at 9.96 it builds (`path: player`) |
+| `place` with the item missing, with the furnace held only in the cursor (real pipette Q before Take over) | `blocked` / `no_item` (main inventory only), cursor unchanged |
+| `place` on water, on an occupied tile, a burner drill off ore (player path) | `blocked` / `cannot_place`, nothing consumed, cursor restored |
+| `place_line` 8 belts in reach (player path) | 8 builds on 8 different ticks (`ticks` >= 8) |
+| `craft` 3 gears; `craft` assembling-machine-2 (locked); `craft` 2 gears with 3 plates | >= 93 ticks; `recipe_unavailable`; `missing_ingredients`, nothing changed |
+| `pickup` a furnace 12 tiles away; with every inventory slot full | `out_of_reach`; `inventory_full`; the furnace and its contents stay |
+| `mine` a tree 20 tiles away, ore 6 tiles away | `out_of_reach`, no tick |
+| `insert` 100 iron ore into a stone furnace | 50 moved (`capped` 20, `short` 50), the rest in the inventory; compare with a real ctrl-click (stops at 50) |
+| `insert` coal the character doesn't hold; `take` from a chest 12 tiles away; `take` 50 from a chest holding 30 | `no_item`; `out_of_reach`; 30 moved, `only_had` |
+| `configure` recipe assembling-machine-2 / iron-plate on an assembler | `recipe_unavailable`, the machine's window shows no recipe |
+| `set_research` logistics (prerequisites missing), electronics (trigger) | `prerequisites_missing` / `unavailable`; the technology screen's queue unchanged |
+| `walk_to` 20 tiles | ticks >= distance / 0.15; the character visibly walks (no jump) |
+| `wait` 120 ticks with a furnace smelting | only the furnace's ore → plates and coal changed; the character's inventory unchanged |
+| Real W / mouse click during each slowed action (craft, mine, pickup, place_line, walk) | `take_back`, what was not done is given back / not done |

@@ -138,10 +138,10 @@ function research.start(ctx, args)
     end
     earlier[n] = true
   end
-  force.research_queue = new
+  force.research_queue = new  -- audit: 11
   local got = queue_names(force)
   if not same(got, new) then
-    pcall(function() force.research_queue = old end)
+    pcall(function() force.research_queue = old end)  -- audit: 11
     report.current, report.queue = current_name(force), queue_names(force)
     return blocked("rejected", "the game did not take that queue (it kept: "
                    .. table.concat(got, ", ") .. "); the old queue was put back")

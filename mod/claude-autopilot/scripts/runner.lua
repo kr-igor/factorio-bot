@@ -108,7 +108,7 @@ local function finish(cmd, status, reason, report, ctx)
   event(cmd, status, reason)
   local d = data()
   if d.live == cmd then d.live = nil end
-  game.tick_paused = true
+  game.tick_paused = true  -- audit: 3
 end
 
 local function end_with(cmd, res, ctx)
@@ -163,7 +163,7 @@ function runner.act(command_id, kind, args)
   if res and res.status then
     end_with(cmd, res, ctx) -- ended at once; the game stays paused
   else
-    game.tick_paused = false
+    game.tick_paused = false  -- audit: 3
   end
   return {accepted = true, command_id = command_id}
 end
@@ -187,7 +187,7 @@ function runner.yield(command_id)
   if cmd.status == "running" then
     cmd.status = "yielded"
     event(cmd, "yielded")
-    game.tick_paused = true
+    game.tick_paused = true  -- audit: 3
   end
   return runner.status(command_id)
 end
@@ -200,7 +200,7 @@ function runner.continue(command_id)
   if run.state() ~= "running" then refuse("no_run", "state is " .. run.state()) end
   cmd.status = "running"
   event(cmd, "continued")
-  game.tick_paused = false
+  game.tick_paused = false  -- audit: 3
   return runner.status(command_id)
 end
 

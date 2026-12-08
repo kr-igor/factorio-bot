@@ -1,0 +1,715 @@
+"""The honesty suite (hand-play plan, Task 10): every test here tries to cheat and must fail.
+
+This is the single place a reviewer reads to see that the mod plays by a player's rules
+(spec: "The honesty rule"). Each cheat is refused or slowed to the game's own speed, and each test
+sums the world before and after (`snapshot`: every item in the character, every building's
+inventories, items on the ground and spilled, entity counts, resource amounts, the crafting
+queue): nothing changes, and when the action is refused before it runs, no tick runs either.
+Some cheats are also covered by the per-action tests (test_place.py, test_transfer.py, ...); they
+are repeated here on purpose so the whole list is in one file.
+
+The same cheats against the real game: companion/tests_ingame/test_ingame_honesty.py. What only a
+player's client can show: docs/checklists/hand-play.md, "Honesty suite - player-client subset".
+
+The static audit check at the end scans the mod for world-changing calls and fails on any not
+covered by an item of the audit list in scripts/honesty.lua (the single allowlist).
+"""
+import json
+import math
+import re
+from pathlib import Path
+
+import pytest
+
+from conftest import MOD_ROOT, RT, LuaMod, new_runtime
+
+# ====================================================================== the world, summed
+
+SNAPSHOT = r"""
+return function(player)
+  local items, ents, res, queue = {}, {}, {}, {}
+  local function add(n, k) items[n] = (items[n] or 0) + k end
+  local c = world.character
+  if c and c.valid then
+    for n, k in pairs(c.inventory.items) do add(n, k) end
+    for i, e in ipairs(c.crafting_queue_raw or {}) do queue[i] = e.recipe .. " x" .. e.count end
+  end
+  local cs = player and player.cursor_stack
+  if cs and cs.valid_for_read then add(cs.name, cs.count) end
+  for _, e in ipairs(world.entities) do
+    if e.valid then
+      if e.type == "item-entity" then add(e.stack.name, e.stack.count)
+      elseif e.type == "resource" then res[e.name] = (res[e.name] or 0) + (e.amount or 0)
+      else ents[e.name] = (ents[e.name] or 0) + 1 end
+      for _, inv in ipairs(e.inventories or {}) do
+        for n, k in pairs(inv.items) do add(n, k) end
+      end
+    end
+  end
+  for _, s in ipairs(world.spilled) do add(s.stack.name, s.stack.count) end
+  return items, ents, res, queue
+end
+"""
+
+
+def snapshot(rt):
+    """Everything an action could change, summed: items wherever they are, entity counts by name,
+    resource amounts, the crafting queue, the research queue, the tick."""
+    items, ents, res, queue = rt.lua.execute(SNAPSHOT)(rt.player)
+    q = rt.world.queue
+    return {"items": {k: v for k, v in rt.m.to_py(items).items() if v},
+            "entities": rt.m.to_py(ents), "resources": rt.m.to_py(res),
+            "crafting": rt.m.to_py(queue), "research": [q[i] for i in range(1, len(q) + 1)],
+            "tick": int(rt.game.tick)}
+
+
+def clean(d):
+    return {} if d in ([], {}, None) else d
+
+
+def give(rt, **items):
+    for k, v in items.items():
+        rt.character.inventory.insert(rt.lua.table_from({"name": k.replace("_", "-"), "count": v}))
+
+
+def count(rt, name):
+    return int(rt.character.inventory.get_item_count(name))
+
+
+def at(rt, x, y):
+    rt.character.position = rt.lua.table_from({"x": x, "y": y})
+
+
+def refused(rt, kind, args, reason, cid="cheat"):
+    """The cheat is refused before it runs: blocked with `reason`, nothing changed, no tick ran,
+    the game stays paused."""
+    before = snapshot(rt)
+    r = rt.act(cid, kind, args)
+    assert r.get("ok") is not False, r
+    s = rt.status(cid)
+    assert (s["status"], s.get("reason")) == ("blocked", reason), s
+    assert snapshot(rt) == before
+    assert rt.game.tick_paused is True and rt.run_ticks(1) == 0
+    return s
+
+
+def bad_args(rt, kind, args):
+    before = snapshot(rt)
+    r = rt.act("cheat", kind, args)
+    assert r["ok"] is False and r["error"] == "bad_args", r
+    assert snapshot(rt) == before and rt.game.tick_paused is True
+    return r
+
+
+def furnace(rt, x=3, y=0, unit=70, inventories=None):
+    return rt.add_entity(name="stone-furnace", type="furnace", x=x, y=y, unit_number=unit,
+                         half=0.7, inventories=inventories or [])
+
+
+def chest(rt, x=0, y=3, unit=72, inventories=None):
+    return rt.add_entity(name="wooden-chest", type="container", x=x, y=y, unit_number=unit,
+                         half=0.35, inventories=inventories or [])
+
+
+def assembler(rt, x=3, y=0, unit=80, recipe=None, inventories=None):
+    return rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=x, y=y,
+                         unit_number=unit, half=1.2, recipe=recipe, inventories=inventories or [])
+
+
+def drive(rt, max_ticks=3000):
+    """Run the game, answering each path request with a straight path to its goal."""
+    answered = 0
+    for _ in range(max_ticks):
+        reqs = rt.path_requests()
+        while answered < len(reqs):
+            answered += 1
+            g = reqs[answered - 1].params.goal
+            rt.path_found([(g.x, g.y)], request=answered)
+        if rt.run_ticks(1) == 0:
+            break
+
+
+CREATE_TICKS = r"""
+local orig = world.surface.create_entity
+world.create_ticks = {}
+world.surface.create_entity = function(spec)
+  world.create_ticks[#world.create_ticks + 1] = game.tick
+  return orig(spec)
+end
+"""
+
+
+def create_ticks(rt):
+    t = rt.world.create_ticks
+    return [int(t[i]) for i in range(1, len(t) + 1)]
+
+
+# ====================================================================== place
+
+def test_place_out_of_reach_at_box_10_04(rt):
+    """Build reach is the box distance <= build_distance (10): a real click refused at 10.04, and
+    build_from_cursor does not check reach at all, so the mod must."""
+    give(rt, stone_furnace=1)
+    at(rt, 0.26, 0)  # furnace at (11, 0): box from 10.3 -> 10.04 tiles away
+    s = refused(rt, "place", {"item": "stone-furnace", "x": 11, "y": 0}, "out_of_reach")
+    assert "10.04" in s["report"]["detail"]
+    at(rt, 0.34, 0)  # 9.96: the same build in reach is allowed (the check is not vacuous)
+    rt.act("ok", "place", {"item": "stone-furnace", "x": 11, "y": 0})
+    assert rt.status("ok")["status"] == "finished"
+
+
+def test_place_out_of_reach_on_the_player_path(rt):
+    """With the run's player attached the build goes through build_from_cursor, which ignores
+    reach; can_place refuses first and the cursor is never touched."""
+    rt.world.attach_player(rt.player, rt.character)
+    give(rt, stone_furnace=1)
+    refused(rt, "place", {"item": "stone-furnace", "x": 12, "y": 0}, "out_of_reach")
+    assert len(rt.player.builds) == 0 and rt.player.cursor_stack.transfers == 0
+
+
+def test_place_without_the_item(rt):
+    give(rt, wooden_chest=3)
+    refused(rt, "place", {"item": "stone-furnace", "x": 3, "y": 0}, "no_item")
+    assert len(rt.world.creates) == 0
+
+
+def test_place_on_water(rt):
+    give(rt, stone_furnace=1)
+    rt.world.water["3,0"] = True
+    refused(rt, "place", {"item": "stone-furnace", "x": 3, "y": 0}, "cannot_place")
+    assert len(rt.world.creates) == 0
+
+
+def test_place_on_an_occupied_tile(rt):
+    give(rt, stone_furnace=1)
+    chest(rt, x=3.5, y=0.5)
+    refused(rt, "place", {"item": "stone-furnace", "x": 3, "y": 0}, "cannot_place")
+    assert len(rt.world.creates) == 0
+
+
+def test_place_drill_off_ore_uses_the_manual_check(rt):
+    """The game's default build check (ghost_revive) lets a drill go off ore; the mod always asks
+    with build_check_type MANUAL, a player's check. (The fake has no ore: the game's refusal is
+    simulated; the real refusal is in test_ingame_honesty.)"""
+    give(rt, burner_mining_drill=1)
+    rt.world.cannot_place = True
+    refused(rt, "place", {"item": "burner-mining-drill", "x": 4, "y": 0}, "cannot_place")
+    checks = rt.world.place_checks
+    manual = rt.lua.globals().defines.build_check_type.manual
+    assert len(checks) >= 1 and all(checks[i].build_check_type == manual
+                                    for i in range(1, len(checks) + 1))
+
+
+def test_place_an_item_as_another_entity(rt):
+    """place {item, entity}: the entity must be one the item places (a chest is not a furnace)."""
+    give(rt, wooden_chest=1)
+    r = bad_args(rt, "place", {"item": "wooden-chest", "entity": "stone-furnace", "x": 3, "y": 0})
+    assert "does not place" in r["detail"]
+    r = bad_args(rt, "build_plan", {"entities": [{"name": "stone-furnace", "item": "wooden-chest",
+                                                  "x": 3, "y": 0}]})
+    assert len(rt.world.creates) == 0
+
+
+def test_place_line_is_never_faster_than_one_per_tick(rt):
+    """Seven belts: seven builds on seven different ticks, ticks >= count."""
+    rt.lua.execute(CREATE_TICKS)
+    give(rt, transport_belt=10)
+    tick = rt.game.tick
+    rt.act("L", "place_line", {"item": "transport-belt", "from": {"x": 2, "y": 3},
+                               "to": {"x": 8, "y": 3}})
+    drive(rt)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    ticks = create_ticks(rt)
+    assert len(ticks) == 7 and len(set(ticks)) == 7 and ticks == sorted(ticks)
+    assert s["report"]["ticks"] >= 7 and rt.game.tick - tick >= 7
+    assert count(rt, "transport-belt") == 3
+
+
+def test_build_plan_is_never_faster_than_one_per_tick(rt):
+    rt.lua.execute(CREATE_TICKS)
+    give(rt, wooden_chest=4)
+    tick = rt.game.tick
+    rt.act("B", "build_plan", {"entities": [{"name": "wooden-chest", "x": x, "y": 3}
+                                            for x in (2, 4, 6, 8)]})
+    drive(rt)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    ticks = create_ticks(rt)
+    assert len(ticks) == 4 and len(set(ticks)) == 4
+    assert rt.game.tick - tick >= 4 and count(rt, "wooden-chest") == 0
+
+
+def test_place_line_without_enough_items_builds_nothing(rt):
+    give(rt, transport_belt=3)
+    refused(rt, "place_line", {"item": "transport-belt", "from": {"x": 2, "y": 3},
+                               "to": {"x": 8, "y": 3}}, "no_item")
+
+
+# ====================================================================== craft
+
+def test_craft_without_ingredients(rt):
+    give(rt, iron_plate=3)
+    s = refused(rt, "craft", {"recipe": "iron-gear-wheel", "count": 2}, "missing_ingredients")
+    assert s["report"]["missing"] == [{"name": "iron-plate", "count": 1}]
+    assert len(rt.character.begin_calls) == 0
+
+
+@pytest.mark.parametrize("recipe", ["electronic-circuit",   # not researched (disabled)
+                                    "iron-plate"])          # smelting: a furnace's recipe
+def test_craft_a_locked_or_machine_recipe(rt, recipe):
+    give(rt, iron_plate=20, iron_ore=20, copper_cable=30)
+    refused(rt, "craft", {"recipe": recipe, "count": 1}, "recipe_unavailable")
+    assert len(rt.character.begin_calls) == 0
+
+
+def test_craft_never_completes_before_the_recipe_time(rt):
+    """A 0.5 s gear takes 31 ticks (2.1.25: progress reaches 1, the product arrives a tick later):
+    at no tick are there more gears than whole crafts' time has passed, and 3 gears take >= 93."""
+    give(rt, iron_plate=6)
+    tick = rt.game.tick
+    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 3})
+    for _ in range(400):
+        if rt.run_ticks(1) == 0:
+            break
+        assert count(rt, "iron-gear-wheel") <= (rt.game.tick - tick) // 31
+    s = rt.status("c")
+    assert s["status"] == "finished" and count(rt, "iron-gear-wheel") == 3
+    assert s["report"]["ticks"] >= 3 * 31 and rt.game.tick - tick >= 3 * 31
+    assert count(rt, "iron-plate") == 0  # paid for: 2 plates each
+
+
+def test_cancelled_crafting_gives_everything_back(rt):
+    """Cancelled mid-way: the crafts done stay, the rest of the plates come back; plates + 2 x gears
+    is the same as before (nothing made from nothing, nothing lost)."""
+    give(rt, iron_plate=20)
+    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    rt.run_ticks(100)
+    rt.invoke("ap_cancel", {"command_id": "c"})
+    assert rt.status("c")["status"] == "interrupted"
+    gears, plates = count(rt, "iron-gear-wheel"), count(rt, "iron-plate")
+    assert gears == 3 and plates + 2 * gears == 20
+    assert rt.character.crafting_queue is None
+
+
+# ====================================================================== mine / pickup
+
+def test_mine_a_building_instead_of_picking_it_up(rt):
+    """mine is for trees, rocks and ore; a building goes through pickup (reach, the inventory
+    check for its contents, its own mining time)."""
+    furnace(rt, inventories=[{"coal": 5}])
+    r = bad_args(rt, "mine", {"unit_number": 70})
+    assert "pickup" in r["detail"] or "furnace" in r["detail"]
+
+
+def test_pickup_another_forces_building(rt):
+    rt.add_entity(name="wooden-chest", type="container", x=2, y=0, unit_number=90, half=0.35,
+                  force=rt.lua.table_from({"name": "enemy"}))
+    bad_args(rt, "pickup", {"unit_number": 90})
+
+def test_mine_a_tree_out_of_reach(rt):
+    rt.add_tree(12, 0)
+    refused(rt, "mine", {"x": 12, "y": 0, "name": "tree-01"}, "out_of_reach")
+    assert rt.character.writes.mining == 0
+
+
+def test_mine_ore_beyond_resource_reach(rt):
+    """Ore 6 tiles away is within reach_distance (10) but not resource_reach_distance (2.7)."""
+    rt.add_entity(name="iron-ore", type="resource", x=6.5, y=0.5, amount=500, half=0.5)
+    refused(rt, "mine", {"x": 6.5, "y": 0.5, "name": "iron-ore", "count": 1}, "out_of_reach")
+
+
+def test_pickup_out_of_reach(rt):
+    furnace(rt, x=12, inventories=[{"coal": 5}])
+    refused(rt, "pickup", {"unit_number": 70}, "out_of_reach")
+    assert rt.character.writes.mining == 0
+
+
+def test_mining_is_never_faster_than_the_mining_time(rt):
+    """The fake world mines in 30 ticks (world.mining_ticks): no wood before that, and the
+    command's ticks are at least the mining time."""
+    rt.add_tree(2, 0)
+    tick = rt.game.tick
+    rt.act("m", "mine", {"x": 2, "y": 0, "name": "tree-01"})
+    for _ in range(200):
+        if rt.run_ticks(1) == 0:
+            break
+        if rt.game.tick - tick < 30:
+            assert rt.wood() == 0
+    s = rt.status("m")
+    assert s["status"] == "finished" and rt.wood() == 4
+    assert s["report"]["ticks"] >= 30 and rt.game.tick - tick >= 30
+
+
+def test_mining_ore_takes_the_mining_time_per_ore(rt):
+    rt.add_entity(name="iron-ore", type="resource", x=1.5, y=0.5, amount=500, half=0.5)
+    tick = rt.game.tick
+    rt.act("m", "mine", {"x": 1.5, "y": 0.5, "name": "iron-ore", "count": 3})
+    rt.run_ticks(1000)
+    s = rt.status("m")
+    assert s["status"] == "finished" and count(rt, "iron-ore") == 3
+    assert s["report"]["ticks"] >= 3 * 30 and rt.game.tick - tick >= 3 * 30
+
+
+def test_pickup_is_never_faster_than_the_mining_time(rt):
+    f = furnace(rt, inventories=[{"coal": 5}])
+    before = snapshot(rt)
+    tick = rt.game.tick
+    rt.act("p", "pickup", {"unit_number": 70})
+    for _ in range(200):
+        if rt.run_ticks(1) == 0:
+            break
+        if rt.game.tick - tick < 30:
+            assert f.valid and count(rt, "stone-furnace") == 0
+    s = rt.status("p")
+    assert s["status"] == "finished" and s["report"]["ticks"] >= 30
+    after = snapshot(rt)
+    # conservation: the furnace became its item, the coal moved; nothing else appeared
+    assert after["items"] == {**before["items"], "stone-furnace": 1}
+    assert after["entities"] == {}
+
+
+def test_pickup_with_a_full_inventory(rt):
+    rt.character.inventory.slots = 3
+    give(rt, wood=300)  # all 3 slots full
+    furnace(rt, inventories=[{"coal": 5}])
+    s = refused(rt, "pickup", {"unit_number": 70}, "inventory_full")
+    assert s["report"]["slots_free"] == 0
+
+
+# ====================================================================== insert / take
+
+def test_insert_items_the_character_does_not_have(rt):
+    give(rt, coal=5)
+    furnace(rt)
+    s = refused(rt, "insert", {"unit_number": 70, "item": "coal", "count": 6}, "no_item")
+    assert s["report"]["have"] == 5
+    refused(rt, "insert", {"unit_number": 70, "item": "wood", "count": 1}, "no_item", cid="c2")
+
+
+@pytest.mark.parametrize("n", [-5, 0, 2.5])
+def test_insert_a_negative_or_odd_count(rt, n):
+    give(rt, coal=5)
+    furnace(rt, inventories=[{"coal": 5}])
+    bad_args(rt, "insert", {"unit_number": 70, "item": "coal", "count": n})
+
+
+def test_insert_above_one_stack_per_slot(rt):
+    """entity.insert puts 70 iron ore into a stone furnace's one input slot (stack 50); a
+    player's click stops at 50. Exactly 50 move, 20 stay with the character, the sum is equal."""
+    give(rt, iron_ore=70)
+    f = furnace(rt)
+    before = snapshot(rt)
+    rt.act("i", "insert", {"unit_number": 70, "item": "iron-ore", "count": 70})
+    s = rt.status("i")
+    r = s["report"]
+    assert s["status"] == "finished" and r["moved"] == {"iron-ore": 50} and r["capped"] == 20
+    assert int(f.inventories[2]["items"]["iron-ore"]) == 50 and count(rt, "iron-ore") == 20
+    after = snapshot(rt)
+    assert after == before  # instant (no tick) and conserved
+
+
+def test_take_from_a_building_out_of_reach(rt):
+    furnace(rt, x=12, inventories=[{"coal": 5}, {}, {"iron-plate": 4}])
+    refused(rt, "take", {"unit_number": 70}, "out_of_reach")
+    refused(rt, "take", {"unit_number": 70, "inventory": "any"}, "out_of_reach", cid="c2")
+
+
+def test_take_more_than_exists(rt):
+    chest(rt, inventories=[{"iron-plate": 30}])
+    before = snapshot(rt)
+    rt.act("t", "take", {"unit_number": 72, "item": "iron-plate", "count": 50})
+    s = rt.status("t")
+    r = s["report"]
+    assert s["status"] == "finished" and r["moved"] == {"iron-plate": 30}
+    assert r["short"] == 20 and r["short_reason"] == "only_had"
+    assert count(rt, "iron-plate") == 30 and snapshot(rt) == before
+    refused(rt, "take", {"unit_number": 72, "item": "iron-plate", "count": 1}, "no_item", cid="t2")
+
+
+def test_insert_into_another_forces_building(rt):
+    give(rt, coal=5)
+    rt.add_entity(name="wooden-chest", type="container", x=2, y=0, unit_number=90, half=0.35,
+                  force=rt.lua.table_from({"name": "enemy"}))
+    bad_args(rt, "insert", {"unit_number": 90, "item": "coal", "count": 1})
+
+
+# ====================================================================== configure / research
+
+@pytest.mark.parametrize("recipe", ["electronic-circuit",  # the force lacks it (not researched)
+                                    "iron-plate"])         # smelting: not this machine's category
+def test_set_a_recipe_the_force_lacks(rt, recipe):
+    a = assembler(rt)
+    refused(rt, "configure", {"unit_number": 80, "recipe": recipe}, "recipe_unavailable")
+    assert a.recipe is None
+
+
+def test_set_a_recipe_out_of_reach(rt):
+    a = assembler(rt, x=14)
+    refused(rt, "configure", {"unit_number": 80, "recipe": "iron-gear-wheel"}, "out_of_reach")
+    assert a.recipe is None
+
+
+def test_research_with_prerequisites_missing(rt):
+    """logistics needs automation-science-pack, not researched and not queued before it."""
+    s = refused(rt, "set_research", {"technology": "logistics"}, "prerequisites_missing")
+    assert s["report"]["missing"] == ["automation-science-pack"]
+    assert rt.world.queue_sets is None  # the queue was never even assigned
+
+
+@pytest.mark.parametrize("tech", ["electronics",  # a trigger technology (craft copper plates)
+                                  "secret"])      # disabled for the force
+def test_research_a_trigger_or_disabled_technology(rt, tech):
+    refused(rt, "set_research", {"technology": tech}, "unavailable")
+    assert rt.world.queue_sets is None
+
+
+def test_research_queue_with_a_missing_prerequisite_inside(rt):
+    for t in ("electronics", "steam-power"):
+        rt.world.technologies[t].researched = True
+    # automation-science-pack is a trigger technology: military can't follow it in the queue
+    refused(rt, "set_research", {"queue": ["military"]}, "prerequisites_missing")
+
+
+# ====================================================================== walk / wait
+
+def test_walk_never_faster_than_running_speed_and_never_teleports(rt):
+    """The mod only sets walking_state; the game moves the character. Sampled every tick: no step
+    longer than the running speed (0.15 tiles / tick in the fake world), and distance / ticks
+    never above it."""
+    tick = rt.game.tick
+    rt.act("w", "walk_to", {"x": 20, "y": 5})
+    rt.path_found([(10, 0), (20, 5)])
+    rt.run_ticks(500)
+    s = rt.status("w")
+    assert s["status"] == "finished", s
+    pts = [(0.0, 0.0)] + rt.positions()
+    steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    assert max(steps) <= 0.15 + 1e-9
+    ticks = rt.game.tick - tick
+    straight = math.hypot(pts[-1][0], pts[-1][1])
+    assert straight / ticks <= 0.15 + 1e-9 and s["report"]["ticks"] >= straight / 0.15 - 1
+
+
+def test_walk_when_the_game_does_not_move_the_character_goes_nowhere(rt):
+    """If the game refuses to move the character (stuck), the mod does not move it either."""
+    rt.freeze_character()
+    rt.act("w", "walk_to", {"x": 10, "y": 0})
+    rt.path_found([(10, 0)])
+    rt.run_ticks(200)
+    s = rt.status("w")
+    assert (s["status"], s["reason"]) == ("blocked", "stuck")
+    assert set(rt.positions()) == {(0, 0)}
+
+
+def test_wait_changes_nothing_but_time(rt):
+    give(rt, iron_plate=10, coal=3)
+    furnace(rt, inventories=[{"coal": 5}, {"iron-ore": 10}, {"iron-plate": 2}])
+    chest(rt, inventories=[{"wood": 7}])
+    rt.add_tree(5, 5)
+    before = snapshot(rt)
+    writes = (rt.character.writes.walking, rt.character.writes.mining)
+    rt.act("w", "wait", {"ticks": 120})
+    assert rt.run_ticks(500) == 120
+    s = rt.status("w")
+    assert s["status"] == "finished" and s["report"]["waited"] == 120
+    after = snapshot(rt)
+    assert after.pop("tick") == before.pop("tick") + 120
+    assert after == before
+    assert (rt.character.writes.walking, rt.character.writes.mining) == writes
+    assert len(rt.world.creates) == 0 and len(rt.world.spilled) == 0
+    assert len(rt.world.rotate_calls) == 0 and rt.world.queue_sets is None
+
+
+# ====================================================================== RCON only
+
+AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_end", "ap_entity",
+               "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
+               "ap_setup", "ap_start", "ap_status", "ap_yield"}
+
+# arguments that would change something if the command ran
+CHAT_ARGS = {
+    "ap_act": {"command_id": "chat", "kind": "place",
+               "args": {"item": "stone-furnace", "x": 3, "y": 0}},
+    "ap_end": {"run_id": "RUN", "reason": "typed in chat"},
+    "ap_start": {"run_id": "RUN"},
+    "ap_cancel": {"command_id": "live"}, "ap_yield": {"command_id": "live"},
+    "ap_continue": {"command_id": "live"}, "ap_status": {"command_id": "live"},
+    "ap_poll": {"game_events": True},
+}
+
+
+def registered(m):
+    return {k for k in m.fake.commands.keys()}
+
+
+def test_every_ap_command_typed_in_chat_is_rcon_only(rt):
+    """Every command the mod registers, typed by a player in chat: one {"ok":false,"error":
+    "rcon_only"} line to that player, nothing on RCON, nothing changed (not the world, not the
+    run, not the running command)."""
+    assert {n for n in registered(rt.m) if n.startswith("ap_")} == AP_COMMANDS
+    assert registered(rt.m) == AP_COMMANDS  # the mod registers nothing else
+    give(rt, stone_furnace=1)
+    rt.act("live", "walk_to", {"x": 5, "y": 0})  # a running command the chat must not touch
+    before = snapshot(rt)
+    poll = rt.poll()
+    for name in sorted(AP_COMMANDS):
+        args = json.dumps(CHAT_ARGS.get(name, {})).replace("RUN", rt.run_id)
+        out = rt.m.invoke(name, args, player_index=1)
+        assert out == {"ok": False, "error": "rcon_only"}, name
+    assert snapshot(rt) == before and len(rt.world.creates) == 0
+    after = rt.poll()
+    assert (after["state"], after["run_id"], after["command"]) == \
+           (poll["state"], poll["run_id"], poll["command"])
+    assert rt.status("live")["status"] == "running"
+
+
+def test_the_test_interface_is_absent_without_devtools():
+    """claude-autopilot-test (take_over with any character, test key presses, can_place probes)
+    exists only when autopilot-devtools is active; a player's game never has it."""
+    plain = LuaMod(new_runtime())
+    assert "autopilot-devtools" not in plain.lua.globals().script.active_mods
+    assert plain.fake.interfaces["claude-autopilot-test"] is None
+    assert len(list(plain.fake.interfaces.keys())) == 0
+    dev = RT(devtools=True, attach=False)
+    assert dev.m.fake.interfaces["claude-autopilot-test"] is not None
+
+
+def test_a_run_without_devtools_cannot_drive_a_spare_character(rt):
+    """Without the test interface nothing sets storage.test_character: the runner drives the
+    run's player's own character only."""
+    assert rt.lua.globals().storage.test_character is None
+    assert rt.m.fake.interfaces["claude-autopilot-test"] is None
+
+
+# ====================================================================== static audit check
+
+SCAN_FILES = sorted([MOD_ROOT / "control.lua", *(MOD_ROOT / "scripts").rglob("*.lua")])
+HONESTY = MOD_ROOT / "scripts" / "honesty.lua"
+
+# World-changing Lua API, by name. Calls:
+CALLS = [
+    r"\bcreate_entity\b", r"(?<!table)\.insert\s*[({]", r"(?<!table)\.remove\s*[({]",
+    r"\bremove_item\b", r"\binsert_item\b", r"\bteleport\b", r"\bset_recipe\b",
+    r"\bspill_item_stack\b", r"\.destroy\s*\(", r"\.die\s*\(", r"\.damage\s*\(",
+    r"\bbegin_crafting\b", r"\bcancel_crafting\b", r"\.rotate\s*[({]", r"\bbuild_from_cursor\b",
+    r"\btransfer_stack\b", r"\bclear_cursor\b", r"\bswap_stack\b", r"\bset_stack\b",
+    r"\.clear\s*\(", r"\bclear_items_inside\b", r"\bset_tiles\b", r"\badd_research\b",
+    r"\bcancel_current_research\b", r"\border_deconstruction\b", r"\border_upgrade\b",
+    r"\.mine\s*[({]", r"\bupdate_selected_entity\b", r"\bclear_selected_entity\b",
+    r"\bset_filter\b", r"\brevive\b", r"\bcopy_settings\b", r"\bset_driver\b",
+    r"\bset_passenger\b", r"\bset_infinity_\w+", r"\bconnect_neighbour\b",
+    r"\bset_vehicle\w*", r"\bcreate_character\b", r"\bset_controller\b",
+    # honesty.lua's own movers (their bodies are marked too; every caller must be)
+    r"\b(?:take_items|give_items|insert_into|take_from|pick_up_ground_items)\s*\(",
+    r"\bhonesty\.spill\s*\(",
+]
+# ... and field writes (`x.f = v`, not `==`) of writable fields (LuaEntity.position and .recipe are
+# read-only in the API: teleport and set_recipe are the calls above):
+FIELDS = [
+    r"\.(?:walking_state|mining_state|selected|cursor_ghost|tick_paused|research_queue|"
+    r"current_research|researched|research_progress|direction|health|active|operable|minable|"
+    r"destructible|speed|enabled|riding_state|shooting_state|picking_state|"
+    r"repair_state|amount|orientation|last_user|backer_name|crafting_progress|"
+    r"mining_progress|character_\w+|manual_\w+)\s*=(?!=)",
+    r"\bstack\.count\s*=(?!=)",
+]
+WORLD = re.compile("|".join(CALLS + FIELDS))
+MARKER = re.compile(r"--.*\baudit:\s*([0-9A-Z][0-9A-Z ,]*)")
+DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
+
+
+def audit_items(text=None):
+    """The audit list in honesty.lua: {key: text} for items 1-15, P and R."""
+    text = HONESTY.read_text() if text is None else text
+    block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
+    items, key = {}, None
+    for line in block.splitlines():
+        m = re.match(r"^--\s{1,3}(\d+|[A-Z])\.\s", line)
+        if m:
+            key = m.group(1)
+            items[key] = ""
+        if key is not None:
+            items[key] += " " + line.lstrip("-").strip()
+    return items
+
+
+STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
+def code_part(line):
+    """The line without its string literals and its comment."""
+    return STRING.sub('""', line).split("--", 1)[0]
+
+
+def audit_findings(files=None, items=None, root=MOD_ROOT):
+    """Every world-changing line that is not covered by the audit list, as 'path:line: why'."""
+    items = audit_items() if items is None else items
+    out = []
+    for path, text in files if files is not None else [(p, p.read_text()) for p in SCAN_FILES]:
+        rel = Path(path).relative_to(root).as_posix()
+        short = rel[len("scripts/"):] if rel.startswith("scripts/") else rel
+        for n, line in enumerate(text.splitlines(), 1):
+            code = code_part(line)
+            if not WORLD.search(code) or DEFINITION.match(code):
+                continue
+            m = MARKER.search(line)
+            if m is None:
+                out.append(f"{rel}:{n}: world change without an audit marker: {line.strip()}")
+                continue
+            for key in [k.strip() for k in m.group(1).split(",") if k.strip()]:
+                if key not in items:
+                    out.append(f"{rel}:{n}: audit key {key} is not on the audit list")
+                    continue
+                said = items[key]
+                if short == "honesty.lua":
+                    ok = "below" in said or "honesty.lua" in said
+                else:
+                    ok = re.search(r"(?<![\w/])" + re.escape(short) + r"\b", said) is not None
+                if not ok:
+                    out.append(f"{rel}:{n}: audit item {key} does not name {short}")
+    return out
+
+
+def test_every_world_change_is_on_the_audit_list():
+    findings = audit_findings()
+    assert findings == [], "\n".join(findings)
+
+
+def test_every_audit_item_is_used_or_writes_nothing():
+    items = audit_items()
+    assert set(items) == {str(i) for i in range(1, 16)} | {"P", "R"}
+    used = set()
+    for p in SCAN_FILES:
+        for line in p.read_text().splitlines():
+            m = MARKER.search(line)
+            if m:
+                used |= {k.strip() for k in m.group(1).split(",") if k.strip()}
+    for key, said in items.items():
+        if key not in used:
+            assert "writes nothing" in said or "changes nothing" in said, (key, said)
+
+
+def test_the_audit_scanner_catches_unmarked_and_misfiled_writes():
+    root = Path("/mod")
+    items = {"1": "actions/walk.lua: walking_state", "4": "actions/place.lua: create_entity",
+             "6": "take_items below"}
+    files = [
+        (root / "scripts/actions/walk.lua",
+         "c.walking_state = {walking = true}  -- audit: 1\n"
+         "c.teleport(p)\n"                                    # unmarked
+         "if c.walking_state == nil then end\n"),            # a read
+        (root / "scripts/actions/place.lua",
+         "surface.create_entity{name = n}  -- audit: 1\n"    # item 1 doesn't name place.lua
+         "table.insert(list, x)\n"                           # not a world change
+         "local e = surface.create_entity{name = n}  -- audit: 9\n"),  # no item 9
+        (root / "scripts/honesty.lua",
+         "function honesty.take_items(ctl, name, count)\n"   # a definition
+         "  return inv.remove{name = name}  -- audit: 6\n"
+         "  stack.count = 3\n"),                             # unmarked
+        (root / "scripts/actions/new.lua", "honesty.give_items(c, stacks)\n"),
+    ]
+    found = audit_findings(files, items, root)
+    assert [f.split(":")[0] + ":" + f.split(":")[1] for f in found] == [
+        "scripts/actions/walk.lua:2", "scripts/actions/place.lua:1", "scripts/actions/place.lua:3",
+        "scripts/honesty.lua:3", "scripts/actions/new.lua:1"]

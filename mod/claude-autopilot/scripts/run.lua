@@ -62,7 +62,7 @@ function run.request(player_index, objective)
   if type(objective) ~= "string" then return false, "no_objective" end
   objective = objective:match("^%s*(.-)%s*$")
   if objective == "" then return false, "no_objective" end
-  game.tick_paused = true
+  game.tick_paused = true  -- audit: 3
   storage.run = {
     state = "requested",
     run_id = string.format("run-%d-%d", game.tick, player_index),
@@ -79,7 +79,7 @@ function run.start(run_id)
   if r.state ~= "requested" or r.run_id ~= run_id then return false end
   r.state = "running"
   r.started_tick = game.tick
-  game.tick_paused = true
+  game.tick_paused = true  -- audit: 3
   notify()
   return true
 end
@@ -90,7 +90,7 @@ function run.request_take_back()
   if interrupt then interrupt("take_back") end
   r.state = "take_back"
   r.take_back_tick = game.tick
-  game.tick_paused = false
+  game.tick_paused = false  -- audit: 3
   notify()
   return true
 end
@@ -102,7 +102,7 @@ function run.finish(reason)
   storage.run = {state = "idle",
                  last_ended = {run_id = r.run_id, reason = reason, tick = game.tick},
                  last_objective = r.objective}
-  game.tick_paused = false
+  game.tick_paused = false  -- audit: 3
   notify()
   return true
 end

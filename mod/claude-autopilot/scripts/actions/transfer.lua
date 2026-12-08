@@ -133,7 +133,7 @@ function insert.start(ctx, args)
     report.detail = string.format("you have %d %s, asked to insert %d", have, item, count)
     return {status = "blocked", reason = "no_item", report = report}
   end
-  local moved, capped = honesty.insert_into(c, e, item, count)
+  local moved, capped = honesty.insert_into(c, e, item, count)  -- audit: 8
   report.contents = contents(e)
   if capped > 0 then
     report.capped = capped
@@ -225,7 +225,7 @@ function take.start(ctx, args)
   local stayed = {}
   for _, inv in ipairs(invs) do
     if left <= 0 then break end
-    local m, s = honesty.take_from(c, inv, item, count and left or nil)
+    local m, s = honesty.take_from(c, inv, item, count and left or nil)  -- audit: 8
     for k, n in pairs(m) do
       report.moved[k] = (report.moved[k] or 0) + n
       left = left - n

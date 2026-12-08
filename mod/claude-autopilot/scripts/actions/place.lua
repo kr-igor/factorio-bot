@@ -151,7 +151,7 @@ end
 -- prior's item from the inventory into it (several stacks if need be), and the cursor ghost.
 -- True when the cursor holds what it held before.
 local function restore_cursor(p, inv, prior, ghost)
-  p.clear_cursor()
+  p.clear_cursor()  -- audit: P
   local cs = p.cursor_stack
   if prior.name then
     for _ = 1, 20 do
@@ -159,12 +159,12 @@ local function restore_cursor(p, inv, prior, ghost)
       if have >= prior.count then break end
       local st = inv.find_item_stack{name = prior.name, quality = prior.quality}
       if st == nil then break end
-      cs.transfer_stack(st, prior.count - have)
+      cs.transfer_stack(st, prior.count - have)  -- audit: P
       local now = cs.valid_for_read and cs.count or 0
       if now <= have then break end
     end
   end
-  if ghost ~= nil then pcall(function() p.cursor_ghost = ghost end) end
+  if ghost ~= nil then pcall(function() p.cursor_ghost = ghost end) end  -- audit: P
   if prior.name == nil then return not cs.valid_for_read end
   return cs.valid_for_read and cs.name == prior.name and cs.count == prior.count and
          quality_name(cs.quality) == prior.quality
@@ -179,7 +179,7 @@ local function build_as_player(ctx, item, name, pos, direction)
   local ghost = cursor_ghost(p)
   local cs = p.cursor_stack
   if prior.name then
-    p.clear_cursor()
+    p.clear_cursor()  -- audit: P
     if cs.valid_for_read then
       return nil, "the cursor could not be emptied into the inventory (inventory full)"
     end
@@ -188,11 +188,13 @@ local function build_as_player(ctx, item, name, pos, direction)
   local stack = inv.find_item_stack(item)
   local built = false
   if stack ~= nil then
-    cs.transfer_stack(stack)
+    cs.transfer_stack(stack)  -- audit: P
     if p.can_build_from_cursor{position = pos, direction = direction} then
       local ok, err = pcall(function()
         -- the build's on_built_entity is not repeated as a game event (events.lua)
-        events.own_build(function() p.build_from_cursor{position = pos, direction = direction} end)
+        events.own_build(function()
+          p.build_from_cursor{position = pos, direction = direction}  -- audit: P
+        end)
       end)
       if not ok then log("[claude-autopilot] build_from_cursor failed: " .. tostring(err)) end
       built = ok
@@ -274,15 +276,15 @@ local function build(ctx, player_ok)
     report.path = "fallback"
     report.path_reason = path_refusal
     entity = events.own_build(function()
-      return surface.create_entity{name = name, position = pos, direction = direction,
+      return surface.create_entity{name = name, position = pos, direction = direction,  -- audit: 4
                                    force = c.force, raise_built = true,
                                    fast_replace = old ~= nil, character = c}
     end)
     if entity == nil then
       return blocked(slot, "cannot_place", name .. " could not be created there")
     end
-    honesty.take_items(c, item, 1)
-    local picked, left = honesty.pick_up_ground_items(c, box)
+    honesty.take_items(c, item, 1)  -- audit: 4
+    local picked, left = honesty.pick_up_ground_items(c, box)  -- audit: 4
     if not empty(picked) then report.picked_up = picked end
     if not empty(left) then report.left_on_ground = left end
   end
