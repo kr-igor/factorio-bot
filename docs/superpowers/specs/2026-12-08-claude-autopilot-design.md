@@ -351,6 +351,33 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
 6. **Scores and comparison.** Score at run end; a simple way to compare two runs.
 7. Later: other planets, space platforms and vehicles.
 
+### The ultimate test (set by the player, 2026-12-08)
+
+**From a fresh map, Claude automates green science (logistic science packs) at 10 per second**,
+under the same player rules, with no help. This is the acceptance test for the whole project;
+each milestone above is a checkpoint towards it.
+
+What 10/s means (Factorio 2.1 base recipes; to be re-checked with the ratio calculator):
+- Logistic science pack: 6 s, 1 inserter + 1 transport belt → 1 pack. 60 crafting-seconds per
+  second: **80 assembling machine 2** (speed 0.75), or 120 assembling machine 1, or 48 assembling
+  machine 3.
+- Per pack: 1 inserter (1 electronic circuit + 1 gear + 1 iron plate) and 1 belt (half of
+  1 gear + 1 plate → 2 belts) = **5.5 iron plates + 1.5 copper plates**. At 10/s:
+  **55 iron/s and 15 copper/s**, i.e. ~176 stone furnaces or ~88 steel furnaces for iron alone,
+  ~140 electric mining drills, plus the gear, circuit, inserter and belt assemblers feeding them.
+- Power on the order of **30 MW** (steam: ~17 engines, ~9 boilers, coal or solid fuel supply).
+- Research on the way: automation, logistics, electronics, steel processing, logistic science
+  itself, automation 2 (which needs green science), probably fast inserters and more.
+- Hundreds of buildings: the build has to come from the planning tools (ratio calculator, layout
+  generator, router, validator) and either `build_plan` by hand or, after Milestone 5, ghosts and
+  construction robots. Placing them one tool call each is not realistic.
+- A long run: many game hours and a long Claude session. Notes, resume after a context limit,
+  and the run cap need to hold up; this is a real test of the companion too.
+
+Order of checkpoints: Milestone 2 (burner iron) → 3 (defence; the biters will come for a base
+this size) → 4 (planning tools; "red science at N/min") → 5 (robots) → **green science at 10/s**.
+
+
 ## Decided by the player
 
 - **Runs start from a fresh map from a fixed seed.** Each run records the map exchange string
