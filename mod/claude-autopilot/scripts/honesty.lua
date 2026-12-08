@@ -51,7 +51,10 @@
 --     ground items, fires on_built_entity, sets last_user and the undo entry), then
 --     `clear_cursor` and `transfer_stack` put the cursor back exactly as it was (and
 --     `cursor_ghost`). build_from_cursor does NOT check reach (built at box 19.1 from a script):
---     can_place's reach check is what keeps it a player's build.
+--     can_place's reach check is what keeps it a player's build. can_build_from_cursor /
+--     build_from_cursor refuse while game.tick_paused is true (player's client, 2026-12-08), so
+--     the player path builds in the command's first running tick, after can_place passed at
+--     start; nothing is touched before then.
 --     actions/craft.lua calls
 --     `character.begin_crafting{recipe, count, silent = true}` and
 --     `character.cancel_crafting{index, count}`, the calls behind a player's click in the crafting

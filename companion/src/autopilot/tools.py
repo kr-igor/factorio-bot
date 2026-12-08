@@ -418,8 +418,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Only when the item can place more than one entity; default: the "
                         "item's own building.")] = None,
     ) -> str:
-        """Build one item from your inventory at (x, y), as a player's click does: instant, the
-        game stays paused. Your character does not move: the building's box must be within your
+        """Build one item from your inventory at (x, y), as a player's click does: instant (at
+        most one game tick passes). Your character does not move: the building's box must be within your
         build reach (reach.build in observe_self, 10 tiles from you to the nearest edge of the
         building), so walk_to near the spot first. Placing a belt over a belt facing another way
         turns it (the old belt comes back to you). Results: finished (report.entity: name,

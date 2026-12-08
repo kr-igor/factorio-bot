@@ -928,7 +928,7 @@ end
 
 -- The player's own build API on 2.1.25 (measured on the player's client): can_build_from_cursor
 -- and build_from_cursor do the game's placement check but NOT the player's reach (built at box
--- 19.1); a build consumes one item from the cursor, fast-replaces (the old item back to the
+-- 19.1), and refuse while game.tick_paused is true; a build consumes one item from the cursor, fast-replaces (the old item back to the
 -- inventory), and picks up items on the ground under the building. world.map_open: the player's
 -- own inventory reads nil (remote view).
 function world.attach_player(p, c)
@@ -951,6 +951,8 @@ function world.attach_player(p, c)
   end
   local function placeable(spec)
     local cs = p.cursor_stack
+    -- measured on the player's client: both refuse while the game is paused
+    if game.tick_paused then return nil end
     if not cs.valid_for_read then return nil end
     local ip = prototypes.item[cs.name]
     local result = ip and ip.place_result

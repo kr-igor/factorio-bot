@@ -259,3 +259,19 @@ player-less test character (`/sc` probes on the harness server, not committed):
   (`scripts/target.lua`); `dev_remove` / `dev_insert` search the player force's entities.
 - The fallback `place`: `create_entity{fast_replace = true, character}` for a belt turned east over
   a north belt gives a **new** entity (new unit_number), and the old belt comes back (net 0).
+
+## The player path needs the game running (controller, player's client, 2026-12-08)
+
+`can_build_from_cursor` and `build_from_cursor` **refuse while `game.tick_paused` is true**. During a
+run the game is paused between commands, so the first `place` (which built inside the command's
+start, same tick, still paused) returned `cannot_place` "the game refused it from the cursor" for a
+furnace and belts on open ground in reach; `dev_player_build` at the same spot with the run ended
+(unpaused) built normally. `create_entity` (the fallback) works while paused, so the test server
+never showed it.
+
+Fix: `place` runs the honesty checks at start (a refusal is still instant and changes nothing);
+on the player path the command is accepted, the runner unpauses, and the build happens in the
+command's first tick (checks again, cursor in, build, cursor restored, all in that tick); then it
+ends and the game pauses: `ticks = 1`. Nothing is touched before that tick, so an interrupt in
+between (take back, cancel) leaves cursor and inventory as they were; if the map was opened in the
+meantime, that tick uses the fallback. The fallback still builds at start (`ticks = 0`).

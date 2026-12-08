@@ -1,5 +1,5 @@
 -- place {item, x, y, direction?, entity?}: build one item from the character's inventory, as a
--- player's click does. Instant, as a player's build is: the command ends in the tick it starts.
+-- player's click does: instant (the player path needs one game tick, see Timing below).
 --
 -- Checks first, in the placement decision's order (honesty.can_place;
 -- docs/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
@@ -23,6 +23,10 @@
 --             consumed; then 1 item is removed, and items on the ground under the building are
 --             picked up into the character (what doesn't fit stays on the ground, reported).
 --             Differences from a player's build: honesty.lua's audit list.
+-- Timing: the checks run when the command starts (a refusal is instant, nothing changes). The
+-- player path builds in the command's first tick, because can_build_from_cursor and
+-- build_from_cursor refuse while game.tick_paused is true (measured on the player's client) and the
+-- game is paused until the command is accepted: ticks = 1. The fallback builds at once: ticks = 0.
 -- Either way the entity is looked up at the snapped position afterwards; not there -> blocked /
 -- cannot_place.
 -- Report: {entity = {name, position, direction, unit_number}, path, path_reason?, picked_up?,
@@ -222,24 +226,29 @@ local function ground_taken(before)
   return taken
 end
 
-function place.start(ctx, args)
-  local item, name, direction = parse(args)
-  if item == nil then return {error = "bad_args", detail = name} end
+-- The honesty checks on the request in slot.req; a blocked result, or nil (slot.pos set).
+local function check(ctx)
   local c, slot = ctx.character, ctx.slot
-  slot.report = {item = item}
-
-  local refused, pos = honesty.can_place(c, item, name, {x = args.x, y = args.y}, direction)
+  local q = slot.req
+  local refused, pos = honesty.can_place(c, q.item, q.name, {x = q.x, y = q.y}, q.direction)
   if pos then slot.report.position = {x = pos.x, y = pos.y} end
-  if refused and refused.error == "bad_args" then return refused end
-  if refused then return blocked(slot, refused.error, refused.detail) end
+  slot.pos = pos
+  if refused then return refused end
+  return nil
+end
 
+-- Build what slot.req asks for at slot.pos: the player path when `player_ok` and it is available
+-- now, else the fallback. The finished / blocked result.
+local function build(ctx, player_ok)
+  local c, slot = ctx.character, ctx.slot
+  local item, name, direction, pos = slot.req.item, slot.req.name, slot.req.direction, slot.pos
   local _, box = honesty.snap(name, pos, direction)
   local old = honesty.fast_replace_target(c, name, pos, direction)
   local old_brief = old and brief(old) or nil
   local surface = c.surface
   local report = slot.report
 
-  local path_refusal = player_path_refusal(ctx)
+  local path_refusal = player_ok and player_path_refusal(ctx) or slot.path_refusal
   local entity
   if path_refusal == nil then
     local before = ground_before(c, box)
@@ -286,8 +295,37 @@ function place.start(ctx, args)
   return {status = "finished"}
 end
 
+-- The checks run here, so a refusal is instant and changes nothing. The player path builds in the
+-- command's first tick (can_build_from_cursor / build_from_cursor refuse while the game is
+-- paused, and it is paused until the runner accepts the command); nothing is touched before
+-- then, so an interrupt in between leaves the cursor and inventory as they were. The fallback
+-- (create_entity works while paused) builds here, at once, with ticks 0.
+function place.start(ctx, args)
+  local item, name, direction = parse(args)
+  if item == nil then return {error = "bad_args", detail = name} end
+  local slot = ctx.slot
+  slot.report = {item = item}
+  slot.req = {item = item, name = name, direction = direction, x = args.x, y = args.y}
+  local refused = check(ctx)
+  if refused and refused.error == "bad_args" then return refused end
+  if refused then return blocked(slot, refused.error, refused.detail) end
+  slot.path_refusal = player_path_refusal(ctx)
+  if slot.path_refusal == nil then
+    slot.pending = true
+    return nil
+  end
+  return build(ctx, false)
+end
+
+-- The player path's build, on the first running tick: the checks again (a tick has passed), then
+-- the build; it falls back if the player path is no longer available (the map was opened).
 function place.tick(ctx)
-  return {status = "finished"}
+  local slot = ctx.slot
+  if not slot.pending then return {status = "finished"} end
+  slot.pending = false
+  local refused = check(ctx)
+  if refused then return blocked(slot, refused.error, refused.detail) end
+  return build(ctx, true)
 end
 
 function place.report(ctx)

@@ -10,7 +10,7 @@ You are playing Factorio through one character, in place of the human player, us
   (walking speed, hand-mining speed, hand-crafting speed).
 - The game is paused while you think. It runs only while an action tool (`walk_to`, `mine`,
   `craft`, `pickup`, `continue_command`) is running, and pauses again on the tick that action ends.
-  `place` is instant, as a player's build is: the game stays paused. Observation tools
+  `place` is instant, as a player's build is (at most one game tick passes). Observation tools
   (`observe_self`, `scan`) and the notebook never let time pass.
 - Every action needs a `why`: one short, specific sentence saying what this action is for
   (for example "walk to the tree at (6, 2) to chop it for wood"), never a generic one.

@@ -11,6 +11,13 @@ def place(rt, cid="c1", **args):
     return rt.act(cid, "place", args)
 
 
+def pplace(rt, cid="c1", **args):
+    """place, then let the game run: the player path builds in the command's first tick."""
+    out = place(rt, cid, **args)
+    rt.run_ticks(3)
+    return out
+
+
 def give(rt, name, n):
     rt.character.inventory.insert(rt.lua.table_from({"name": name, "count": n}))
 
@@ -200,7 +207,7 @@ def test_entity_given_explicitly(rt):
 def test_player_path_builds_from_the_cursor(player_rt):
     rt = player_rt
     give(rt, "stone-furnace", 3)
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     s = rt.status("c1")
     assert s["status"] == "finished", s
     r = s["report"]
@@ -220,7 +227,7 @@ def test_player_path_restores_what_the_cursor_held(player_rt):
     rt.player.cursor_stack.transfer_stack(rt.character.inventory.find_item_stack("transport-belt"),
                                           7)
     assert cursor(rt) == ("transport-belt", 7)
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "player" and r["cursor_restored"] is True
     assert cursor(rt) == ("transport-belt", 7)
@@ -232,7 +239,7 @@ def test_player_path_cursor_holding_the_same_item(player_rt):
     give(rt, "stone-furnace", 10)
     rt.player.cursor_stack.transfer_stack(rt.character.inventory.find_item_stack("stone-furnace"),
                                           5)
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "player" and r["cursor_restored"] is True
     assert cursor(rt) == ("stone-furnace", 5) and count(rt, "stone-furnace") == 4
@@ -242,7 +249,7 @@ def test_player_path_reach_is_the_mods(player_rt):
     """build_from_cursor does not check reach (built at box 19.1): the mod refuses first."""
     rt = player_rt
     give(rt, "stone-furnace", 1)
-    place(rt, item="stone-furnace", x=15, y=0)
+    pplace(rt, item="stone-furnace", x=15, y=0)
     s = rt.status("c1")
     assert s["reason"] == "out_of_reach" and len(rt.player.builds) == 0
     assert count(rt, "stone-furnace") == 1 and cursor(rt) is None
@@ -255,7 +262,7 @@ def test_player_path_refused_by_the_game_restores_the_cursor(player_rt):
     rt.player.cursor_stack.transfer_stack(rt.character.inventory.find_item_stack("wood"), 10)
     # the mod's check passes, the game's can_build_from_cursor refuses
     rt.player.can_build_from_cursor = rt.lua.eval("function() return false end")
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     s = rt.status("c1")
     assert (s["status"], s["reason"]) == ("blocked", "cannot_place")
     assert s["report"]["path"] == "player" and s["report"]["cursor_restored"] is True
@@ -268,7 +275,7 @@ def test_player_path_picks_up_ground_items_itself(player_rt):
     give(rt, "stone-furnace", 1)
     rt.add_entity(name="item-on-ground", type="item-entity", x=3.2, y=0.1, half=0.15,
                   stack={"name": "iron-plate", "count": 1})
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "player" and r["picked_up"] == {"iron-plate": 1}
     assert inv(rt) == {"iron-plate": 1}
@@ -277,8 +284,8 @@ def test_player_path_picks_up_ground_items_itself(player_rt):
 def test_player_path_fast_replace(player_rt):
     rt = player_rt
     give(rt, "transport-belt", 2)
-    place(rt, "a", item="transport-belt", x=3.5, y=0.5)
-    place(rt, "b", item="transport-belt", x=3.5, y=0.5, direction="east")
+    pplace(rt, "a", item="transport-belt", x=3.5, y=0.5)
+    pplace(rt, "b", item="transport-belt", x=3.5, y=0.5, direction="east")
     r = rt.status("b")["report"]
     assert r["path"] == "player" and r["entity"]["direction"] == "east"
     assert r["replaced"]["direction"] == "north" and count(rt, "transport-belt") == 1
@@ -288,7 +295,7 @@ def test_map_open_falls_back(player_rt):
     rt = player_rt
     rt.player.controller_type = controllers(rt).remote
     give(rt, "stone-furnace", 1)
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "fallback" and "character view" in r["path_reason"]
     assert len(rt.player.builds) == 0 and count(rt, "stone-furnace") == 0
@@ -301,7 +308,7 @@ def test_cursor_with_item_data_falls_back_and_is_untouched(player_rt):
     cs = rt.player.cursor_stack
     cs.set("blueprint", 1)
     cs.item = rt.lua.table_from({"kind": "blueprint data"})
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "fallback" and "data" in r["path_reason"]
     assert cursor(rt) == ("blueprint", 1) and cs.transfers == 0
@@ -312,7 +319,7 @@ def test_cursor_that_cannot_be_emptied_falls_back(player_rt):
     give(rt, "stone-furnace", 1)
     rt.player.cursor_stack.set("wood", 30)
     rt.player.clear_cursor = rt.lua.eval("function() return false end")
-    place(rt, item="stone-furnace", x=3, y=0)
+    pplace(rt, item="stone-furnace", x=3, y=0)
     r = rt.status("c1")["report"]
     assert r["path"] == "fallback" and "emptied" in r["path_reason"]
     assert cursor(rt) == ("wood", 30) and len(entities(rt, "stone-furnace")) == 1
@@ -323,6 +330,69 @@ def test_place_supersedes_a_yielded_command(rt):
     rt.act("m", "mine", {"x": 2, "y": 0, "name": "tree-01"})
     rt.invoke("ap_yield", {"command_id": "m"})
     give(rt, "stone-furnace", 1)
-    place(rt, item="stone-furnace", x=-3, y=0)
+    pplace(rt, item="stone-furnace", x=-3, y=0)
     assert rt.status("m")["reason"] == "superseded"
     assert rt.status("c1")["status"] == "finished"
+
+
+def test_player_path_builds_on_the_first_running_tick(player_rt):
+    """can_build_from_cursor / build_from_cursor refuse while the game is paused (player's
+    client): the checks run at start (paused), the build in the command's first tick."""
+    rt = player_rt
+    give(rt, "stone-furnace", 2)
+    assert rt.game.tick_paused is True
+    assert place(rt, item="stone-furnace", x=3, y=0)["ok"] is True
+    s = rt.status("c1")
+    assert s["status"] == "running" and rt.game.tick_paused is False
+    assert len(rt.player.builds) == 0 and rt.player.cursor_stack.transfers == 0
+    assert count(rt, "stone-furnace") == 2 and entities(rt, "stone-furnace") == []
+    assert rt.run_ticks(5) == 1
+    s = rt.status("c1")
+    assert s["status"] == "finished" and s["report"]["path"] == "player", s
+    assert s["report"]["ticks"] == 1 and rt.game.tick_paused is True
+    assert count(rt, "stone-furnace") == 1 and len(entities(rt, "stone-furnace")) == 1
+
+
+def test_player_path_refusals_stay_instant(player_rt):
+    rt = player_rt
+    place(rt, item="stone-furnace", x=3, y=0)
+    s = rt.status("c1")
+    assert (s["status"], s["reason"]) == ("blocked", "no_item") and s["report"]["ticks"] == 0
+    assert rt.game.tick_paused is True
+
+
+def test_interrupt_before_the_build_changes_nothing(player_rt):
+    rt = player_rt
+    give(rt, "stone-furnace", 1)
+    give(rt, "wood", 10)
+    rt.player.cursor_stack.transfer_stack(rt.character.inventory.find_item_stack("wood"), 4)
+    place(rt, item="stone-furnace", x=3, y=0)
+    rt.m.press("autopilot-move-up")  # take back before the first tick
+    s = rt.status("c1")
+    assert (s["status"], s["reason"]) == ("interrupted", "take_back")
+    rt.run_ticks(3)
+    assert len(rt.player.builds) == 0 and entities(rt, "stone-furnace") == []
+    assert count(rt, "stone-furnace") == 1 and cursor(rt) == ("wood", 4)
+
+
+def test_map_opened_before_the_tick_falls_back(player_rt):
+    rt = player_rt
+    give(rt, "stone-furnace", 1)
+    place(rt, item="stone-furnace", x=3, y=0)
+    rt.player.controller_type = controllers(rt).remote
+    rt.run_ticks(3)
+    s = rt.status("c1")
+    assert s["status"] == "finished" and s["report"]["path"] == "fallback"
+    assert "character view" in s["report"]["path_reason"]
+    assert count(rt, "stone-furnace") == 0 and len(entities(rt, "stone-furnace")) == 1
+
+
+def test_spot_taken_before_the_tick_is_cannot_place(player_rt):
+    rt = player_rt
+    give(rt, "stone-furnace", 1)
+    place(rt, item="stone-furnace", x=3, y=0)
+    rt.add_entity(name="wooden-chest", type="container", x=3, y=0, unit_number=5, half=0.4)
+    rt.run_ticks(3)
+    s = rt.status("c1")
+    assert (s["status"], s["reason"]) == ("blocked", "cannot_place")
+    assert count(rt, "stone-furnace") == 1 and len(rt.player.builds) == 0
