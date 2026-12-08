@@ -22,6 +22,7 @@ class FakeClaude:
         monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(self.scenario_path))
         monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record_path))
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent-session")
         self.set()
 
     def set(self, **scenario):
@@ -95,6 +96,7 @@ async def test_takeover_starts_run_and_claude(daemon, fake_game, fake_claude, ds
     assert launch["env"]["CLAUDE_CONFIG_DIR"] == str(dsettings.claude_config_dir)
     assert launch["env"]["MCP_TOOL_TIMEOUT"] == "600000"
     assert launch["env"]["ANTHROPIC_API_KEY"] is None
+    assert launch["env"]["CLAUDE_CODE_SESSION_ID"] is None
     assert launch["cwd_entries"] == []  # Claude starts in an empty dir
     run = Run.open(dsettings.runs_dir, "run-1")
     assert Path(launch["cwd"]).resolve() == work_dir(dsettings, run).resolve()

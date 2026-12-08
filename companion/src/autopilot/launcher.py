@@ -33,6 +33,10 @@ MCP_TOOL_TIMEOUT_MS = "600000"
 # Removed from Claude's environment: an API key (or token) there would bill the API instead of
 # the player's plan.
 REMOVED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# Also removed: every CLAUDECODE / CLAUDE_* variable inherited from the companion's own
+# environment. When the companion is started from a shell inside Claude Code, these carry that
+# session's id, messaging socket and settings, which must not reach the game's Claude.
+INHERITED_CLAUDE_PREFIXES = ("CLAUDECODE", "CLAUDE_")
 DISALLOWED_TOOLS = "Agent,Task,Skill"
 ALLOWED_TOOLS = "mcp__factorio__*"
 KILL_GRACE_S = 3.0
@@ -111,9 +115,8 @@ def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: P
 
 
 def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ if base is None else base)
-    for name in REMOVED_ENV:
-        env.pop(name, None)
+    env = {k: v for k, v in (os.environ if base is None else base).items()
+           if k not in REMOVED_ENV and not k.startswith(INHERITED_CLAUDE_PREFIXES)}
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     return env

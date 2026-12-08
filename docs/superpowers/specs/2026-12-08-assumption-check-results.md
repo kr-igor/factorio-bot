@@ -85,6 +85,11 @@ MCP_TOOL_TIMEOUT=600000
 ANTHROPIC_API_KEY  (removed, so billing stays on the player's plan login)
 ```
 
+Task 9 also removes `ANTHROPIC_AUTH_TOKEN` (same billing reason) and every inherited
+`CLAUDECODE` / `CLAUDE_*` variable before setting the two above: a companion started from a shell
+inside Claude Code would otherwise pass that session's id, messaging socket and settings
+(`CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, ...) to the game's Claude.
+
 Argv:
 
 ```
@@ -112,6 +117,30 @@ As a Python list (what `spike/claude_isolation.py` runs, with the empty MCP conf
  "--setting-sources", "",
  "--system-prompt-file", system_prompt_path]
 ```
+
+### MCP plumbing smoke check (Task 9)
+
+Run once with `cd companion && uv run python ../spike/mcp_smoke.py` on 2026-12-08, Claude Code
+2.1.339, same isolated config dir. The script serves the companion's `factorio` MCP server over
+streamable HTTP on 127.0.0.1 (as the daemon does) against the in-process FakeGame in `running`
+state, and launches the real `claude` with `launcher.claude_argv` / `launcher.claude_env` exactly
+(argv as in the Launcher command block; MCP config `{"mcpServers":{"factorio":{"type":"http",
+"url":"http://127.0.0.1:<port>/mcp"}}}`; the real rendered system prompt), objective "Call
+observe_self exactly once, then reply with OBJECTIVE COMPLETE". Result: **`mcp smoke OK`, exit 0**:
+
+| check | observed |
+|---|---|
+| `init.tools` | exactly the eight game tools: `mcp__factorio__cancel`, `continue_command`, `mine`, `notes_read`, `notes_write`, `observe_self`, `scan`, `walk_to` (all `mcp__factorio__*`). So `--tools ""` removes the built-in tools only and leaves MCP tools available. |
+| `init.mcp_servers` | `[{"name":"factorio","status":"connected","source":"dynamic"}]` |
+| `init.permissionMode` | `"default"` |
+| `init.model` / `claude_code_version` | `claude-opus-5-5` / `2.1.339` |
+| tool calls | one `tool_use` of `mcp__factorio__observe_self`; its `tool_result` not an error; `result.permission_denials: []`. `--allowedTools "mcp__factorio__*"` approves the game tools with no prompt in `-p` mode. |
+| companion side | one `tool_call` timeline entry for `observe_self`, status `ok` |
+| end | `result.is_error: false`, 2 turns, final text starting `OBJECTIVE COMPLETE`, exit 0 |
+
+No launcher flag had to change. This smoke run inherited the developer's Claude Code session
+variables (it was started from inside Claude Code) and still worked; the launcher now strips them
+(see the env note above), which only makes the child look like one started from a plain terminal.
 
 ## 1. RCON while paused
 

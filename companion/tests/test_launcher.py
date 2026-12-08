@@ -48,10 +48,12 @@ def test_argv_with_list_claude_bin(tmp_path):
 
 def test_env_isolates_config_dir(tmp_path):
     s = make_settings(tmp_path)
-    env = claude_env(s, {"PATH": "/bin", "ANTHROPIC_API_KEY": "sk-x", "HOME": "/h"})
-    assert env["CLAUDE_CONFIG_DIR"] == str(s.claude_config_dir)
-    assert env["MCP_TOOL_TIMEOUT"] == "600000"
-    assert "ANTHROPIC_API_KEY" not in env and env["PATH"] == "/bin"
+    env = claude_env(s, {"PATH": "/bin", "ANTHROPIC_API_KEY": "sk-x", "HOME": "/h",
+                         "ANTHROPIC_AUTH_TOKEN": "t", "CLAUDECODE": "1",
+                         "CLAUDE_CODE_SESSION_ID": "parent", "CLAUDE_CONFIG_DIR": "/elsewhere",
+                         "MCP_TOOL_TIMEOUT": "5"})
+    assert env == {"PATH": "/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": str(s.claude_config_dir),
+                   "MCP_TOOL_TIMEOUT": "600000"}
 
 
 def test_system_prompt_is_package_data_with_objective():
