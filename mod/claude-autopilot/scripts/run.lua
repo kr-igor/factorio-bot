@@ -1,0 +1,96 @@
+-- The run state machine: idle -> requested -> running -> (take_back) -> idle.
+--
+--   request(player_index, objective)  Take over: idle -> requested; pauses the game.
+--   start(run_id)                     the companion starts the run: requested -> running; paused.
+--   request_take_back()               the player takes back: requested/running -> take_back; the
+--                                     current command is interrupted, then the game unpauses.
+--   finish(reason)                    the companion ends the run (ap_end): any -> idle; the
+--                                     current command is interrupted, then the game unpauses.
+--
+-- Kept in storage.run. Run ids are "run-<tick>-<player_index>"; they can repeat across maps
+-- started from the same seed, so the companion adds a timestamp to its run directory name.
+
+local run = {}
+
+local interrupt = nil -- function(reason): stop the current command and clear what it set
+local changed = nil   -- function(): the state changed (refresh the GUI)
+
+function run.set_interrupt(fn) interrupt = fn end
+function run.set_on_change(fn) changed = fn end
+
+local function data()
+  local r = storage.run
+  if r == nil then
+    r = {state = "idle"}
+    storage.run = r
+  end
+  return r
+end
+
+local function notify()
+  if changed then changed() end
+end
+
+function run.init()
+  data()
+end
+
+function run.state()
+  return data().state
+end
+
+-- The current run record (state, run_id, objective, player_index, ...). Don't modify it.
+function run.current()
+  return data()
+end
+
+function run.request(player_index, objective)
+  local r = data()
+  if r.state ~= "idle" then return false, "busy" end
+  if type(objective) ~= "string" then return false, "no_objective" end
+  objective = objective:match("^%s*(.-)%s*$")
+  if objective == "" then return false, "no_objective" end
+  game.tick_paused = true
+  storage.run = {
+    state = "requested",
+    run_id = string.format("run-%d-%d", game.tick, player_index),
+    objective = objective,
+    player_index = player_index,
+    requested_tick = game.tick,
+  }
+  notify()
+  return true, storage.run.run_id
+end
+
+function run.start(run_id)
+  local r = data()
+  if r.state ~= "requested" or r.run_id ~= run_id then return false end
+  r.state = "running"
+  r.started_tick = game.tick
+  game.tick_paused = true
+  notify()
+  return true
+end
+
+function run.request_take_back()
+  local r = data()
+  if r.state ~= "requested" and r.state ~= "running" then return false end
+  if interrupt then interrupt("take_back") end
+  r.state = "take_back"
+  r.take_back_tick = game.tick
+  game.tick_paused = false
+  notify()
+  return true
+end
+
+function run.finish(reason)
+  local r = data()
+  if r.state == "idle" then return false end
+  if interrupt then interrupt("run_ended") end
+  storage.run = {state = "idle", last = {run_id = r.run_id, reason = reason, tick = game.tick}}
+  game.tick_paused = false
+  notify()
+  return true
+end
+
+return run
