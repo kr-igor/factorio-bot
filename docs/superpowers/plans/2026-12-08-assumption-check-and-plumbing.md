@@ -290,6 +290,39 @@ def test_within_is_inclusive(lua, geom):
 
 ---
 
+### Task 4b: In-game test harness (added 2026-12-08, player's decision)
+
+Lets the controller check mod work against the real game without the player: a dedicated test
+server plus a second, windowed test client that joins it as the test player. Reverses the
+design's "no headless server for now"; the player's own game, saves, config and mods are never
+touched.
+
+**Files:**
+- Create: `ingame/` — `README.md`, `harness.py` (start/stop/status CLI and a Python API),
+  `server-settings.json`, `map-gen-settings.json` (or exchange string), config templates
+- Create: `mod/autopilot-devtools/` — dev-only mod: RCON-only commands `dev_ping`,
+  `dev_screenshot {path, zoom?, position?}` (`game.take_screenshot`), `dev_dump {what}`
+  (writes JSON with `helpers.write_file`), `dev_log {msg}` (`log()`); never shipped with the
+  real mod and never active in a player's run
+- Create: `companion/tests_ingame/` (or a pytest marker) — tests that run only when the
+  harness is up (`AUTOPILOT_INGAME=1`), skipped otherwise
+
+**Rules:**
+- Everything lives under `~/.local/share/claude-autopilot/ingame/` (own write-data via
+  `--config`, own mods dir, own saves). RCON port 27016, game port 34198; the player's game
+  keeps 27015/34197.
+- Fixed seed map created with `--create`; server settings: no auto-pause on empty server
+  (`auto_pause: false`), LAN only, no verification, no password.
+- Processes are stopped by the PIDs the harness started — never by name (the player's own
+  Factorio is running).
+- The harness can read the server's and client's logs and the client's `script-output`
+  (screenshots, dumps) and returns paths so the controller can view images.
+
+**Done when:** start → test client joins → `dev_ping` over RCON → screenshot file exists →
+character present for the test player → stop leaves no processes; one in-game smoke test passes.
+
+---
+
 ### Task 5: Mod bridge, run state machine, GUI and pausing
 
 **Files:**
