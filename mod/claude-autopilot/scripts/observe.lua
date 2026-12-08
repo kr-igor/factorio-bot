@@ -1,7 +1,8 @@
--- What Claude can see. This stage: the run's setup, the character's own state, and a scan of the
--- entities around it.
+-- What Claude can see: the run's setup, the character's own state, a scan of the entities around
+-- it, and the force's research.
 
 local geom = require("scripts.geom")
+local honesty = require("scripts.honesty")
 
 local observe = {}
 
@@ -288,6 +289,85 @@ function observe.scan(centre, radius, types)
   if types then out.types = types end
 
   fit(out, dist)
+  return out
+end
+
+---------------------------------------------------------------------------- research
+
+observe.MAX_AVAILABLE = 40 -- technologies listed as researchable now (the rest only counted)
+
+local function tech_cost(tech)
+  local tr = honesty.research_trigger(tech)
+  if tr ~= nil then return nil, honesty.trigger_text(tr) end
+  local packs = {}
+  for _, ing in pairs(tech.research_unit_ingredients or {}) do packs[ing.name] = ing.amount end
+  local ok, count = pcall(function() return tech.research_unit_count end)
+  return {packs = packs, count = ok and count or nil,
+          seconds_per_unit = r2((tech.research_unit_energy or 0) / 60)}, nil
+end
+
+local function tech_brief(tech)
+  local cost, trigger = tech_cost(tech)
+  return {name = tech.name, cost = cost, trigger = trigger}
+end
+
+-- What a player sees in the technology screen, kept small: the current research and its progress
+-- (0..1), the queue, and the technologies researchable now (enabled, not hidden, not researched,
+-- every prerequisite researched; trigger technologies say what completes them instead of a cost),
+-- sorted by name, at most MAX_AVAILABLE (available_total counts all). With `name`: that
+-- technology in detail too (researched, prerequisites with researched flags, cost or trigger, the
+-- recipes it unlocks). nil, why for an unknown name.
+function observe.research(force, name)
+  local out = {queue = {}, available = {}}
+  local cur = force.current_research
+  if cur ~= nil then
+    out.current = cur.name
+    local ok, p = pcall(function() return force.research_progress end)
+    out.progress = ok and p and r2(p) or 0
+  end
+  local okq, q = pcall(function() return force.research_queue end)
+  for _, t in pairs(okq and q or {}) do out.queue[#out.queue + 1] = t.name end
+  local avail, researched = {}, 0
+  for tname, t in pairs(force.technologies) do
+    if t.researched then
+      researched = researched + 1
+    elseif t.enabled then
+      local okh, hidden = pcall(function() return t.prototype.hidden end)
+      local ready = not (okh and hidden == true)
+      for _, p in pairs(t.prerequisites or {}) do
+        if not p.researched then ready = false end
+      end
+      if ready then avail[#avail + 1] = tname end
+    end
+  end
+  table.sort(avail)
+  out.available_total = #avail
+  out.researched_count = researched
+  for i = 1, math.min(#avail, observe.MAX_AVAILABLE) do
+    out.available[i] = tech_brief(force.technologies[avail[i]])
+  end
+  if name ~= nil then
+    local ok, t = pcall(function() return force.technologies[name] end)
+    if not ok or t == nil then return nil, "unknown technology " .. tostring(name) end
+    local d = tech_brief(t)
+    d.researched = t.researched
+    d.enabled = t.enabled
+    d.prerequisites = {}
+    local names = {}
+    for pname in pairs(t.prerequisites or {}) do names[#names + 1] = pname end
+    table.sort(names)
+    for _, pname in ipairs(names) do
+      d.prerequisites[#d.prerequisites + 1] = {name = pname,
+                                               researched = t.prerequisites[pname].researched}
+    end
+    d.unlocks = {}
+    local oke, effects = pcall(function() return t.prototype.effects end)
+    for _, e in pairs(oke and effects or {}) do
+      if e.type == "unlock-recipe" and e.recipe then d.unlocks[#d.unlocks + 1] = e.recipe end
+    end
+    out.technology = d
+  end
+  out.tick = game.tick
   return out
 end
 

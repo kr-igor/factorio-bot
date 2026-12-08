@@ -60,6 +60,29 @@
 --     Only on a building of the character's force, after reach_entity (the game's
 --     can_reach_entity, as when a player opens it). Nothing goes on the ground; the sums of
 --     character + building are equal before and after (tests).
+--  9. actions/configure.lua, recipe: `entity.set_recipe(name)` on an assembling machine of the
+--     character's force within reach_entity, after machine_recipe below passed (set_recipe itself
+--     checks nothing: on 2.1.25 it put iron-plate (smelting) on an assembling-machine-1 whose
+--     categories are crafting / advanced-crafting / parameters). It is the change a player's
+--     recipe pick makes. On 2.1.25 it returns the items it removed from the machine (ingredients
+--     and products the new recipe can't use: [{name, quality, count}], measured; ingredients the
+--     new recipe also uses stay in the machine) and they are gone from the machine, so the mod
+--     gives exactly those to the character (`give_items`). recipe_change_items + fits refuse
+--     first when they would not fit; anything that still does not fit is spilled at the
+--     character's feet (`spill`, below) and reported, never deleted. Works while paused.
+-- 10. actions/configure.lua, rotate: `entity.rotate{reverse, by_player}` on a building of the
+--     character's force within reach_entity (what a player's R / shift+R does; by_player = the
+--     run's player when attached, so the game raises on_player_rotated_entity as for a player).
+--     The game decides whether it turns (an assembler without fluid boxes says rotatable but
+--     refuses; a furnace too): false -> blocked, nothing changed. With a player attached it runs
+--     in the command's first tick (as place's player path: the player-path calls are not trusted
+--     while paused); without one at once.
+-- 11. actions/research.lua: `force.research_queue = {...}` (the queue a player edits in the
+--     technology screen; the first entry is the current research). Only after research_check
+--     below passed for every entry in order. Research progresses only in labs with science packs
+--     and power; setting it changes nothing else. Works while paused (measured).
+-- 12. events.lua reads only (on_research_finished, on_built_entity / script_raised_built,
+--     on_entity_died, player.get_alerts); it changes nothing.
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -87,6 +110,12 @@ local honesty = {}
 local function prototype_of(entity_name)
   local ok, p = pcall(function() return prototypes.entity[entity_name] end)
   if ok then return p end
+  return nil
+end
+
+local function recipe_of(ctl, name)
+  local ok, r = pcall(function() return ctl.force.recipes[name] end)
+  if ok then return r end
   return nil
 end
 
@@ -500,13 +529,167 @@ function honesty.take_from(ctl, inv, name, count)
   return moved, stayed
 end
 
----------------------------------------------------------------------------- crafting
+-- Items that could not go into the character (give_items' overflow) are dropped at the
+-- character's feet with the game's own spill (surface.spill_item_stack, as the game does with
+-- what doesn't fit a player's inventory), never deleted. Returns {name = count} spilled.
+function honesty.spill(ctl, stacks)
+  local spilled = {}
+  for _, s in ipairs(stacks) do
+    if s.count > 0 then
+      pcall(function()
+        ctl.surface.spill_item_stack{position = ctl.position,
+                                     stack = {name = s.name, count = s.count, quality = s.quality},
+                                     enable_looted = true, allow_belts = false}
+      end)
+      spilled[s.name] = (spilled[s.name] or 0) + s.count
+    end
+  end
+  return spilled
+end
 
-local function recipe_of(ctl, name)
-  local ok, r = pcall(function() return ctl.force.recipes[name] end)
-  if ok then return r end
+---------------------------------------------------------------------------- configure
+
+local function categories_text(cats)
+  local out = {}
+  for k, v in pairs(cats or {}) do
+    if type(k) == "string" and v then out[#out + 1] = k elseif type(v) == "string" then
+      out[#out + 1] = v
+    end
+  end
+  table.sort(out)
+  return table.concat(out, ", ")
+end
+
+-- Can a player set recipe `name` on `entity`, as they could pick it in the machine's window?
+-- Returns the force's LuaRecipe; else nil, {error, detail}:
+--   bad_args            the machine takes no recipe (furnaces choose theirs from their input;
+--                       drills, inserters, chests have none), its recipe is fixed, or no such
+--                       recipe;
+--   recipe_unavailable  not enabled for the force yet (needs research), hidden, or none of its
+--                       categories is one of the machine's crafting_categories (set_recipe
+--                       itself does not check: measured).
+function honesty.machine_recipe(ctl, entity, name)
+  if entity.type == "furnace" then
+    return nil, {error = "bad_args", detail = entity.name .. " is a furnace: it picks its recipe "
+                 .. "from what you put in (insert ore), you can't set one"}
+  end
+  if entity.type ~= "assembling-machine" then
+    return nil, {error = "bad_args", detail = entity.name .. " (type " .. entity.type .. ") does "
+                 .. "not take a recipe"}
+  end
+  local okf, fixed = pcall(function() return entity.prototype.fixed_recipe end)
+  if okf and fixed ~= nil and fixed ~= "" then
+    return nil, {error = "bad_args", detail = entity.name .. " always makes " .. tostring(fixed)}
+  end
+  local recipe = type(name) == "string" and recipe_of(ctl, name) or nil
+  if recipe == nil then
+    return nil, {error = "bad_args", detail = "unknown recipe " .. tostring(name)}
+  end
+  if not recipe.enabled then
+    return nil, {error = "recipe_unavailable",
+                 detail = name .. " is not available to your force yet (needs research)"}
+  end
+  local okh, hidden = pcall(function() return recipe.hidden end)
+  if okh and hidden == true then
+    return nil, {error = "recipe_unavailable", detail = name .. " is hidden from players"}
+  end
+  local cats = entity.prototype.crafting_categories or {}
+  local fits_machine = false
+  for _, cat in pairs(recipe.categories or {}) do
+    if cats[cat] then fits_machine = true end
+  end
+  if not fits_machine then
+    return nil, {error = "recipe_unavailable",
+                 detail = entity.name .. " can't make " .. name .. " (recipe categories "
+                          .. categories_text(recipe.categories) .. "; the machine makes "
+                          .. categories_text(cats) .. ")"}
+  end
+  return recipe, nil
+end
+
+-- What a recipe change to `recipe` (a LuaRecipe) will hand back, the estimate for the inventory
+-- check, as {name, count, quality}: the machine's output (and trash), and the input items the new
+-- recipe does not use (measured 2.1.25: from iron-gear-wheel to iron-chest the 20 iron plates in
+-- the input stayed in the machine and set_recipe returned nothing; to wooden-chest they came
+-- back). The game's own set_recipe result is what is actually given.
+function honesty.recipe_change_items(entity, recipe)
+  local uses = {}
+  for _, ing in pairs(recipe and recipe.ingredients or {}) do uses[ing.name] = true end
+  local out = {}
+  for _, e in ipairs(honesty.entity_inventories(entity)) do
+    if e.class == "input" or e.class == "output" or e.class == "trash" then
+      for _, it in pairs(e.inventory.get_contents()) do
+        if not (e.class == "input" and uses[it.name]) then
+          out[#out + 1] = {name = it.name, count = it.count, quality = it.quality or "normal"}
+        end
+      end
+    end
+  end
+  return out
+end
+
+---------------------------------------------------------------------------- research
+
+local function trigger_text(tr)
+  if tr == nil then return "a trigger" end
+  local item = tr.item
+  if type(item) == "table" then item = item.name end
+  local what = item or tr.entity or tr.technology or ""
+  if type(what) == "table" then what = what.name or "" end
+  local count = tr.count and (tostring(tr.count) .. " ") or ""
+  return string.format("%s %s%s", tostring(tr.type), count, tostring(what))
+end
+honesty.trigger_text = trigger_text
+
+-- The technology's research trigger (2.x: researched by doing something, not in labs), or nil.
+function honesty.research_trigger(tech)
+  local ok, tr = pcall(function() return tech.prototype.research_trigger end)
+  if ok then return tr end
   return nil
 end
+
+-- Can a player put technology `name` in the research queue after the technologies in `earlier`
+-- (a set of names queued before it)? What the game allows (measured on 2.1.25 with add_research
+-- and research_queue): a technology whose prerequisites are all researched, or queued earlier;
+-- not one already researched; not a trigger technology (researched by doing, e.g. electronics:
+-- craft 10 copper plates; add_research refuses them); not disabled or hidden.
+-- Returns the LuaTechnology; else nil, {error, detail, missing?, trigger?}:
+--   bad_args                unknown technology;
+--   already_researched;
+--   unavailable             disabled, hidden, or a trigger technology (detail says the trigger);
+--   prerequisites_missing   missing = the prerequisites neither researched nor queued earlier.
+function honesty.research_check(force, name, earlier)
+  local ok, tech = pcall(function() return force.technologies[name] end)
+  if not ok or tech == nil then
+    return nil, {error = "bad_args", detail = "unknown technology " .. tostring(name)}
+  end
+  if tech.researched then
+    return nil, {error = "already_researched", detail = name .. " is already researched"}
+  end
+  local okh, hidden = pcall(function() return tech.prototype.hidden end)
+  if not tech.enabled or (okh and hidden == true) then
+    return nil, {error = "unavailable", detail = name .. " is not available to your force"}
+  end
+  local tr = honesty.research_trigger(tech)
+  if tr ~= nil then
+    return nil, {error = "unavailable", trigger = trigger_text(tr),
+                 detail = name .. " is not researched in labs: it completes by itself when you "
+                          .. trigger_text(tr) .. " (once its prerequisites are researched)"}
+  end
+  local missing = {}
+  for pname, p in pairs(tech.prerequisites or {}) do
+    if not p.researched and not (earlier and earlier[pname]) then missing[#missing + 1] = pname end
+  end
+  if #missing > 0 then
+    table.sort(missing)
+    return nil, {error = "prerequisites_missing", missing = missing,
+                 detail = name .. " needs " .. table.concat(missing, ", ") .. " first (research "
+                          .. "them, or queue them before it)"}
+  end
+  return tech, nil
+end
+
+---------------------------------------------------------------------------- crafting
 
 local function hand_craftable(ctl, recipe)
   local cats = ctl.prototype.crafting_categories or {}

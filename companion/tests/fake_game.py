@@ -9,7 +9,10 @@ ap_status call while unpaused.
 
 Things tests look at: state, run_id, objective, paused, tick, position, inventory, entities,
 acts (list of (kind, args) accepted by ap_act), commands (command_id -> dict), received (every
-command line), connections_accepted, type0_packets_received.
+command line), connections_accepted, type0_packets_received. Game events: tests put dicts in
+game_events; ap_poll / ap_status with game_events = true hand them over and clear them (with
+game_events_dropped when set). Research: research_queue (names), researched (a set),
+available_techs (ap_research's available list).
 
 RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
 packet (the srcds end-marker trick). Knobs: max_packet_body + packet_gap_s split a reply over
@@ -35,7 +38,8 @@ PASSWORD = "test-password"
 # the suite quick. Split replies are sent back to back unless packet_gap_s is set.
 TEST_QUIET_S = 0.005
 
-KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take")
+KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
+         "set_research")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -103,6 +107,13 @@ class FakeGame:
         ]
         self.active_mods = {"base": "2.0.77", "space-age": "2.0.77", "quality": "2.0.77",
                             "elevated-rails": "2.0.77", "claude-autopilot": "0.1.0"}
+        self.game_events: list[dict] = []
+        self.game_events_dropped = 0
+        self.research_queue: list[str] = []
+        self.researched: set[str] = set()
+        self.available_techs: list[dict] = [
+            {"name": "electronics", "trigger": "craft-item 10 copper-plate"},
+            {"name": "steam-power", "trigger": "craft-item 50 iron-plate"}]
         self.acts: list[tuple[str, dict]] = []
         self.commands: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
@@ -310,15 +321,25 @@ class FakeGame:
         return {"command_id": cmd["command_id"], "status": cmd["status"], "reason": cmd["reason"],
                 "report": cmd["report"], "events": list(cmd["events"]), "tick": self.tick}
 
+    def _with_game_events(self, args: dict, reply: dict) -> dict:
+        """As the mod: only when asked; {} for an empty list (table_to_json)."""
+        if args.get("game_events") is True:
+            reply["game_events"] = list(self.game_events) or {}
+            if self.game_events_dropped:
+                reply["game_events_dropped"] = self.game_events_dropped
+            self.game_events, self.game_events_dropped = [], 0
+        return reply
+
     # ---------------------------------------------------------------- protocol commands
 
     def _cmd_poll(self, args: dict) -> dict:
         live = self._live_command()
         summary = None if live is None else {"command_id": live["command_id"],
                                              "kind": live["kind"], "status": live["status"]}
-        return {"state": self.state, "run_id": self.run_id, "objective": self.objective,
-                "command": summary, "last_ended": self.last_ended, "paused": self.paused,
-                "tick": self.tick}
+        return self._with_game_events(args, {
+            "state": self.state, "run_id": self.run_id, "objective": self.objective,
+            "command": summary, "last_ended": self.last_ended, "paused": self.paused,
+            "tick": self.tick})
 
     def _cmd_start(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")
@@ -430,6 +451,7 @@ class FakeGame:
                 cmd["report"] = {"ticks": outcome["ticks"]}
             if outcome["status"] == "finished":
                 self._apply_effects(kind, act_args, cmd)
+                self._apply_research_and_configure(kind, act_args, cmd)
             self._end_command(cmd, outcome["status"], outcome["reason"])
         return {"accepted": True, "command_id": cid}
 
@@ -500,6 +522,39 @@ class FakeGame:
             if e is not None:
                 cmd["report"].setdefault("contents", e.get("contents", {}))
 
+    def _apply_research_and_configure(self, kind: str, args: dict, cmd: dict) -> None:
+        if kind == "configure":
+            e = self._entity(args.get("unit_number"))
+            if e is None:
+                return
+            returned = {}
+            if isinstance(args.get("recipe"), str) and e.get("recipe") != args["recipe"]:
+                # a recipe change hands the machine's contents back
+                for box in e.get("contents", {}).values():
+                    for item, n in box.items():
+                        returned[item] = returned.get(item, 0) + n
+                        self.inventory[item] = self.inventory.get(item, 0) + n
+                e["contents"] = {}
+                e["recipe"] = args["recipe"]
+            if args.get("rotate") in ("cw", "ccw"):
+                order = ["north", "east", "south", "west"]
+                i = order.index(e.get("direction", "north"))
+                e["direction"] = order[(i + (1 if args["rotate"] == "cw" else -1)) % 4]
+            cmd["report"].setdefault("entity", {"name": e["name"], "unit_number": e["unit_number"],
+                                                "position": e["position"],
+                                                "recipe": e.get("recipe"),
+                                                "direction": e.get("direction", "north")})
+            cmd["report"].setdefault("returned", returned)
+        elif kind == "set_research":
+            if isinstance(args.get("technology"), str):
+                t = args["technology"]
+                self.research_queue = [t] + [x for x in self.research_queue if x != t]
+            elif isinstance(args.get("queue"), list):
+                self.research_queue = list(args["queue"])
+            cmd["report"].setdefault("queue", list(self.research_queue) or {})
+            if self.research_queue:
+                cmd["report"].setdefault("current", self.research_queue[0])
+
     def _entity(self, unit_number: Any) -> dict | None:
         for e in self.entities:
             if e.get("unit_number") == unit_number:
@@ -510,7 +565,24 @@ class FakeGame:
         cmd = self._command(args)
         if cmd["status"] == "running" and not self.paused:
             self.tick += 1
-        return self._status_reply(cmd)
+        return self._with_game_events(args, self._status_reply(cmd))
+
+    def _cmd_research(self, args: dict) -> dict:
+        """The mod's shape: empty lists arrive as {} (table_to_json)."""
+        self._require_run()
+        reply: dict[str, Any] = {"queue": list(self.research_queue) or {},
+                                 "available": list(self.available_techs) or {},
+                                 "available_total": len(self.available_techs),
+                                 "researched_count": len(self.researched), "tick": self.tick}
+        if self.research_queue:
+            reply["current"], reply["progress"] = self.research_queue[0], 0
+        tech = args.get("technology")
+        if tech is not None:
+            if not isinstance(tech, str) or not tech:
+                raise _BadArgs("technology must be a technology name")
+            reply["technology"] = {"name": tech, "researched": tech in self.researched,
+                                   "enabled": True, "prerequisites": {}, "unlocks": {}}
+        return reply
 
     def _cmd_yield(self, args: dict) -> dict:
         cmd = self._command(args)

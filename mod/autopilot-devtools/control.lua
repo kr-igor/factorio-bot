@@ -289,6 +289,28 @@ handlers.dev_remove = function(args)
   return {removed = n}
 end
 
+-- {unit_number}: the building dies (entity.die(), as if destroyed: on_entity_died fires). Test
+-- set-up for the "destroyed" game event.
+handlers.dev_kill = function(args)
+  local e = by_unit(tonumber(args.unit_number) or 0)
+  if not (e and e.valid) then return {ok = false, error = "bad_args", detail = "unit_number"} end
+  return {died = e.die() and true or false}
+end
+
+-- {technology, researched? = true, force? = "player"}: completes (or un-researches) a technology
+-- at once (test set-up: research needs labs, power and science packs). Setting researched = true
+-- raises on_research_finished (by_script). Returns the force's current research and queue.
+handlers.dev_research = function(args)
+  local f = game.forces[args.force or "player"]
+  local t = f and f.technologies[tostring(args.technology)]
+  if t == nil then return {ok = false, error = "bad_args", detail = "unknown technology"} end
+  t.researched = args.researched ~= false
+  local q = {}
+  for _, x in pairs(f.research_queue or {}) do q[#q + 1] = x.name end
+  return {technology = t.name, researched = t.researched,
+          current = f.current_research and f.current_research.name or nil, queue = q}
+end
+
 ------------------------------------------------------------------------------ placement measurements
 -- Test tooling only (Task 1 of the hand-play plan): measure the "checked fallback" placement path
 -- (can_place_entity + reach + item, then remove_item + create_entity) on the player-less test

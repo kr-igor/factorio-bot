@@ -6,6 +6,11 @@ to 5.0 and silently drop unknown arguments, so `FactorioServer.call_tool` takes 
 arguments and the declared signatures only serve as the published schemas (with
 `additionalProperties: false` added). Every call, rejected ones included, records exactly one
 `tool_call` timeline entry. Results are compact JSON text; an error result is flagged isError.
+
+Game events (research finished, a building of ours built by someone else or destroyed, the
+player's alerts) come from the mod with every ap_status the tools send; whatever has arrived since
+the last tool result is attached to the next result of any tool as `game_events`
+({"events": [...], "dropped"?: n}), so Claude sees them without asking.
 """
 from __future__ import annotations
 
@@ -33,9 +38,9 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take",
-                "continue_command", "cancel")
-OBSERVATION_TOOLS = ("observe_self", "scan")
+ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
+                "set_research", "continue_command", "cancel")
+OBSERVATION_TOOLS = ("observe_self", "scan", "research")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
@@ -45,6 +50,8 @@ MAX_CRAFT_COUNT = 10000
 MAX_TRANSFER_COUNT = 1000000
 TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
+ROTATIONS = ("cw", "ccw")
+MAX_RESEARCH_QUEUE = 7
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -170,6 +177,8 @@ class FactorioServer(MCPServer):
             "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
             "place": self._place, "pickup": self._pickup,
             "insert": self._insert, "take": self._take,
+            "configure": self._configure, "set_research": self._set_research,
+            "research": self._research,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -216,6 +225,9 @@ class FactorioServer(MCPServer):
         except Exception as e:  # a bug here must not kill the run; Claude gets a report
             log.exception("tool %s failed", name)
             result = error_result("internal_error", f"{type(e).__name__}: {e}")
+        events = self.game.take_events()
+        if events is not None:
+            result["game_events"] = events
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         self.run_record.timeline.record(
             "tool_call", tool=name, args=arguments, why=why, result=result,
@@ -343,6 +355,62 @@ class FactorioServer(MCPServer):
             game_args["inventory"] = inventory
         return self._action_result(await self.game.run_command(
             protocol.TAKE, game_args, **self._wait_kwargs()))
+
+    async def _configure(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if _given(args, "recipe"):
+            recipe = args["recipe"]
+            if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
+                raise ArgError("bad_args", f"recipe must be a recipe name like "
+                               f"\"iron-gear-wheel\" (lowercase, dashes), got {recipe!r}")
+            game_args["recipe"] = recipe
+        if _given(args, "rotate"):
+            rotate = args["rotate"]
+            if rotate not in ROTATIONS:
+                raise ArgError("bad_args", f"rotate must be cw or ccw, got {rotate!r}")
+            game_args["rotate"] = rotate
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give recipe (for an assembling machine) and / or rotate "
+                           "(cw or ccw)")
+        return self._action_result(await self.game.run_command(
+            protocol.CONFIGURE, game_args, **self._wait_kwargs()))
+
+    async def _set_research(self, args: dict) -> dict:
+        has_tech, has_queue = _given(args, "technology"), _given(args, "queue")
+        if has_tech == has_queue:
+            raise ArgError("bad_args", "give technology (one name) or queue (a list), not both")
+        if has_tech:
+            tech = args["technology"]
+            if not isinstance(tech, str) or not PROTOTYPE_NAME_RE.match(tech):
+                raise ArgError("bad_args", f"technology must be a technology name like "
+                               f"\"automation\", got {tech!r}")
+            game_args: dict[str, Any] = {"technology": tech}
+        else:
+            queue = args["queue"]
+            if not isinstance(queue, list) or len(queue) > MAX_RESEARCH_QUEUE:
+                raise ArgError("bad_args", f"queue must be a list of at most "
+                               f"{MAX_RESEARCH_QUEUE} technology names, got {queue!r}")
+            for t in queue:
+                if not isinstance(t, str) or not PROTOTYPE_NAME_RE.match(t):
+                    raise ArgError("bad_args", f"queue must hold technology names like "
+                                   f"\"automation\", got {t!r}")
+            if len(set(queue)) != len(queue):
+                raise ArgError("bad_args", "a technology is in the queue twice")
+            game_args = {"queue": queue}
+        result = self._action_result(await self.game.run_command(
+            protocol.SET_RESEARCH, game_args, **self._wait_kwargs()))
+        if isinstance(result.get("report"), dict):
+            _lists(result["report"], "queue", "missing", "asked")
+        return result
+
+    async def _research(self, args: dict) -> dict:
+        tech = None
+        if _given(args, "technology"):
+            tech = args["technology"]
+            if not isinstance(tech, str) or not PROTOTYPE_NAME_RE.match(tech):
+                raise ArgError("bad_args", f"technology must be a technology name like "
+                               f"\"automation\", got {tech!r}")
+        return self._ok(await self.game.research(tech))
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -567,6 +635,71 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("take", {k: v for k, v in args.items()
                                                     if v is not None}))
 
+    async def configure(
+        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
+                                                      "or place.")],
+        why: Why,
+        recipe: Annotated[str | None, Field(
+            description="Assembling machines only: the recipe it should make, e.g. "
+                        "iron-gear-wheel.")] = None,
+        rotate: Annotated[str | None, Field(
+            description="cw (clockwise, as R) or ccw (counter-clockwise, as shift+R): turn the "
+                        "building one step.")] = None,
+    ) -> str:
+        """Set an assembling machine's recipe and / or turn a building, as a player does in the
+        machine's window and with R: instant. Within reach (10 tiles to the building's edge).
+        An assembling machine makes nothing until it has a recipe (and power, and its
+        ingredients). Furnaces choose their recipe themselves from what you put in: no recipe
+        for them. Changing a recipe hands back to you the machine's products and the ingredients
+        the new recipe doesn't use (report.returned; report.spilled if some had to go on the
+        ground at your feet). Turn
+        inserters (they take from behind and drop in front), drills (they drop ore in front),
+        belts; assemblers and furnaces without pipes don't turn. Results: finished
+        (report.entity: name, recipe, direction); blocked with reason out_of_reach,
+        recipe_unavailable (not researched yet, or the machine can't make it),
+        inventory_full (what a recipe change hands back would not fit: nothing changed),
+        cannot_rotate; nothing changes when blocked."""
+        args = {"unit_number": unit_number, "why": why, "recipe": recipe, "rotate": rotate}
+        return dumps(await server.dispatch("configure", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
+    async def set_research(
+        why: Why,
+        technology: Annotated[str | None, Field(
+            description="Research this next: it becomes the current research and the rest of "
+                        "the queue stays after it.")] = None,
+        queue: Annotated[list[str] | None, Field(
+            description="Replace the whole research queue with these, in order (at most 7; "
+                        "[] stops researching).")] = None,
+    ) -> str:
+        """Choose what your force researches, from anywhere, instantly (no game time passes).
+        Research then progresses only in labs that have power and science packs (automation
+        science packs for the first technologies). Give technology or queue. A technology can be
+        queued when its prerequisites are researched or queued before it. Results: finished
+        (report.current, report.queue); blocked with reason already_researched,
+        prerequisites_missing (report.missing: research or queue those first), unavailable
+        (report.trigger: technologies like electronics or steam-power are not researched in labs
+        but complete by themselves when you do what the trigger says, e.g. craft 10
+        copper-plate), queue_full; nothing changes when blocked. See `research` for what can be
+        researched now."""
+        args: dict[str, Any] = {"why": why, "technology": technology}
+        if queue is not None:
+            args["queue"] = queue
+        return dumps(await server.dispatch("set_research", {k: v for k, v in args.items()
+                                                            if v is not None}))
+
+    async def research(
+        technology: Annotated[str | None, Field(
+            description="Also show this technology in detail (prerequisites, cost, what it "
+                        "unlocks).")] = None,
+    ) -> str:
+        """Your force's research: current (and progress 0..1), queue, and the technologies you
+        can research now (available: name and cost {packs: {science pack: per unit}, count
+        units, seconds_per_unit} - or trigger, for technologies completed by doing something,
+        e.g. "craft-item 10 copper-plate"). The game stays paused."""
+        args = {} if technology is None else {"technology": technology}
+        return dumps(await server.dispatch("research", args))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it hit the real-time cap (status yielded). The game
         runs again until the command ends or the cap is reached again."""
@@ -587,8 +720,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, walk_to, mine, craft, place, pickup, insert, take,
-            continue_command, cancel,
+    return [observe_self, scan, research, walk_to, mine, craft, place, pickup, insert, take,
+            configure, set_research, continue_command, cancel,
             notes_read, notes_write]
 
 

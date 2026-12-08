@@ -6,6 +6,7 @@ local gui = require("scripts.gui")
 local observe = require("scripts.observe")
 local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
+local events = require("scripts.events")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -15,6 +16,8 @@ runner.register("pickup", require("scripts.actions.pickup"))
 local transfer = require("scripts.actions.transfer")
 runner.register("insert", transfer.insert)
 runner.register("take", transfer.take)
+runner.register("configure", require("scripts.actions.configure"))
+runner.register("set_research", require("scripts.actions.research"))
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",
@@ -27,6 +30,7 @@ run.set_interrupt(runner.interrupt)
 local function init()
   run.init()
   runner.init()
+  events.init()
   gui.ensure_all()
 end
 
@@ -65,16 +69,40 @@ script.on_event(defines.events.on_script_path_request_finished, runner.on_path)
 
 script.on_event(defines.events.on_entity_damaged, runner.on_damaged,
                 {{filter = "type", type = "character"}})
-script.on_event(defines.events.on_entity_died, runner.on_died,
-                {{filter = "type", type = "character"}})
+-- Unfiltered: the run's character dying interrupts the command (runner), the force's buildings
+-- dying are game events (events.lua). One handler per event, so both are called from here.
+script.on_event(defines.events.on_entity_died, function(ev)
+  runner.on_died(ev)
+  events.on_entity_died(ev)
+end)
 script.on_event(defines.events.on_player_died, runner.on_died)
 
+------------------------------------------------------------------------------ game events
+
+script.on_event(defines.events.on_research_finished, events.on_research_finished)
+script.on_event({defines.events.on_built_entity, defines.events.script_raised_built},
+                events.on_built)
+
 ------------------------------------------------------------------------------ RCON commands
+
+-- ap_poll / ap_status with game_events = true add `game_events` (what happened since the last such
+-- read: events.lua) and `game_events_dropped` (when the buffer overflowed), and clear them. Opt-in,
+-- so the daemon's own poll loop doesn't take the events meant for the tools. (ap_status's
+-- `events` is the command's own event list.)
+local function with_game_events(args, reply)
+  if args.game_events == true then
+    local player = runner.resolve()
+    local list, dropped = events.take(player)
+    reply.game_events = list
+    if dropped > 0 then reply.game_events_dropped = dropped end
+  end
+  return reply
+end
 
 bridge.register("ap_poll", function(args)
   run.note_poll()
   local r = run.current()
-  return {
+  return with_game_events(args, {
     state = r.state,
     run_id = r.run_id,
     objective = r.objective,
@@ -82,7 +110,7 @@ bridge.register("ap_poll", function(args)
     last_ended = r.last_ended,
     paused = game.tick_paused,
     tick = game.tick,
-  }
+  })
 end)
 
 bridge.register("ap_start", function(args)
@@ -92,6 +120,7 @@ bridge.register("ap_start", function(args)
     bridge.fail("no_run", "no requested run " .. run_id .. " (state " .. r.state .. ")")
   end
   runner.reset()
+  events.reset()
   return {paused = true}
 end)
 
@@ -152,6 +181,20 @@ bridge.register("ap_scan", function(args)
   return observe.scan(character, radius, types)
 end)
 
+-- {technology?}: the force's research (observe.research): current, progress, queue, what can be
+-- researched now; with technology, that one in detail.
+bridge.register("ap_research", function(args)
+  local name = args.technology
+  if name ~= nil and (type(name) ~= "string" or name == "") then
+    bridge.fail("bad_args", "technology must be a technology name")
+  end
+  local player, character = observed()
+  local force = (character or player).force
+  local out, why = observe.research(force, name)
+  if out == nil then bridge.fail("bad_args", why) end
+  return out
+end)
+
 local function args_table(args)
   local a = args.args
   if type(a) ~= "table" then bridge.fail("bad_args", "args must be an object") end
@@ -165,7 +208,7 @@ bridge.register("ap_act", function(args)
 end)
 
 bridge.register("ap_status", function(args)
-  return runner.status(bridge.string_arg(args, "command_id"))
+  return with_game_events(args, runner.status(bridge.string_arg(args, "command_id")))
 end)
 
 bridge.register("ap_yield", function(args)

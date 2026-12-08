@@ -19,7 +19,9 @@ STATUS = "status"
 YIELD = "yield"
 CONTINUE = "continue"
 CANCEL = "cancel"
-COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL)
+RESEARCH = "research"
+COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
+            RESEARCH)
 
 # ap_poll states.
 IDLE, REQUESTED, RUNNING, TAKE_BACK = "idle", "requested", "running", "take_back"
@@ -29,6 +31,7 @@ S_RUNNING, S_FINISHED, S_BLOCKED, S_INTERRUPTED, S_YIELDED = (
 # Action kinds in this plan.
 WALK_TO, MINE, CRAFT, PLACE, PICKUP = "walk_to", "mine", "craft", "place", "pickup"
 INSERT, TAKE = "insert", "take"
+CONFIGURE, SET_RESEARCH = "configure", "set_research"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
 BAD_REPLY = "bad_reply"

@@ -35,6 +35,7 @@
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
+local events = require("scripts.events")
 
 local place = {interrupt_on = {}}
 
@@ -190,7 +191,8 @@ local function build_as_player(ctx, item, name, pos, direction)
     cs.transfer_stack(stack)
     if p.can_build_from_cursor{position = pos, direction = direction} then
       local ok, err = pcall(function()
-        p.build_from_cursor{position = pos, direction = direction}
+        -- the build's on_built_entity is not repeated as a game event (events.lua)
+        events.own_build(function() p.build_from_cursor{position = pos, direction = direction} end)
       end)
       if not ok then log("[claude-autopilot] build_from_cursor failed: " .. tostring(err)) end
       built = ok
@@ -271,9 +273,11 @@ local function build(ctx, player_ok)
   if report.path == nil then
     report.path = "fallback"
     report.path_reason = path_refusal
-    entity = surface.create_entity{name = name, position = pos, direction = direction,
+    entity = events.own_build(function()
+      return surface.create_entity{name = name, position = pos, direction = direction,
                                    force = c.force, raise_built = true,
                                    fast_replace = old ~= nil, character = c}
+    end)
     if entity == nil then
       return blocked(slot, "cannot_place", name .. " could not be created there")
     end

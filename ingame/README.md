@@ -89,6 +89,9 @@ one JSON line each:
   (shore spots where an offshore pump passes the manual check, per direction)
 - `dev_run_ticks {ticks}` → unpauses for `ticks` game ticks, then pauses again (smelting between
   commands; there is no `wait` action yet); returns `{tick, until}` at once, poll `dev_ping`
+- `dev_research {technology, researched?=true}` → completes (or un-researches) a technology at once
+  (raises on_research_finished); returns the current research and queue
+- `dev_kill {unit_number}` → the building dies (`entity.die()`: on_entity_died fires)
 - `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
   spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
 

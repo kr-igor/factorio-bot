@@ -11,8 +11,8 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "craft", "place", "pickup",
-             "insert", "take",
+ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "pickup",
+             "insert", "take", "configure", "set_research",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
 
@@ -552,6 +552,142 @@ async def test_take_partial_short_passes_through(tools, fake_game):
     assert r["status"] == "finished" and r["report"]["short_reason"] == "full"
     assert r["report"]["stayed"] == {"iron-plate": 10}
     assert fake_game.acts == [("take", {"unit_number": 103})]
+
+
+# ------------------------------------------------------------------ configure / research
+
+async def test_configure_set_research_research_schemas(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    cf = listed["configure"].input_schema
+    assert set(cf["required"]) == {"unit_number", "why"}
+    assert set(cf["properties"]) == {"unit_number", "why", "recipe", "rotate"}
+    assert "Furnaces" in listed["configure"].description
+    sr = listed["set_research"].input_schema
+    assert set(sr["required"]) == {"why"}
+    assert set(sr["properties"]) == {"why", "technology", "queue"}
+    rs = listed["research"].input_schema
+    assert rs.get("required", []) == [] and set(rs["properties"]) == {"technology"}
+
+
+@pytest.mark.parametrize("args", [
+    {"unit_number": 103, "recipe": "iron-gear-wheel"},                   # no why
+    {"unit_number": 103, "why": "w"},                                    # nothing to do
+    {"recipe": "iron-gear-wheel", "why": "w"},
+    {"unit_number": "103", "recipe": "iron-gear-wheel", "why": "w"},
+    {"unit_number": 103, "recipe": "Iron Gear", "why": "w"},
+    {"unit_number": 103, "recipe": 5, "why": "w"},
+    {"unit_number": 103, "rotate": "left", "why": "w"},
+    {"unit_number": 103, "rotate": "CW", "why": "w"},
+    {"unit_number": 103, "rotate": "cw", "why": "w", "direction": "north"},
+])
+async def test_configure_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("configure", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+
+
+async def test_configure_recipe_and_rotate_round_trip(tools, fake_game, run):
+    fake_game.set_outcome("configure", "finished", None, ticks=0)
+    fake_game.entities.append({"unit_number": 120, "name": "assembling-machine-1",
+                               "type": "assembling-machine", "position": {"x": 2, "y": 2},
+                               "recipe": "iron-gear-wheel",
+                               "contents": {"input": {"iron-plate": 6}}})
+    r = await tools.call("configure", {"unit_number": 120, "recipe": "copper-cable",
+                                       "rotate": "cw", "why": "make cables for circuits"})
+    assert r["status"] == "finished", r
+    assert r["report"]["returned"] == {"iron-plate": 6}
+    assert r["report"]["entity"]["recipe"] == "copper-cable"
+    assert r["report"]["entity"]["direction"] == "east"
+    assert fake_game.acts == [("configure", {"unit_number": 120, "recipe": "copper-cable",
+                                             "rotate": "cw"})]
+    assert _tool_calls(run)[-1]["why"] == "make cables for circuits"
+
+
+@pytest.mark.parametrize("reason", ["out_of_reach", "recipe_unavailable", "inventory_full",
+                                    "cannot_rotate"])
+async def test_configure_blocked_reasons_pass_through(tools, fake_game, reason):
+    fake_game.set_outcome("configure", "blocked", reason, ticks=0,
+                          report={"detail": "why", "ticks": 0})
+    r = await tools.call("configure", {"unit_number": 103, "rotate": "ccw", "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", reason) and r["report"]["detail"] == "why"
+
+
+@pytest.mark.parametrize("args", [
+    {"technology": "automation"},                                        # no why
+    {"why": "w"},
+    {"technology": "automation", "queue": ["automation"], "why": "w"},
+    {"technology": "Automation", "why": "w"},
+    {"technology": 3, "why": "w"},
+    {"queue": "automation", "why": "w"},
+    {"queue": ["automation", "automation"], "why": "w"},
+    {"queue": ["a", "b", "c", "d", "e", "f", "g", "h"], "why": "w"},
+    {"queue": ["automation", 7], "why": "w"},
+])
+async def test_set_research_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("set_research", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+
+
+async def test_set_research_technology_and_queue(tools, fake_game, run):
+    fake_game.set_outcome("set_research", "finished", None, ticks=0)
+    r = await tools.call("set_research", {"technology": "automation", "why": "assemblers"})
+    assert r["status"] == "finished" and r["report"]["current"] == "automation"
+    assert r["report"]["queue"] == ["automation"]
+    r = await tools.call("set_research", {"queue": [], "why": "stop research"})
+    assert r["status"] == "finished" and r["report"]["queue"] == []  # {} from the game -> []
+    assert fake_game.acts == [("set_research", {"technology": "automation"}),
+                              ("set_research", {"queue": []})]
+
+
+async def test_set_research_prerequisites_missing_passes_through(tools, fake_game):
+    fake_game.set_outcome("set_research", "blocked", "prerequisites_missing", ticks=0,
+                          report={"missing": ["automation-science-pack"], "queue": {},
+                                  "detail": "needs", "ticks": 0})
+    r = await tools.call("set_research", {"technology": "automation", "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", "prerequisites_missing")
+    assert r["report"]["missing"] == ["automation-science-pack"] and r["report"]["queue"] == []
+
+
+async def test_research_observation(tools, fake_game, run):
+    r = await tools.call("research")
+    assert r["status"] == "ok" and r["queue"] == [] and "current" not in r
+    assert [t["name"] for t in r["available"]] == ["electronics", "steam-power"]
+    fake_game.research_queue = ["automation"]
+    r = await tools.call("research", {"technology": "automation"})
+    assert r["current"] == "automation" and r["technology"]["prerequisites"] == []
+    assert r["technology"]["unlocks"] == []
+    r = await tools.call("research", {"technology": "Bad Name"})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert [c["tool"] for c in _tool_calls(run)][-3:] == ["research"] * 3
+    assert _tool_calls(run)[-1]["why"] is None
+
+
+async def test_game_events_are_attached_to_the_next_result_once(tools, fake_game):
+    fake_game.set_outcome("insert", "finished", None, ticks=0)
+    fake_game.game_events = [{"event": "research_finished", "technology": "automation",
+                              "tick": 1000}]
+    fake_game.game_events_dropped = 2
+    r = await tools.call("insert", {"unit_number": 103, "item": "wood", "count": 1, "why": "w"})
+    assert r["game_events"] == {"events": [{"event": "research_finished",
+                                            "technology": "automation", "tick": 1000}],
+                                "dropped": 2}
+    r = await tools.call("observe_self")
+    assert "game_events" not in r
+    r = await tools.call("insert", {"unit_number": 103, "item": "wood", "count": 1, "why": "w"})
+    assert "game_events" not in r
+
+
+async def test_game_events_reach_observations_after_an_action(tools, fake_game):
+    """Events arriving with an action's last status are attached to that action's result; a
+    poll by the daemon (no game_events flag) never takes them."""
+    fake_game.game_events = [{"event": "destroyed", "name": "stone-furnace", "tick": 5}]
+    assert "game_events" not in fake_game._cmd_poll({})
+    r = await tools.call("walk_to", {"x": 1, "y": 1, "why": "w"})
+    assert r["game_events"]["events"][0]["event"] == "destroyed"
+    assert any('"game_events":true' in line for line in fake_game.received)
 
 
 # ------------------------------------------------------------------ RCON trouble

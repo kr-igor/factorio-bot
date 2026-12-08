@@ -40,6 +40,8 @@ defines = {
   events = {},
   controllers = { ghost = 0, character = 1, god = 2, editor = 4, cutscene = 6, spectator = 5,
                   remote = 7 },
+  alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
+                 no_material_for_construction = 3, custom = 4 },
 }
 """
 
@@ -114,7 +116,8 @@ def require_mod(lua):
 # control.lua index a nil id, which the fake script.on_event rejects.
 FAKE_EVENTS = ["on_tick", "on_gui_click", "on_player_created", "on_player_joined_game",
                "on_player_removed", "on_script_path_request_finished", "on_entity_damaged",
-               "on_entity_died", "on_player_died"]
+               "on_entity_died", "on_player_died", "on_research_finished", "on_built_entity",
+               "script_raised_built"]
 
 FAKE_GAME_API = r"""
 fake = { commands = {}, events = {}, rcon_out = {}, logs = {}, interfaces = {} }
@@ -330,10 +333,14 @@ FAKE_WORLD = r"""
 world = { entities = {}, next_unit = 500, path_requests = {}, next_path_id = 1, frozen = false,
           select_mode = "assign", mining_ticks = 30, player_input = nil, positions = {} }
 
-local function copy(t)
+-- a deep copy (tables reached again, e.g. a force and its technologies, are shared, not looped)
+local function copy(t, seen)
   if type(t) ~= "table" then return t end
+  seen = seen or {}
+  if seen[t] then return seen[t] end
   local o = {}
-  for k, v in pairs(t) do o[k] = copy(v) end
+  seen[t] = o
+  for k, v in pairs(t) do o[k] = copy(v, seen) end
   return o
 end
 
@@ -361,6 +368,9 @@ INVENTORY_LAYOUT = {
   ["mining-drill"] = { names = { "fuel", "mining_drill_modules" }, slots = { 1, 0 },
                        accepts = { fuel } },
   container = { names = { "chest" }, slots = { 16 }, accepts = { anything } },
+  -- accepts for an assembler: its recipe's ingredients (set per entity in add_entity)
+  ["assembling-machine"] = { names = { "crafter_input", "crafter_output", "crafter_modules",
+                                       "crafter_trash" }, slots = { 2, 1, 0, 0 } },
 }
 
 function world.add_entity(spec)
@@ -377,6 +387,7 @@ function world.add_entity(spec)
   local proto = prototypes.entity[spec.name] or {}
   e.prototype = { name = spec.name, type = spec.type,
                   fast_replaceable_group = proto.fast_replaceable_group,
+                  crafting_categories = proto.crafting_categories,
                   mineable_properties = { minable = spec.proto_minable ~= false,
                                           products = products } }
   if spec.stack then
@@ -413,6 +424,7 @@ function world.add_entity(spec)
     return 0
   end
   e.destroy = function() e.valid = false end
+  world.attach_machine(e, spec)
   world.entities[#world.entities + 1] = e
   return e
 end
@@ -514,6 +526,9 @@ world.recipes = {
                                    ["stone-furnace"] = 1 }, "burner-mining-drill"),
   ["copper-cable"] = R(0.5, { ["copper-plate"] = 1 }, "copper-cable", 2),
   ["iron-plate"] = R(3.2, { ["iron-ore"] = 1 }, "iron-plate", 1, { "smelting" }),
+  ["electronic-circuit"] = R(0.5, { ["iron-plate"] = 1, ["copper-cable"] = 3 },
+                             "electronic-circuit", 1, { "crafting" }, false),
+  ["pipe"] = R(0.5, { ["iron-plate"] = 1 }, "pipe"),
   ["assembling-machine-1"] = R(0.5, { ["iron-gear-wheel"] = 5, ["iron-plate"] = 9 },
                                "assembling-machine-1", 1, { "crafting" }, false),
 }
@@ -522,6 +537,149 @@ for name, r in pairs(world.recipes) do
   r.prototype = { main_product = r.products[1], hidden_from_player_crafting = false }
 end
 world.force = { name = "player", recipes = world.recipes, manual_crafting_speed_modifier = 0 }
+
+-- Rotation as measured on 2.1.25: entity.rotatable is true for an assembler and a furnace, but
+-- their rotate returns false (no fluid boxes); inserters, drills, belts turn by 4 (of 16) per step.
+-- A chest is not rotatable. Assumed (not measured: no player on the test server): rotate with
+-- by_player refuses while the game is paused, like build_from_cursor (configure turns in the
+-- command's first tick when a player is attached). world.rotate_calls keeps every call.
+local TURNS = { inserter = true, ["mining-drill"] = true, ["transport-belt"] = true,
+                boiler = true, ["offshore-pump"] = true }
+world.rotate_calls = {}
+-- set_recipe / get_recipe on assembling machines as measured on 2.1.25: set_recipe checks nothing
+-- (any recipe name, even a smelting one), removes the machine's output and the input items the new
+-- recipe doesn't use and returns them as {name, quality, count} (input items it uses stay); its
+-- input then takes only the new recipe's ingredients.
+function world.attach_machine(e, spec)
+  e.rotatable = spec.type ~= "container"
+  e.rotate = function(opts)
+    opts = opts or {}
+    world.rotate_calls[#world.rotate_calls + 1] = { unit = e.unit_number, reverse = opts.reverse,
+                                                    by_player = opts.by_player,
+                                                    paused = game.tick_paused }
+    if opts.by_player ~= nil and game.tick_paused then return false end
+    if not TURNS[e.type] then return false end
+    e.direction = (e.direction + (opts.reverse and 12 or 4)) % 16
+    return true
+  end
+  if e.type ~= "assembling-machine" then return end
+  e.recipe = spec.recipe
+  e.get_recipe = function()
+    if e.recipe == nil then return nil end
+    return world.recipes[e.recipe]
+  end
+  e.inventories[1].accepts = function(name)
+    local r = e.recipe and world.recipes[e.recipe]
+    for _, ing in ipairs(r and r.ingredients or {}) do
+      if ing.name == name then return true end
+    end
+    return false
+  end
+  e.set_recipe = function(name)
+    local back, uses = {}, {}
+    local r = world.recipes[name]
+    for _, ing in ipairs(r and r.ingredients or {}) do uses[ing.name] = true end
+    for i = 1, 2 do
+      local keep = {}
+      for item, n in pairs(e.inventories[i].items) do
+        if i == 1 and uses[item] then
+          keep[item] = n
+        else
+          back[#back + 1] = { name = item, quality = "normal", count = n }
+        end
+      end
+      e.inventories[i].items = keep
+    end
+    e.recipe = name
+    return back
+  end
+end
+
+-- Technologies and the research queue as measured on 2.1.25: a technology can be queued when its
+-- prerequisites are researched or queued earlier; research_queue assignment silently drops the
+-- others (and researched / trigger technologies) and keeps at most 7; an unknown name is an
+-- error; the first entry is current_research.
+local function T(name, prereqs, opts)
+  opts = opts or {}
+  return { name = name, researched = opts.researched or false, enabled = opts.enabled ~= false,
+           prereq_names = prereqs,
+           prototype = { hidden = opts.hidden or false, research_trigger = opts.trigger,
+                         effects = opts.effects or {} },
+           research_unit_ingredients = opts.trigger and {} or
+             { { type = "item", name = "automation-science-pack", amount = 1 } },
+           research_unit_count = opts.count or 10, research_unit_energy = opts.energy or 600 }
+end
+world.technologies = {}
+for _, t in ipairs({
+  T("electronics", {}, { trigger = { type = "craft-item", item = { name = "copper-plate" },
+                                     count = 10 } }),
+  T("steam-power", {}, { trigger = { type = "craft-item", item = { name = "iron-plate" },
+                                     count = 50 } }),
+  T("automation-science-pack", { "steam-power", "electronics" },
+    { trigger = { type = "craft-item", item = { name = "lab" }, count = 1 } }),
+  T("automation", { "automation-science-pack" },
+    { effects = { { type = "unlock-recipe", recipe = "assembling-machine-1" } } }),
+  T("logistics", { "automation-science-pack" }, { count = 20, energy = 900 }),
+  T("military", { "automation-science-pack" }),
+  T("physical-projectile-damage-1", { "military" }),
+  T("fast-inserter", { "automation-science-pack" }),
+  T("turrets", { "automation-science-pack" }),
+  T("stone-wall", { "automation-science-pack" }),
+  T("optics", { "automation-science-pack" }),
+  T("secret", {}, { enabled = false }),
+}) do
+  world.technologies[t.name] = t
+  t.force = world.force
+end
+for _, t in pairs(world.technologies) do
+  t.prerequisites = {}
+  for _, p in ipairs(t.prereq_names) do t.prerequisites[p] = world.technologies[p] end
+end
+world.queue = {}
+world.research_progress = 0
+local function queueable(t, earlier)
+  if t.researched or not t.enabled or t.prototype.research_trigger then return false end
+  for name, p in pairs(t.prerequisites) do
+    if not p.researched and not earlier[name] then return false end
+  end
+  return true
+end
+world.force.technologies = world.technologies
+setmetatable(world.force, {
+  __index = function(t, k)
+    if k == "research_queue" then
+      local out = {}
+      for i, n in ipairs(world.queue) do out[i] = world.technologies[n] end
+      return out
+    end
+    if k == "current_research" then
+      return world.queue[1] and world.technologies[world.queue[1]] or nil
+    end
+    if k == "research_progress" then return world.research_progress end
+    return nil
+  end,
+  __newindex = function(t, k, v)
+    if k == "research_queue" then
+      world.queue_sets = (world.queue_sets or 0) + 1
+      local new, earlier = {}, {}
+      for _, x in ipairs(v) do
+        local name = type(x) == "table" and x.name or x
+        local tech = world.technologies[name]
+        if tech == nil then error("Unknown technology name: " .. tostring(name)) end
+        if #new < 7 and not earlier[name] and queueable(tech, earlier) then
+          new[#new + 1] = name
+          earlier[name] = true
+        end
+      end
+      if world.queue_keeps_only then  -- a game that takes less than asked (test knob)
+        while #new > world.queue_keeps_only do table.remove(new) end
+      end
+      world.queue = new
+    else
+      rawset(t, k, v)
+    end
+  end,
+})
 
 function world.attach_crafting(raw)
   raw.crafting_queue_raw = {}
@@ -881,6 +1039,12 @@ world.surface = {
   end,
 }
 world.place_checks = {}
+world.spilled = {}
+-- surface.spill_item_stack{position, stack, ...}: the items go on the ground (kept in world.spilled)
+world.surface.spill_item_stack = function(spec)
+  world.spilled[#world.spilled + 1] = copy(spec)
+  return {}
+end
 world.creates = {}
 world.built_events = {}
 
@@ -930,7 +1094,15 @@ function world.build(name, pos, dir, fast_replace, character, event)
   local e = world.add_entity({ name = name, type = proto.type, x = pos.x, y = pos.y,
                                direction = dir, unit_number = world.next_unit,
                                half = cb.right_bottom.x })
-  if event then world.built_events[#world.built_events + 1] = { event = event, entity = e } end
+  if event then
+    world.built_events[#world.built_events + 1] = { event = event, entity = e }
+    -- the game raises the build event inside the call (synchronously)
+    local handler = fake and fake.events[event]
+    if handler then
+      handler({ name = event, tick = game.tick, entity = e,
+                player_index = event == "on_built_entity" and 1 or nil })
+    end
+  end
   return e
 end
 
@@ -1038,6 +1210,13 @@ prototypes = { entity = {
   ["character"] = proto("character", 1, 1, { -0.2, -0.2 }, { 0.2, 0.2 }),
 }, item = {} }
 for name, p in pairs(prototypes.entity) do p.name = name end
+prototypes.entity["assembling-machine-1"] = proto("assembling-machine", 3, 3, { -1.2, -1.2 },
+                                                 { 1.2, 1.2 })
+prototypes.entity["assembling-machine-1"].crafting_categories = { crafting = true,
+                                                                  ["advanced-crafting"] = true }
+prototypes.entity["burner-inserter"] = proto("inserter", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 })
+prototypes.entity["assembling-machine-1"].name = "assembling-machine-1"
+prototypes.entity["burner-inserter"].name = "burner-inserter"
 prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
 prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
 for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",
@@ -1047,7 +1226,9 @@ for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "
   ep.items_to_place_this = { { name = n, count = 1 } }
 end
 for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wood = 100,
-                          stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1 }) do
+                          stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1,
+                          ["copper-plate"] = 100, ["copper-cable"] = 200, ["electronic-circuit"] = 200,
+                          pipe = 100 }) do
   prototypes.item[name] = { name = name, stack_size = size }
 end
 """

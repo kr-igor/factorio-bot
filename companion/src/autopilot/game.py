@@ -31,7 +31,15 @@ def error_result(reason: str, detail: str = "") -> dict[str, Any]:
     return {"status": "error", "reason": reason, "detail": detail}
 
 
+MAX_PENDING_EVENTS = 100
+
+
 class GameClient:
+    """`status` asks the mod for its game events (ap_status {game_events: true}: what happened in
+    the world since the last such read, cleared on read; the daemon's poll never asks, so it
+    doesn't take them) and keeps them until `take_events` (the tools attach them to the next tool
+    result)."""
+
     def __init__(self, client: protocol.CommandClient, *, poll_interval_s: float = 0.25,
                  give_up_s: float = 5.0, clock=time.monotonic):
         self.client = client
@@ -41,6 +49,8 @@ class GameClient:
         self.last_tick: int | None = None
         self.tick_updates = 0  # bumped whenever a reply carried a tick
         self.current_command_id: str | None = None  # the last command this client started
+        self.pending_events: list[dict] = []
+        self.events_dropped = 0  # events the mod or this client could not keep
 
     async def _call(self, name: str, args: dict) -> dict[str, Any]:
         reply = await protocol.call(self.client, name, args)
@@ -49,6 +59,31 @@ class GameClient:
             self.last_tick = tick
             self.tick_updates += 1
         return reply
+
+    def _keep_events(self, reply: dict) -> dict:
+        """Move the reply's game_events (and game_events_dropped) into pending_events."""
+        events = reply.pop("game_events", None)
+        dropped = reply.pop("game_events_dropped", 0)
+        if isinstance(dropped, int) and not isinstance(dropped, bool):
+            self.events_dropped += dropped
+        if isinstance(events, list):
+            for e in events:
+                if len(self.pending_events) >= MAX_PENDING_EVENTS:
+                    self.events_dropped += 1
+                elif isinstance(e, dict):
+                    self.pending_events.append(e)
+        return reply
+
+    def take_events(self) -> dict | None:
+        """The game events kept since the last call ({"events": [...], "dropped": n?}), cleared;
+        None when there are none."""
+        if not self.pending_events and not self.events_dropped:
+            return None
+        out: dict[str, Any] = {"events": self.pending_events}
+        if self.events_dropped:
+            out["dropped"] = self.events_dropped
+        self.pending_events, self.events_dropped = [], 0
+        return out
 
     async def poll(self) -> dict:
         return await self._call(protocol.POLL, {})
@@ -85,7 +120,16 @@ class GameClient:
         return command_id
 
     async def status(self, command_id: str) -> dict:
-        return await self._call(protocol.STATUS, {"command_id": command_id})
+        return self._keep_events(await self._call(
+            protocol.STATUS, {"command_id": command_id, "game_events": True}))
+
+    async def research(self, technology: str | None = None) -> dict:
+        args = {} if technology is None else {"technology": technology}
+        reply = _lists(await self._call(protocol.RESEARCH, args), "queue", "available")
+        tech = reply.get("technology")
+        if isinstance(tech, dict):
+            _lists(tech, "prerequisites", "unlocks")
+        return reply
 
     async def yield_(self, command_id: str) -> dict:
         return await self._call(protocol.YIELD, {"command_id": command_id})
