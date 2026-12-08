@@ -142,30 +142,97 @@ No launcher flag had to change. This smoke run inherited the developer's Claude 
 variables (it was started from inside Claude Code) and still worked; the launcher now strips them
 (see the env note above), which only makes the child look like one started from a plain terminal.
 
+## Game checks
+
+Run on 2026-12-08 against Factorio **2.1.25** (Space Age, macOS, Steam), client-hosted game
+with RCON from `config.ini`, using `spike/guided_check.py`. Raw replies:
+`spike/results/checklist-20261208-115221.json` (full run) and `checklist-20261208-115147.json`
+(aborted first run).
+
+### 0. RCON reply framing (found during setup)
+
+Observed: Factorio **does not echo** the empty type-0 end-marker packet. Replies arrive in
+one packet within ~0.15 s; waiting for the echo costs the full timeout on every call.
+**Change:** a reply is complete when no further packet arrives within a short quiet period
+after the first reply packet (`spike/probe.py` does this with 0.15 s). The companion's
+`RconClient._read_reply` must do the same.
+
 ## 1. RCON while paused
 
-Observed: pending player
+Observed: as expected. `spike_pause` → two `spike_tick` replies both at tick 8941 with
+`tick_paused:true`, prompt replies (~0.17 s); after `spike_unpause` the tick advanced. (Run 1:
+same, at 6864.) The pause was too short to see on screen; a 5-second visual re-check is
+optional and doesn't change the conclusion.
 
 ## 2. Walking state against the attached player
 
-Observed: pending player
+Observed:
+- (a) set once: the game resets it. `walking:true` on 1 tick only, moved 0.15 tiles, then
+  stopped. Confirms the design: the mod must re-assert `walking_state` every tick.
+- (b) re-asserted every tick: full walking speed (0.149 tiles/tick) for 14 ticks, then the
+  character stopped dead with `walking:true` still set — blocked by an obstacle to the north.
+  Re-asserting works; it also shows stuck detection is needed (walking state set, no progress).
+- (c) re-asserted while the player held D: **the mod wins**. Moved north 17.2 tiles in 120
+  ticks with only 0.39 tiles of drift east. The player's own keys therefore do not fight the
+  mod; they must be caught as Take back through the custom inputs (item 5), which works.
+- The `walking_state` read back immediately after setting it (inside the RCON command, between
+  ticks) shows the previous state; the set takes effect on the next tick. Don't rely on read-back.
 
 ## 3. Mining state
 
-Observed: pending player
+Observed:
+- (a) set once: reset by the game after 1 tick; no progress. Re-assert every tick.
+- (b) re-asserted every tick with `update_selected_entity(position)`: mining progressed at
+  ~0.015/tick (≈66 ticks per tree, normal hand speed), +4 wood per tree. **But the first tree
+  that fell was not the target** — the target stayed valid and a second cycle began on it.
+  `update_selected_entity(target position)` selected a neighbouring, overlapping tree.
+- (c) with `select:false` (no selection): `mining:true` every tick but **zero progress**.
+  Mining needs `player.selected` to be the target.
+- (c) on the character entity (with selection): mining works the same; it finished the target
+  from (b) after 13 ticks — **mining progress carries over** between commands on the same
+  entity.
+- **Change:** `mine` must check every tick that `player.selected` is exactly the target (try
+  the target's position, then points inside its selection box), and end `blocked`,
+  reason `cannot_select`, if it can't; finish only when the target itself is gone.
 
 ## 4. Build from cursor enforces reach and consumes the item
 
-Observed: pending player
+Observed: as expected, with one detail.
+- 5 tiles: `can_place_entity` and `can_build_from_cursor` true, chest built, exactly 1
+  consumed, cursor emptied back to inventory.
+- 30 tiles: `can_place_entity` and `can_build_from_cursor` false, nothing built, 0 consumed.
+  **`build_from_cursor` raised no error** — it silently did nothing. The mod must check
+  `can_build_from_cursor` first and confirm the entity exists afterwards, reporting
+  `out_of_reach` / `cannot_place` itself.
+- Player confirmed one chest at 5 tiles, none at 30.
 
 ## 5. Linked custom inputs fire
 
-Observed: pending player
+Observed: they fire, **including while paused**.
+- Running: move-up/down/left, mine and shoot seen in the item's window; move-right and build
+  were seen earlier in the session (items 2 and 4), so all seven linked inputs fire.
+- Paused: move-up, build and mine all logged, all at the paused tick. Take back via the
+  player's own keys works while the game is paused for Claude's thinking.
 
 ## 6. Chat guard
 
-Observed: pending player
+Observed: as expected. Typed in chat: `player_index_is_nil:false`. Via RCON:
+`player_index_is_nil:true`, no `player_index`. No achievement warning reported.
 
 ## 7. Commands issued while paused do not advance the game
 
-Observed: pending player
+Observed: as expected. `spike_walk_hold` while paused replied `tick_paused:true`; the log then
+held only `task_start`, the tick stayed at 31057. After unpause: 60 ticks of walking at full
+speed (8.76 tiles north), then `task_end`.
+
+## Design changes
+
+None to the design's approach: every risky assumption holds on 2.1.25. Changes to the plan:
+- Companion RCON client: end of reply by quiet period, not end-marker echo (item 0).
+- `mine` (action runner task): require `player.selected == target` each tick, `cannot_select`
+  otherwise; expect progress to carry over between commands (item 3).
+- `walk_to`: stuck detection is required in practice (item 2b), as planned.
+- Build actions (next stage): `build_from_cursor` fails silently out of reach; check first and
+  verify after (item 4).
+- Target is Factorio 2.1 (mods declare `factorio_version: "2.1"`; 2.1 adds the built-in
+  `recycler` mod and moved `mining_progress` onto LuaControl).
