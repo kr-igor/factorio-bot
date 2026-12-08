@@ -37,3 +37,9 @@ def test_env_overrides(monkeypatch, tmp_path):
 def test_settings_are_mutable_for_tests(settings):
     settings.action_cap_s = 0.3
     assert settings.action_cap_s == 0.3
+
+
+def test_unreachable_give_up_setting(monkeypatch):
+    assert Settings.from_env().unreachable_give_up_s == 5.0
+    monkeypatch.setenv("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "2.5")
+    assert Settings.from_env().unreachable_give_up_s == 2.5

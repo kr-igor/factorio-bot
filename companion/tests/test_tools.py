@@ -1,0 +1,332 @@
+"""MCP game tools, called through the SDK's in-process client against FakeGame."""
+import asyncio
+import json
+import math
+import time
+
+import pytest
+
+from autopilot.game import GameClient
+from autopilot.rcon import RconClient
+from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
+from fake_game import PASSWORD
+
+ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "continue_command", "cancel",
+             "notes_read", "notes_write"}
+
+
+def _tool_calls(run):
+    return [e for e in run.timeline_entries() if e["kind"] == "tool_call"]
+
+
+# ------------------------------------------------------------------ listing
+
+async def test_lists_exactly_the_game_tools_with_closed_schemas(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | {
+        "notes_read", "notes_write"}
+    for t in listed.values():
+        assert t.description and t.input_schema.get("additionalProperties") is False
+    walk = listed["walk_to"].input_schema
+    assert set(walk["required"]) == {"x", "y", "why"}
+    assert walk["properties"]["x"]["type"] == "number"
+    assert "why" in listed["mine"].input_schema["required"]
+    assert listed["observe_self"].input_schema.get("required", []) == []
+
+
+def test_cap_must_stay_below_claude_code_tool_timeout(game, run, settings):
+    settings.action_cap_s = 600
+    with pytest.raises(ValueError, match="MCP_TOOL_TIMEOUT"):
+        build_server(game, run, settings)
+
+
+# ------------------------------------------------------------------ garbage from Claude
+
+async def test_walk_to_blank_why_rejected_and_game_untouched(tools, fake_game, run):
+    received = len(fake_game.received)
+    r = await tools.call("walk_to", {"x": 1, "y": 1, "why": "   "})
+    assert r["status"] == "error" and r["reason"] == "why_required"
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "walk_to" and e["result"]["reason"] == "why_required"
+
+
+@pytest.mark.parametrize("why", [None, 5, ""])
+async def test_missing_or_non_string_why_rejected(tools, fake_game, why):
+    args = {"x": 1, "y": 1} if why is None else {"x": 1, "y": 1, "why": why}
+    r = await tools.call("walk_to", args)
+    assert r["status"] == "error" and r["reason"] in ("why_required", "bad_args")
+    assert fake_game.acts == []
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("x", ["5", "5.0", "abc", True, None, [1], {"v": 1}])
+async def test_string_coordinates_rejected(tools, fake_game, run, x, mode):
+    received = len(fake_game.received)
+    result = await tools.raw("walk_to", {"x": x, "y": 0, "why": "w"}, mode=mode)
+    r = json.loads(result.content[0].text)
+    assert r["status"] == "error" and r["reason"] == "bad_args" and "x" in r["detail"]
+    assert result.is_error is True
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["args"]["x"] == x  # the raw value is what's recorded
+
+
+async def test_non_finite_coordinates_rejected(game, run, settings, live_run, fake_game):
+    # JSON has no NaN/inf, so check the dispatcher directly (Python callers can send them).
+    server = build_server(game, run, settings)
+    for bad in (math.nan, math.inf, -math.inf):
+        r = await server.dispatch("walk_to", {"x": bad, "y": 0, "why": "w"})
+        assert r["reason"] == "bad_args"
+    assert fake_game.acts == []
+
+
+async def test_unknown_arguments_rejected(tools, fake_game, run):
+    r = await tools.call("walk_to", {"x": 1, "y": 1, "why": "w", "speed": 9})
+    assert r["status"] == "error" and r["reason"] == "bad_args" and "speed" in r["detail"]
+    assert fake_game.acts == []
+    r = await tools.call("observe_self", {"verbose": True})
+    assert r["reason"] == "bad_args" and "verbose" in r["detail"]
+    assert [e["tool"] for e in _tool_calls(run)] == ["walk_to", "observe_self"]
+
+
+@pytest.mark.parametrize("args", [
+    {"why": "w"},                                             # nothing to mine
+    {"why": "w", "x": 1, "y": 2},                             # name missing
+    {"why": "w", "unit_number": 101, "x": 1, "y": 2, "name": "tree-01"},  # both forms
+    {"why": "w", "unit_number": "101"},
+    {"why": "w", "unit_number": 0},
+    {"why": "w", "unit_number": 1.5},
+    {"why": "w", "unit_number": True},
+    {"why": "w", "unit_number": 101, "count": 0},
+    {"why": "w", "unit_number": 101, "count": -1},
+    {"why": "w", "unit_number": 101, "count": "2"},
+    {"why": "w", "x": "1", "y": 2, "name": "iron-ore"},
+    {"why": "w", "x": 1, "y": 2, "name": "  "},
+])
+async def test_mine_bad_args(tools, fake_game, args):
+    r = await tools.call("mine", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
+
+
+@pytest.mark.parametrize("radius", [0, 65, "32", 32.5, True, -1])
+async def test_scan_bad_radius(tools, fake_game, radius):
+    received = len(fake_game.received)
+    r = await tools.call("scan", {"radius": radius})
+    assert r["reason"] == "bad_args"
+    assert len(fake_game.received) == received
+
+
+async def test_mine_entity_that_no_longer_exists(tools, fake_game, run):
+    fake_game.raw_reply_override = (
+        '{"ok":false,"error":"bad_args","detail":"no entity with unit_number 999"}')
+    r = await tools.call("mine", {"unit_number": 999, "why": "wood"})
+    assert r == {"status": "error", "reason": "bad_args",
+                 "detail": "no entity with unit_number 999"}
+    assert fake_game.acts == []
+    assert _tool_calls(run)[-1]["result"]["reason"] == "bad_args"
+
+
+# ------------------------------------------------------------------ actions
+
+async def test_walk_to_records_timeline(tools, fake_game, run):
+    fake_game.set_walk_outcome("finished", None, ticks=90)
+    tick0 = fake_game.tick
+    await tools.call("observe_self")  # learn the tick
+    r = await tools.call("walk_to", {"x": 5, "y": 0, "why": "reach the tree"})
+    assert r["status"] == "finished" and r["tick"] == tick0 + 90
+    assert set(r) >= {"status", "reason", "report", "events", "tick"}
+    assert fake_game.acts == [("walk_to", {"x": 5, "y": 0})]
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "walk_to" and e["why"] == "reach the tree"
+    assert e["result"]["status"] == "finished"
+    assert e["args"] == {"x": 5, "y": 0, "why": "reach the tree"}
+    assert e["tick_before"] == tick0 and e["tick_after"] == tick0 + 90
+    assert e["duration_s"] >= 0
+
+
+async def test_mine_by_unit_number_and_by_position(tools, fake_game):
+    r = await tools.call("mine", {"unit_number": 101, "why": "wood"})
+    assert r["status"] == "finished"
+    r = await tools.call("mine", {"x": 3, "y": 4.5, "name": "iron-ore", "count": 5,
+                                  "why": "plates"})
+    assert r["status"] == "finished"
+    assert fake_game.acts == [("mine", {"unit_number": 101}),
+                              ("mine", {"x": 3, "y": 4.5, "name": "iron-ore", "count": 5})]
+
+
+async def test_blocked_is_reported(tools, fake_game):
+    fake_game.set_walk_outcome("blocked", "no_path", ticks=1)
+    r = await tools.call("walk_to", {"x": 5, "y": 0, "why": "into the lake"})
+    assert (r["status"], r["reason"]) == ("blocked", "no_path")
+
+
+async def test_cap_yields(tools, fake_game, settings):
+    settings.action_cap_s = 0.3
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    t0 = time.monotonic()
+    r = await tools.call("walk_to", {"x": 500, "y": 0, "why": "far"})
+    assert r["status"] == "yielded" and fake_game.paused
+    assert time.monotonic() - t0 < 2
+
+
+async def test_continue_command_resumes_after_cap(tools, fake_game, settings, run):
+    settings.action_cap_s = 0.2
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    assert (await tools.call("walk_to", {"x": 500, "y": 0, "why": "far"}))["status"] == "yielded"
+    task = asyncio.create_task(tools.call("continue_command", {"why": "keep going"}))
+    await asyncio.sleep(0.1)
+    assert not fake_game.paused
+    r = await task
+    assert r["status"] == "yielded"
+    assert any(e["event"] == "continued" for e in r["events"])
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "continue_command" and e["why"] == "keep going"
+
+
+async def test_continue_without_command(tools):
+    r = await tools.call("continue_command", {"why": "x"})
+    assert r["status"] == "error" and r["reason"] == "no_command"
+
+
+async def test_cancel_yielded_command(tools, fake_game, settings):
+    settings.action_cap_s = 0.1
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    await tools.call("walk_to", {"x": 500, "y": 0, "why": "far"})
+    r = await tools.call("cancel", {"why": "changed my mind"})
+    assert (r["status"], r["reason"]) == ("interrupted", "cancelled") and fake_game.paused
+
+
+async def test_take_back_during_call_returns_interrupted(tools, fake_game):
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    task = asyncio.create_task(tools.call("walk_to", {"x": 500, "y": 0, "why": "far"}))
+    await asyncio.sleep(0.2)
+    fake_game.press_take_back()
+    t0 = time.monotonic()
+    r = await asyncio.wait_for(task, 2)
+    assert (r["status"], r["reason"]) == ("interrupted", "take_back")
+    assert time.monotonic() - t0 < 0.5
+
+
+async def test_game_error_reply_is_reported(tools, fake_game):
+    fake_game.state = "idle"
+    r = await tools.call("walk_to", {"x": 1, "y": 0, "why": "w"})
+    assert r["status"] == "error" and r["reason"] == "no_run" and r["detail"]
+
+
+# ------------------------------------------------------------------ RCON trouble
+
+async def test_game_unreachable_mid_call(tools, fake_game, run):
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    task = asyncio.create_task(tools.call("walk_to", {"x": 500, "y": 0, "why": "far"}))
+    await asyncio.sleep(0.2)
+    await fake_game.stop()
+    t0 = time.monotonic()
+    r = await asyncio.wait_for(task, 5)
+    assert r["status"] == "error" and r["reason"] == "game_unreachable" and r["detail"]
+    assert time.monotonic() - t0 < 3  # gave up after ~unreachable_give_up_s, not the cap
+    assert _tool_calls(run)[-1]["result"]["reason"] == "game_unreachable"
+
+
+async def test_game_unreachable_before_call(tools, fake_game, run):
+    await fake_game.stop()
+    r = await asyncio.wait_for(tools.call("observe_self"), 5)
+    assert r["status"] == "error" and r["reason"] == "game_unreachable"
+    e = _tool_calls(run)[-1]
+    assert e["why"] is None and e["tick_after"] is None
+
+
+async def test_connection_drop_mid_call_recovers(tools, fake_game):
+    """A dropped connection (save reloaded) while the game keeps listening: the client
+    reconnects after its backoff and the call carries on."""
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    task = asyncio.create_task(tools.call("walk_to", {"x": 500, "y": 0, "why": "far"}))
+    await asyncio.sleep(0.1)
+    await fake_game.kill_connections()
+    await asyncio.sleep(0.4)  # within the give-up window
+    assert not task.done()
+    await asyncio.sleep(0.5)  # past the 0.5 s backoff: reconnected and polling again
+    fake_game.press_take_back()
+    r = await asyncio.wait_for(task, 3)
+    assert r["reason"] == "take_back"
+
+
+class CountingClient:
+    def __init__(self, inner):
+        self.inner, self.calls = inner, 0
+
+    async def command(self, cmd):
+        self.calls += 1
+        return await self.inner.command(cmd)
+
+
+async def test_unreachable_does_not_spin(client, fake_game, live_run):
+    counting = CountingClient(client)
+    game = GameClient(counting)
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    task = asyncio.create_task(game.run_command("walk_to", {"x": 1, "y": 0}, cap_s=60,
+                                                poll_interval_s=0.05, give_up_s=1.0))
+    await asyncio.sleep(0.2)
+    await fake_game.stop()
+    before = counting.calls
+    r = await asyncio.wait_for(task, 5)
+    assert r["reason"] == "game_unreachable"
+    assert counting.calls - before <= 1.0 / 0.05 + 3
+
+
+async def test_rcon_timeout_mid_call(fake_game, live_run):
+    c = RconClient("127.0.0.1", fake_game.port, PASSWORD, timeout_s=0.2)
+    await c.connect()
+    try:
+        game = GameClient(c)
+        fake_game.set_walk_outcome("running", None, ticks=None)
+        task = asyncio.create_task(game.run_command("walk_to", {"x": 1, "y": 0}, cap_s=60,
+                                                    poll_interval_s=0.05, give_up_s=0.5))
+        await asyncio.sleep(0.1)
+        fake_game.reply_delay_s = 2
+        r = await asyncio.wait_for(task, 5)
+        assert r["reason"] == "game_unreachable" and "timed out" in r["detail"]
+    finally:
+        await c.close()
+
+
+async def test_cancelled_call_yields_the_command(game, fake_game, live_run):
+    """If the tool call itself is cancelled (Claude Code gave up, the daemon is stopping), the
+    command is yielded so the game pauses instead of running unattended."""
+    fake_game.set_walk_outcome("running", None, ticks=None)
+    task = asyncio.create_task(game.run_command("walk_to", {"x": 1, "y": 0}, cap_s=60,
+                                                poll_interval_s=0.02))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    (cmd,) = fake_game.commands.values()
+    assert cmd["status"] == "yielded" and fake_game.paused
+
+
+# ------------------------------------------------------------------ observations and notes
+
+async def test_observations_are_recorded_with_null_why(tools, fake_game, run):
+    me = await tools.call("observe_self")
+    assert me["status"] == "ok" and me["position"] == {"x": 0.0, "y": 0.0}
+    found = await tools.call("scan", {"radius": 8})
+    assert [e["unit_number"] for e in found["entities"]] == [101]
+    found = await tools.call("scan")
+    assert len(found["entities"]) == 2
+    calls = _tool_calls(run)
+    assert [e["tool"] for e in calls] == ["observe_self", "scan", "scan"]
+    assert all(e["why"] is None for e in calls)
+    assert calls[0]["tick_before"] is None and calls[0]["tick_after"] == fake_game.tick
+    assert calls[1]["tick_before"] == fake_game.tick
+
+
+async def test_notes_round_trip(tools, run):
+    assert (await tools.call("notes_read"))["notes"] == ""
+    r = await tools.call("notes_write", {"text": "trees to the east"})
+    assert r["status"] == "ok"
+    assert (await tools.call("notes_read"))["notes"] == "trees to the east"
+    assert run.notes_read() == "trees to the east"
+    assert [e["tool"] for e in _tool_calls(run)] == ["notes_read", "notes_write", "notes_read"]
+    r = await tools.call("notes_write", {"text": 5})
+    assert r["reason"] == "bad_args" and run.notes_read() == "trees to the east"

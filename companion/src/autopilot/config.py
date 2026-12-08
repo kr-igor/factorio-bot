@@ -2,7 +2,8 @@
 
 RCON: FACTORIO_RCON_HOST, FACTORIO_RCON_PORT, FACTORIO_RCON_PASSWORD (when unset, the password is
 read from ~/.local/share/claude-autopilot/rcon-password if that file exists, else it is empty).
-Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_RUNS_DIR,
+Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_UNREACHABLE_GIVE_UP_S,
+AUTOPILOT_RUNS_DIR,
 AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN.
 """
 from __future__ import annotations
@@ -36,6 +37,8 @@ class Settings:
     rcon_password: str = ""
     action_cap_s: float = 120
     poll_interval_s: float = 0.25
+    # How long a tool call keeps retrying an unreachable game before it reports game_unreachable.
+    unreachable_give_up_s: float = 5.0
     runs_dir: Path = None  # type: ignore[assignment]  # filled in __post_init__
     claude_config_dir: Path = None  # type: ignore[assignment]
     claude_bin: str = "claude"
@@ -60,6 +63,7 @@ class Settings:
             "rcon_password": password,
             "action_cap_s": float(env.get("AUTOPILOT_ACTION_CAP_S", "120")),
             "poll_interval_s": float(env.get("AUTOPILOT_POLL_INTERVAL_S", "0.25")),
+            "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
         }
         if "AUTOPILOT_RUNS_DIR" in env:

@@ -1,0 +1,331 @@
+"""The MCP server Claude plays through: game tools over GameClient, recorded on the run timeline.
+
+Claude Code sees these as `mcp__factorio__<tool>`. Arguments are validated here, against the raw
+JSON Claude sent, before any RCON traffic: the SDK's own (pydantic) validation would coerce "5"
+to 5.0 and silently drop unknown arguments, so `FactorioServer.call_tool` takes the raw
+arguments and the declared signatures only serve as the published schemas (with
+`additionalProperties: false` added). Every call, rejected ones included, records exactly one
+`tool_call` timeline entry. Results are compact JSON text; an error result is flagged isError.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import math
+import time
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.tools import Tool
+from mcp_types import CallToolResult, TextContent
+from pydantic import Field
+
+from autopilot import protocol
+from autopilot.config import Settings
+from autopilot.game import GameClient, error_result
+from autopilot.protocol import GameError
+from autopilot.rcon import RconUnavailable
+from autopilot.runs import Run
+
+log = logging.getLogger(__name__)
+
+SERVER_NAME = "factorio"
+ACTION_TOOLS = ("walk_to", "mine", "continue_command", "cancel")
+OBSERVATION_TOOLS = ("observe_self", "scan")
+NOTE_TOOLS = ("notes_read", "notes_write")
+MAX_SCAN_RADIUS = 64
+# Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
+# that, so the cap plus the unreachable give-up time must leave this much room.
+MCP_TOOL_TIMEOUT_S = 600
+TIMEOUT_MARGIN_S = 60
+RESULT_KEYS = ("status", "reason", "report", "events", "tick")
+
+INSTRUCTIONS = (
+    "You control one Factorio character under the same rules as a human player: walking at "
+    "walking speed, mining by hand within reach, nothing created from nothing. The game is "
+    "paused while you think and runs only while an action tool is running. Observe before "
+    "acting; every action needs a short `why`."
+)
+
+
+class ArgError(Exception):
+    def __init__(self, reason: str, detail: str):
+        super().__init__(detail)
+        self.reason, self.detail = reason, detail
+
+
+def dumps(data: Any) -> str:
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+# ------------------------------------------------------------------ raw argument checks
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _number(args: dict, key: str) -> float:
+    if key not in args or args[key] is None:
+        raise ArgError("bad_args", f"{key} is required")
+    v = args[key]
+    if not _is_number(v):
+        raise ArgError("bad_args", f"{key} must be a finite number (not a string), got {v!r}")
+    return v
+
+
+def _check_why(args: dict) -> None:
+    why = args.get("why")
+    if why is None:
+        raise ArgError("why_required", "why is required: say briefly why you take this action")
+    if not isinstance(why, str):
+        raise ArgError("bad_args", f"why must be a string, got {why!r}")
+    if not why.strip():
+        raise ArgError("why_required", "why must not be blank: say briefly why you take this "
+                       "action")
+
+
+def _given(args: dict, key: str) -> bool:
+    return args.get(key) is not None
+
+
+# ------------------------------------------------------------------ the server
+
+class FactorioServer(MCPServer):
+    def __init__(self, game: GameClient, run: Run, settings: Settings):
+        self.game = game
+        self.run_record = run  # not self.run: MCPServer.run() is the transport runner
+        self.app_settings = settings
+        self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
+            "observe_self": self._observe_self, "scan": self._scan,
+            "walk_to": self._walk_to, "mine": self._mine,
+            "continue_command": self._continue_command, "cancel": self._cancel,
+            "notes_read": self._notes_read, "notes_write": self._notes_write,
+        }
+        tools = []
+        for fn in _declarations(self):
+            tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
+                                      structured_output=False)
+            tool.parameters["additionalProperties"] = False
+            tools.append(tool)
+        self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
+        super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        """Route our tools to `dispatch` with the raw arguments (bypassing pydantic coercion)."""
+        if name not in self._handlers:
+            return await super().call_tool(name, arguments, context)
+        result = await self.dispatch(name, arguments)
+        return CallToolResult(content=[TextContent(type="text", text=dumps(result))],
+                              is_error=result.get("status") == "error")
+
+    async def dispatch(self, name: str, arguments: Any) -> dict:
+        """Validate, run, and record one tool call; returns the result dict."""
+        t0 = time.monotonic()
+        tick_before, updates = self.game.last_tick, self.game.tick_updates
+        args = arguments if isinstance(arguments, dict) else {}
+        why = args.get("why") if name in ACTION_TOOLS else None
+        try:
+            if not isinstance(arguments, dict):
+                raise ArgError("bad_args", "arguments must be an object")
+            unknown = sorted(set(args) - self._allowed[name])
+            if unknown:
+                allowed = ", ".join(sorted(self._allowed[name])) or "none"
+                raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
+                               f"{name} takes: {allowed}")
+            if name in ACTION_TOOLS:
+                _check_why(args)
+            result = await self._handlers[name](args)
+        except ArgError as e:
+            result = error_result(e.reason, e.detail)
+        except GameError as e:
+            result = error_result(e.code, e.detail)
+        except RconUnavailable as e:
+            result = error_result("game_unreachable", str(e))
+        except Exception as e:  # a bug here must not kill the run; Claude gets a report
+            log.exception("tool %s failed", name)
+            result = error_result("internal_error", f"{type(e).__name__}: {e}")
+        tick_after = self.game.last_tick if self.game.tick_updates > updates else None
+        self.run_record.timeline.record(
+            "tool_call", tool=name, args=arguments, why=why, result=result,
+            tick_before=tick_before, tick_after=tick_after,
+            duration_s=round(time.monotonic() - t0, 3))
+        return result
+
+    # -------------------------------------------------------------- handlers (args checked)
+
+    def _wait_kwargs(self) -> dict:
+        s = self.app_settings
+        return {"cap_s": s.action_cap_s, "poll_interval_s": s.poll_interval_s,
+                "give_up_s": s.unreachable_give_up_s}
+
+    @staticmethod
+    def _action_result(reply: dict) -> dict:
+        if reply.get("status") == "error":
+            return reply
+        return {k: reply.get(k) for k in RESULT_KEYS}
+
+    @staticmethod
+    def _ok(reply: dict) -> dict:
+        return {"status": "ok", **{k: v for k, v in reply.items() if k != "ok"}}
+
+    async def _observe_self(self, args: dict) -> dict:
+        return self._ok(await self.game.observe_self())
+
+    async def _scan(self, args: dict) -> dict:
+        radius = args.get("radius")
+        if radius is None:
+            radius = 32
+        if not _is_int(radius) or not 1 <= radius <= MAX_SCAN_RADIUS:
+            raise ArgError("bad_args", f"radius must be an integer from 1 to {MAX_SCAN_RADIUS}, "
+                           f"got {radius!r}")
+        return self._ok(await self.game.scan(radius))
+
+    async def _walk_to(self, args: dict) -> dict:
+        x, y = _number(args, "x"), _number(args, "y")
+        return self._action_result(await self.game.run_command(
+            protocol.WALK_TO, {"x": x, "y": y}, **self._wait_kwargs()))
+
+    async def _mine(self, args: dict) -> dict:
+        by_unit = _given(args, "unit_number")
+        by_pos = [k for k in ("x", "y", "name") if _given(args, k)]
+        if by_unit and by_pos:
+            raise ArgError("bad_args", "give either unit_number, or x, y and name, not both")
+        if by_unit:
+            unit = args["unit_number"]
+            if not _is_int(unit) or unit <= 0:
+                raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
+            game_args: dict[str, Any] = {"unit_number": unit}
+        elif by_pos:
+            x, y = _number(args, "x"), _number(args, "y")
+            name = args.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise ArgError("bad_args", "name is required with x and y (the entity or "
+                               "resource name, e.g. iron-ore)")
+            game_args = {"x": x, "y": y, "name": name}
+        else:
+            raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+        if _given(args, "count"):
+            count = args["count"]
+            if not _is_int(count) or count <= 0:
+                raise ArgError("bad_args", f"count must be a positive integer, got {count!r}")
+            game_args["count"] = count
+        return self._action_result(await self.game.run_command(
+            protocol.MINE, game_args, **self._wait_kwargs()))
+
+    def _current_command(self) -> str:
+        if self.game.current_command_id is None:
+            raise ArgError("no_command", "no command has been started in this run")
+        return self.game.current_command_id
+
+    async def _continue_command(self, args: dict) -> dict:
+        command_id = self._current_command()
+        return self._action_result(await self.game.continue_command(
+            command_id, **self._wait_kwargs()))
+
+    async def _cancel(self, args: dict) -> dict:
+        return self._action_result(await self.game.cancel(self._current_command()))
+
+    async def _notes_read(self, args: dict) -> dict:
+        return {"status": "ok", "notes": self.run_record.notes_read()}
+
+    async def _notes_write(self, args: dict) -> dict:
+        text = args.get("text")
+        if not isinstance(text, str):
+            raise ArgError("bad_args", f"text must be a string, got {text!r}")
+        self.run_record.notes_write(text)
+        return {"status": "ok", "chars": len(text)}
+
+
+# ------------------------------------------------------------------ what Claude sees
+
+Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
+                                       "Required, not blank.")]
+Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
+
+
+def _declarations(server: FactorioServer) -> list[Callable]:
+    """The tool signatures and descriptions published to Claude. Calls arriving over MCP go
+    through FactorioServer.call_tool with the raw arguments; these bodies only run if something
+    calls the SDK's own path, and they forward to the same dispatcher."""
+
+    async def observe_self() -> str:
+        """Your character: position, health, alive, inventory, cursor, crafting queue, reach
+        distances (build, mine, resource) and the game tick. The game stays paused."""
+        return dumps(await server.dispatch("observe_self", {}))
+
+    async def scan(radius: Annotated[int, Field(description="Tiles, 1 to 64.")] = 32) -> str:
+        """Entities around your character within `radius` tiles (trees and rocks included),
+        nearest first: unit_number (when it has one), name, type, position, amount (resources).
+        The game stays paused."""
+        return dumps(await server.dispatch("scan", {"radius": radius}))
+
+    async def walk_to(x: Coord, y: Coord, why: Why) -> str:
+        """Walk your character to (x, y) at normal walking speed, along a path the game finds.
+        The game runs while you walk (things around you keep happening) and pauses again when
+        the walk ends. Result status: finished (arrived), blocked (reason no_path or stuck),
+        interrupted (e.g. take_back: the player took control; damaged; died), or yielded (the
+        real-time cap per call was reached: call continue_command to keep walking)."""
+        return dumps(await server.dispatch("walk_to", {"x": x, "y": y, "why": why}))
+
+    async def mine(
+        why: Why,
+        unit_number: Annotated[int | None, Field(
+            description="The entity's unit_number from scan.")] = None,
+        x: Annotated[float | None, Field(description="Position of the tree, rock or resource "
+                                                     "tile (with y and name).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        name: Annotated[str | None, Field(description="Entity or resource name at (x, y), "
+                                                      "e.g. iron-ore.")] = None,
+        count: Annotated[int | None, Field(
+            description="How many to mine; default 1 for trees and rocks, required for "
+                        "resources.")] = None,
+    ) -> str:
+        """Mine a tree, rock or resource by hand, at hand-mining speed. Identify it by
+        unit_number (from scan) or by x, y and name. It must be within your mining reach
+        (see observe_self): walk_to it first, or the result is blocked / out_of_reach and
+        nothing happens. The game runs while you mine and pauses when mining ends. Same result
+        statuses as walk_to; on yielded, call continue_command."""
+        args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name,
+                "count": count}
+        return dumps(await server.dispatch("mine", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
+    async def continue_command(why: Why) -> str:
+        """Resume your last command after it hit the real-time cap (status yielded). The game
+        runs again until the command ends or the cap is reached again."""
+        return dumps(await server.dispatch("continue_command", {"why": why}))
+
+    async def cancel(why: Why) -> str:
+        """Cancel your last command if it is still yielded or running; the character stops and
+        the game stays paused. Result status interrupted, reason cancelled."""
+        return dumps(await server.dispatch("cancel", {"why": why}))
+
+    async def notes_read() -> str:
+        """Read your notebook for this run (empty at the start)."""
+        return dumps(await server.dispatch("notes_read", {}))
+
+    async def notes_write(text: Annotated[str, Field(
+            description="The whole notebook; replaces what was there.")]) -> str:
+        """Replace your notebook for this run with `text`. Keep what you learn and plan here:
+        positions of resources, what worked, what to do next."""
+        return dumps(await server.dispatch("notes_write", {"text": text}))
+
+    return [observe_self, scan, walk_to, mine, continue_command, cancel, notes_read,
+            notes_write]
+
+
+def build_server(game: GameClient, run: Run, settings: Settings) -> FactorioServer:
+    """The `factorio` MCP server. The cap is read from `settings` on every call."""
+    budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
+    if settings.action_cap_s + settings.unreachable_give_up_s > budget:
+        raise ValueError(
+            f"action_cap_s ({settings.action_cap_s:g}) + unreachable_give_up_s "
+            f"({settings.unreachable_give_up_s:g}) must stay under {budget} s so a tool call "
+            f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
+    return FactorioServer(game, run, settings)

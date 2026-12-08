@@ -1,0 +1,162 @@
+"""GameClient: typed calls to the mod over RCON, and running one command under the real-time cap.
+
+Every call returns the mod's reply dict (GameError when ok is false; RconUnavailable passes
+through). `last_tick` / `tick_updates` follow the `tick` field of any reply that carries one, so
+callers can stamp tool calls with game ticks without extra round trips.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from typing import Any
+
+from autopilot import protocol
+from autopilot.protocol import GameError
+from autopilot.rcon import RconUnavailable
+
+YIELD_ON_CANCEL_TIMEOUT_S = 2.0
+
+
+def error_result(reason: str, detail: str = "") -> dict[str, Any]:
+    return {"status": "error", "reason": reason, "detail": detail}
+
+
+class GameClient:
+    def __init__(self, client: protocol.CommandClient, *, poll_interval_s: float = 0.25,
+                 give_up_s: float = 5.0, clock=time.monotonic):
+        self.client = client
+        self.poll_interval_s = poll_interval_s
+        self.give_up_s = give_up_s
+        self._clock = clock
+        self.last_tick: int | None = None
+        self.tick_updates = 0  # bumped whenever a reply carried a tick
+        self.current_command_id: str | None = None  # the last command this client started
+
+    async def _call(self, name: str, args: dict) -> dict[str, Any]:
+        reply = await protocol.call(self.client, name, args)
+        tick = reply.get("tick")
+        if isinstance(tick, int) and not isinstance(tick, bool):
+            self.last_tick = tick
+            self.tick_updates += 1
+        return reply
+
+    async def poll(self) -> dict:
+        return await self._call(protocol.POLL, {})
+
+    async def start(self, run_id: str) -> dict:
+        return await self._call(protocol.START, {"run_id": run_id})
+
+    async def end(self, run_id: str, reason: str) -> dict:
+        return await self._call(protocol.END, {"run_id": run_id, "reason": reason})
+
+    async def setup(self) -> dict:
+        return await self._call(protocol.SETUP, {})
+
+    async def observe_self(self) -> dict:
+        return await self._call(protocol.OBSERVE_SELF, {})
+
+    async def scan(self, radius: int) -> dict:
+        return await self._call(protocol.SCAN, {"radius": radius})
+
+    async def act(self, kind: str, args: dict) -> str:
+        """Start a command; returns its command id (GameError if the mod refuses it)."""
+        command_id = uuid.uuid4().hex[:12]
+        await self._call(protocol.ACT, {"command_id": command_id, "kind": kind, "args": args})
+        self.current_command_id = command_id
+        return command_id
+
+    async def status(self, command_id: str) -> dict:
+        return await self._call(protocol.STATUS, {"command_id": command_id})
+
+    async def yield_(self, command_id: str) -> dict:
+        return await self._call(protocol.YIELD, {"command_id": command_id})
+
+    async def continue_(self, command_id: str) -> dict:
+        return await self._call(protocol.CONTINUE, {"command_id": command_id})
+
+    async def cancel(self, command_id: str) -> dict:
+        return await self._call(protocol.CANCEL, {"command_id": command_id})
+
+    # ------------------------------------------------------------------ long commands
+
+    async def run_command(self, kind: str, args: dict, cap_s: float, *,
+                          poll_interval_s: float | None = None,
+                          give_up_s: float | None = None) -> dict:
+        """Start a command and wait for it under the real-time cap (see wait_command).
+        Never raises for game trouble: returns {"status":"error","reason":...,"detail":...}."""
+        try:
+            command_id = await self.act(kind, args)
+        except GameError as e:
+            return error_result(e.code, e.detail)
+        except RconUnavailable as e:
+            return error_result("game_unreachable", str(e))
+        return await self.wait_command(command_id, cap_s, poll_interval_s=poll_interval_s,
+                                       give_up_s=give_up_s)
+
+    async def continue_command(self, command_id: str, cap_s: float, *,
+                               poll_interval_s: float | None = None,
+                               give_up_s: float | None = None) -> dict:
+        """Resume a yielded command and wait for it under a fresh cap."""
+        try:
+            reply = await self.continue_(command_id)
+        except GameError as e:
+            return error_result(e.code, e.detail)
+        except RconUnavailable as e:
+            return error_result("game_unreachable", str(e))
+        if reply.get("status") != protocol.S_RUNNING:
+            return reply
+        return await self.wait_command(command_id, cap_s, poll_interval_s=poll_interval_s,
+                                       give_up_s=give_up_s)
+
+    async def wait_command(self, command_id: str, cap_s: float, *,
+                           poll_interval_s: float | None = None,
+                           give_up_s: float | None = None) -> dict:
+        """Poll ap_status every poll_interval_s until the command is no longer running.
+
+        At cap_s, send ap_yield (the mod pauses) and return the yielded status. If the game stays
+        unreachable for give_up_s (counted from the first failed poll; the RCON client's own
+        backoff decides when a reconnect is actually tried), return game_unreachable. A mod
+        error reply returns at once with its code. If this wait is cancelled, the command is
+        yielded on the way out so the game does not run unattended.
+        """
+        interval = self.poll_interval_s if poll_interval_s is None else poll_interval_s
+        give_up = self.give_up_s if give_up_s is None else give_up_s
+        deadline = self._clock() + cap_s
+        failing_since: float | None = None
+        try:
+            while True:
+                try:
+                    reply = await self.status(command_id)
+                except GameError as e:
+                    return error_result(e.code, e.detail)
+                except RconUnavailable as e:
+                    now = self._clock()
+                    failing_since = now if failing_since is None else failing_since
+                    if now - failing_since >= give_up:
+                        return error_result("game_unreachable", str(e))
+                    await asyncio.sleep(interval)
+                    continue
+                failing_since = None
+                if reply.get("status") != protocol.S_RUNNING:
+                    return reply
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    try:
+                        return await self.yield_(command_id)
+                    except GameError as e:
+                        return error_result(e.code, e.detail)
+                    except RconUnavailable as e:
+                        return error_result("game_unreachable", str(e))
+                await asyncio.sleep(min(interval, remaining))
+        except asyncio.CancelledError:
+            await self._yield_quietly(command_id)
+            raise
+
+    async def _yield_quietly(self, command_id: str) -> None:
+        """Best-effort yield after a cancelled wait; never raises (the cancellation goes on)."""
+        task = asyncio.ensure_future(self.yield_(command_id))
+        try:
+            await asyncio.wait_for(asyncio.shield(task), YIELD_ON_CANCEL_TIMEOUT_S)
+        except BaseException:  # noqa: BLE001 - cancelled again, timed out, game gone: give up
+            pass
