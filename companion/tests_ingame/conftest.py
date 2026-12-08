@@ -1,0 +1,35 @@
+"""In-game tests: run against an already-running harness (ingame/harness.py), never start or stop
+the game themselves. Skipped unless AUTOPILOT_INGAME=1.
+
+    cd companion && uv run python ../ingame/harness.py start
+    cd companion && AUTOPILOT_INGAME=1 uv run pytest tests_ingame
+"""
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+
+ENABLED = os.environ.get("AUTOPILOT_INGAME") == "1"
+HARNESS_PY = Path(__file__).resolve().parents[2] / "ingame" / "harness.py"
+
+
+def pytest_collection_modifyitems(config, items):
+    if ENABLED:
+        return
+    skip = pytest.mark.skip(reason="in-game tests need AUTOPILOT_INGAME=1 and a running harness")
+    for item in items:
+        if Path(str(item.fspath)).parent == Path(__file__).parent:
+            item.add_marker(skip)
+
+
+@pytest.fixture(scope="session")
+def harness():
+    spec = importlib.util.spec_from_file_location("ingame_harness", HARNESS_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    h = mod.Harness()
+    if h._alive_pid("server") is None:
+        pytest.fail("harness not running; start it with "
+                    "`cd companion && uv run python ../ingame/harness.py start`")
+    return h

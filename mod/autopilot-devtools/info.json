@@ -1,0 +1,9 @@
+{
+  "name": "autopilot-devtools",
+  "version": "0.1.0",
+  "title": "Autopilot devtools (test harness only)",
+  "author": "claude-autopilot",
+  "description": "Dev-only RCON commands for the in-game test harness (ingame/): ping, screenshot, dump, log. Never installed in a player's game.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.0"]
+}

@@ -1,0 +1,75 @@
+# In-game test harness
+
+A dedicated Factorio test server (and, where possible, a windowed test client) that the controller
+can drive over RCON to check mod work against the real game. The player's own game, config, saves
+and mods are never touched.
+
+## Use
+
+Run from `companion/` so the companion venv (and its `RconClient`) is used:
+
+```
+cd companion
+uv run python ../ingame/harness.py start            # fresh fixed-seed map, server only (~3 s)
+uv run python ../ingame/harness.py start --keep-map # reuse the last save (the server saves on stop)
+uv run python ../ingame/harness.py status           # PIDs + dev_ping
+uv run python ../ingame/harness.py rcon dev_ping ['{"json":"args"}']
+uv run python ../ingame/harness.py logs server|client [-n 60]
+uv run python ../ingame/harness.py screenshot [name] # needs the test client
+uv run python ../ingame/harness.py stop
+AUTOPILOT_INGAME=1 uv run pytest tests_ingame        # in-game tests, harness must be running
+```
+
+Python API (`ingame/harness.py`): `Harness().start(fresh_map=True, client=False)`,
+`.rcon(cmd, args) -> dict`, `.rcon_raw(line) -> str`, `.screenshot(name) -> Path`,
+`.server_log(n)`, `.client_log(n)`, `.status()`, `.stop()`.
+
+`start` waits until RCON answers `dev_ping`, then spawns a player-less test character with
+`dev_character`; with `client=True` it also waits for the test player `autopilot-test` to be
+connected with a character. Failures raise `HarnessError` with the tail of the relevant log, and
+stop whatever was started.
+
+## Ports, dirs, processes
+
+- RCON `127.0.0.1:27016`, game `127.0.0.1:34198`. The player's game keeps 27015 / 34197.
+- Everything under `~/.local/share/claude-autopilot/ingame/` (override `AUTOPILOT_INGAME_DIR`):
+  `server-config.ini` / `client-config.ini` (`[path] write-data=` → `server/` / `client/`, which hold
+  `factorio-current.log`, `script-output/`, the lock file), `mods/` (shared by server and client:
+  `mod-list.json` enabling base, space-age, quality, elevated-rails, recycler and the dev mods;
+  symlinks to `mod/autopilot-devtools`, add `mod/claude-autopilot` to `DEV_MODS` later),
+  `saves/test.zip` (map seed 1234567), `rcon-password` (random, mode 600), `*.pid`, `*-stdout.log`.
+- Server settings: `ingame/server-settings.json` (auto_pause off, not public, no verification, no
+  game password, no autosave).
+- Processes are stopped only by the PIDs in the pidfiles, and only if that PID's command line still
+  names the harness's config file. Never by name.
+
+## devtools mod (`mod/autopilot-devtools`)
+
+RCON-only commands (typed in chat they print `{"ok":false,"error":"rcon_only"}` and do nothing),
+one JSON line each:
+
+- `dev_ping` → tick, paused, players (index, name, connected, character position), test_character
+- `dev_character {x?,y?}` → creates/returns a player-less character entity on nauvis
+- `dev_screenshot {path, player?, zoom?, position?, resolution?, show_gui?}` → `game.take_screenshot`
+  for the test player only (`by_player`); the PNG is written by the client that renders it, to
+  `client/script-output/<path>`. A headless server renders nothing.
+- `dev_dump {what=players|entities, radius?, file?}` → returns the data; with `file`, also writes it
+  to `server/script-output/<file>`
+- `dev_log {msg}` → `log()` to the server's `factorio-current.log`
+
+## The test client and Steam (what needs the player)
+
+The server runs from the Steam copy's binary without trouble (headless mode does not initialise
+Steam). The graphical client does not: started directly it prints
+`Initializing Steam API. / Steam requires game restart, restarting...` and exits; Steam logs a
+`steam://run/427520//<our args>` request and, as Factorio is already running (the player's game),
+starts nothing. This was not worked around. So by default the harness is **server-only**:
+character-entity tests and logs work, screenshots and player-level tests (`LuaPlayer`, GUI, input)
+do not, and the screenshot test skips.
+
+To get the client, the player can install a standalone (factorio.com, non-Steam) build of the same
+version and point `AUTOPILOT_FACTORIO_CLIENT_BIN` at its binary, then `start --client`. Its window
+appears on the player's screen (1280x720, audio off). This path is untested.
+
+`start --client` refuses the Steam binary outright: if the player's game were not running, Steam
+would act on the relaunch request and start a Factorio the harness has no PID for.
