@@ -46,7 +46,11 @@ BASE_DIR = Path(os.environ.get("AUTOPILOT_INGAME_DIR",
 RCON_HOST = "127.0.0.1"
 RCON_PORT = 27016
 GAME_PORT = 34198
-MAP_SEED = 1234567
+# The test server's map seed: chosen in ingame/seeds.md (ores, coal, stone, trees near spawn, no
+# enemies within ~400 tiles, with ingame/map-gen-settings.json). Override with AUTOPILOT_MAP_SEED or `start --seed`.
+DEFAULT_MAP_SEED = 424242
+MAP_SEED = int(os.environ.get("AUTOPILOT_MAP_SEED", DEFAULT_MAP_SEED))
+MAP_GEN_SETTINGS: Path | None = INGAME_SRC / "map-gen-settings.json"
 TEST_PLAYER = "autopilot-test"
 
 BUILTIN_MODS = ["base", "space-age", "quality", "elevated-rails", "recycler"]
@@ -78,8 +82,11 @@ def _pid_command(pid: int) -> str | None:
 
 class Harness:
     def __init__(self, base: Path = BASE_DIR, factorio: Path = FACTORIO_BIN,
-                 client_bin: Path = CLIENT_BIN):
+                 client_bin: Path = CLIENT_BIN, seed: int = MAP_SEED,
+                 map_gen_settings: Path | None = MAP_GEN_SETTINGS):
         self.base = Path(base)
+        self.seed = int(seed)
+        self.map_gen_settings = map_gen_settings
         self.factorio = Path(factorio)
         self.client_bin = Path(client_bin)
         self.mods = self.base / "mods"
@@ -154,7 +161,9 @@ class Harness:
             self.save.unlink()
         cmd = [str(self.factorio), "--config", str(self._config("server")),
                "--mod-directory", str(self.mods), "--create", str(self.save),
-               "--map-gen-seed", str(MAP_SEED), "--disable-audio"]
+               "--map-gen-seed", str(self.seed), "--disable-audio"]
+        if self.map_gen_settings is not None:
+            cmd += ["--map-gen-settings", str(self.map_gen_settings)]
         with open(self._stdout("create"), "w") as out:
             r = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=300)
         if r.returncode != 0 or not self.save.exists():
@@ -380,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start")
     s.add_argument("--keep-map", action="store_true", help="reuse the existing save")
+    s.add_argument("--seed", type=int, default=MAP_SEED,
+                   help=f"map seed for a fresh map (default {MAP_SEED})")
     s.add_argument("--client", action="store_true",
                    help="also start the graphical test client (needs a non-Steam binary)")
     sub.add_parser("stop")
@@ -393,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("command")
     rc.add_argument("json", nargs="?")
     a = ap.parse_args(argv)
-    h = Harness()
+    h = Harness(seed=getattr(a, "seed", MAP_SEED))
     try:
         if a.cmd == "start":
             r = h.start(fresh_map=not a.keep_map, client=a.client)

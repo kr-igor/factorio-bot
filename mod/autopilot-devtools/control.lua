@@ -278,6 +278,243 @@ handlers.dev_remove = function(args)
   return {removed = n}
 end
 
+------------------------------------------------------------------------------ placement measurements
+-- Test tooling only (Task 1 of the hand-play plan): measure the "checked fallback" placement path
+-- (can_place_entity + reach + item, then remove_item + create_entity) on the player-less test
+-- character, and record which build events fire. The real mod never calls these.
+
+local DIRS = {north = defines.direction.north, east = defines.direction.east,
+              south = defines.direction.south, west = defines.direction.west}
+local DIR_NAMES = {}
+for k, v in pairs(DIRS) do DIR_NAMES[v] = k end
+
+-- Build events seen during a dev_try_place call (they fire synchronously inside create_entity).
+local capture = nil
+local function on_build_event(name)
+  return function(ev)
+    if not capture then return end
+    local e = ev.entity
+    capture[#capture + 1] = {event = name, player_index = ev.player_index,
+                             entity = e and e.valid and e.name or nil,
+                             consumed_items = ev.consumed_items and #ev.consumed_items or nil}
+  end
+end
+script.on_event(defines.events.on_built_entity, on_build_event("on_built_entity"))
+script.on_event(defines.events.script_raised_built, on_build_event("script_raised_built"))
+
+-- Distance from point p to the axis-aligned box b ({left_top, right_bottom}); 0 inside.
+local function dist_to_box(p, b)
+  local dx = math.max(b.left_top.x - p.x, 0, p.x - b.right_bottom.x)
+  local dy = math.max(b.left_top.y - p.y, 0, p.y - b.right_bottom.y)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+-- The collision box of prototype `proto` placed at `pos` facing `dir` (north/south or east/west).
+local function placed_box(proto, pos, dir)
+  local cb = proto.collision_box
+  local x1, y1, x2, y2 = cb.left_top.x, cb.left_top.y, cb.right_bottom.x, cb.right_bottom.y
+  if dir == defines.direction.east or dir == defines.direction.west then
+    x1, y1, x2, y2 = -y2, x1, -y1, x2
+  end
+  return {left_top = {x = pos.x + x1, y = pos.y + y1}, right_bottom = {x = pos.x + x2, y = pos.y + y2}}
+end
+
+local function inv_counts(c)
+  local out = {}
+  for _, it in pairs(c.get_main_inventory().get_contents()) do
+    out[it.name] = (out[it.name] or 0) + it.count
+  end
+  return out
+end
+
+-- {name, x, y, direction?, item?, create? = true, consume? = true, require_checks? = true,
+--  opts? = {snap_to_grid, fast_replace, character (bool), create_build_effect_smoke, raise_built (default true), spill}}
+-- Runs every check, then (if create and the checks pass, or require_checks=false) removes one item
+-- from the test character and creates the entity. Reports each check, the result and the events.
+handlers.dev_try_place = function(args)
+  local c = need_test_character()
+  local s = c.surface
+  local name = args.name
+  local proto = prototypes.entity[name]
+  if not proto then return {ok = false, error = "bad_args", detail = "name"} end
+  local item = args.item or name
+  local dir = DIRS[args.direction or "north"]
+  if dir == nil then return {ok = false, error = "bad_args", detail = "direction"} end
+  local pos = {x = args.x, y = args.y}
+  local box = placed_box(proto, pos, dir)
+  local out = {
+    collision_box = proto.collision_box,
+    character = pos_of(c.position),
+    build_distance = c.build_distance,
+    dist_centre = round(math.sqrt((pos.x - c.position.x) ^ 2 + (pos.y - c.position.y) ^ 2)),
+    dist_box = round(dist_to_box(c.position, box)),
+    has_item = c.get_item_count(item),
+    can_place = {},
+  }
+  for k, v in pairs(defines.build_check_type) do
+    out.can_place[k] = s.can_place_entity{name = name, position = pos, direction = dir,
+                                          force = c.force, build_check_type = v}
+  end
+  out.control_can_place = c.can_place_entity{name = name, position = pos, direction = dir}
+  out.in_reach = out.dist_box <= c.build_distance
+  local passes = out.can_place.manual and out.in_reach and out.has_item > 0
+  out.checks_pass = passes
+  if args.create == false or (args.require_checks ~= false and not passes) then return out end
+
+  local before = inv_counts(c)
+  local consumed = 0
+  if args.consume ~= false and out.has_item > 0 then consumed = c.remove_item{name = item, count = 1} end
+  local o = args.opts or {}
+  local spec = {name = name, position = pos, direction = dir, force = c.force,
+                raise_built = (o.raise_built ~= false)}
+  if o.snap_to_grid ~= nil then spec.snap_to_grid = o.snap_to_grid end
+  if o.fast_replace ~= nil then spec.fast_replace = o.fast_replace end
+  if o.character then spec.character = c end
+  if o.create_build_effect_smoke ~= nil then spec.create_build_effect_smoke = o.create_build_effect_smoke end
+  if o.spill ~= nil then spec.spill = o.spill end
+  capture = {}
+  local ok, e = pcall(s.create_entity, spec)
+  out.events = capture
+  capture = nil
+  if not ok then
+    out.create_error = tostring(e)
+  elseif e then
+    out.created = {name = e.name, position = pos_of(e.position), direction = DIR_NAMES[e.direction] or e.direction,
+                   unit_number = e.unit_number, force = e.force.name,
+                   last_user = e.last_user and e.last_user.name or nil}
+    if e.type == "mining-drill" then
+      for k, v in pairs(defines.entity_status) do if v == e.status then out.created.status = k end end
+    end
+  else
+    out.created = false
+  end
+  out.consumed = consumed
+  local after = inv_counts(c)
+  local delta = {}
+  for k, v in pairs(after) do if v ~= (before[k] or 0) then delta[k] = v - (before[k] or 0) end end
+  for k, v in pairs(before) do if after[k] == nil then delta[k] = -v end end
+  out.inventory_delta = delta
+  return out
+end
+
+-- {x, y, radius? = 12}: positions near (x, y) where an offshore pump passes the manual check, per
+-- direction (tile centres; at most 3 per direction, nearest first).
+handlers.dev_find_offshore = function(args)
+  local s = game.surfaces["nauvis"]
+  local r = tonumber(args.radius) or 12
+  local cx, cy = math.floor(args.x), math.floor(args.y)
+  local out = {}
+  for dname, d in pairs(DIRS) do
+    local hits = {}
+    for dx = -r, r do
+      for dy = -r, r do
+        local q = {x = cx + dx + 0.5, y = cy + dy + 0.5}
+        if s.can_place_entity{name = "offshore-pump", position = q, direction = d, force = "player",
+                              build_check_type = defines.build_check_type.manual} then
+          hits[#hits + 1] = {x = q.x, y = q.y, d = dx * dx + dy * dy}
+        end
+      end
+    end
+    table.sort(hits, function(a, b) return a.d < b.d end)
+    out[dname] = {table.unpack(hits, 1, math.min(3, #hits))}
+  end
+  return {positions = out}
+end
+
+-- {items = {name = count, ...}, clear? = false}: set up the test character's main inventory.
+handlers.dev_give = function(args)
+  local c = need_test_character()
+  local inv = c.get_main_inventory()
+  if args.clear then inv.clear() end
+  for name, count in pairs(args.items or {}) do
+    if count > 0 then inv.insert{name = name, count = count} else inv.remove{name = name, count = -count} end
+  end
+  return {inventory = inv_counts(c)}
+end
+
+-- {x, y, radius?=0.5}: what is at a spot (entities incl. items on ground), and the tile there.
+handlers.dev_at = function(args)
+  local s = game.surfaces["nauvis"]
+  local p = {x = args.x, y = args.y}
+  local out = {tile = s.get_tile(p.x, p.y).name, entities = {}}
+  for _, e in pairs(s.find_entities_filtered{position = p, radius = tonumber(args.radius) or 0.5}) do
+    out.entities[#out.entities + 1] = {name = e.name, type = e.type, position = pos_of(e.position),
+                                       direction = DIR_NAMES[e.direction] or e.direction,
+                                       stack = e.type == "item-entity" and e.stack.name or nil}
+  end
+  return out
+end
+
+-- {name, x, y}: an item on the ground (one item-on-ground entity).
+handlers.dev_spill = function(args)
+  local s = game.surfaces["nauvis"]
+  local e = s.create_entity{name = "item-on-ground", position = {x = args.x, y = args.y},
+                            stack = {name = args.name, count = 1}}
+  return {placed = e ~= nil, position = e and pos_of(e.position) or nil}
+end
+
+-- {radius? = 400, x? = 0, y? = 0}: what is around a point (spawn by default), for picking a seed.
+-- Generates the chunks first. Resources: name -> {entities, amount, nearest}; trees / rocks / enemy
+-- spawners / worms: count and nearest; water: nearest water tile.
+handlers.dev_survey = function(args)
+  local s = game.surfaces["nauvis"]
+  local r = math.min(tonumber(args.radius) or 400, 1024)
+  local p = {x = tonumber(args.x) or 0, y = tonumber(args.y) or 0}
+  s.request_to_generate_chunks(p, math.ceil(r / 32) + 1)
+  s.force_generate_chunk_requests()
+  local area = {{p.x - r, p.y - r}, {p.x + r, p.y + r}}
+  local function d(e)
+    local q = e.position or e
+    return math.sqrt((q.x - p.x) ^ 2 + (q.y - p.y) ^ 2)
+  end
+  local function nearest_of(list)
+    local best, bp
+    for _, e in pairs(list) do
+      local dd = d(e)
+      if dd <= r and (best == nil or dd < best) then best, bp = dd, e.position end
+    end
+    return best and round(best) or nil, bp and pos_of(bp) or nil
+  end
+  local out = {radius = r, centre = p, resources = {}, seed = s.map_gen_settings.seed}
+  local res = s.find_entities_filtered{area = area, type = "resource"}
+  for _, e in pairs(res) do
+    local dd = d(e)
+    if dd <= r then
+      local t = out.resources[e.name]
+      if not t then t = {entities = 0, amount = 0, within_60 = 0} out.resources[e.name] = t end
+      t.entities = t.entities + 1
+      t.amount = t.amount + e.amount
+      if dd <= 60 then t.within_60 = t.within_60 + 1 end
+      if t.nearest == nil or dd < t.nearest then t.nearest = round(dd) t.nearest_at = pos_of(e.position) end
+    end
+  end
+  local function summary(filter)
+    filter.area = area
+    local list = s.find_entities_filtered(filter)
+    local n, n60 = 0, 0
+    for _, e in pairs(list) do
+      local dd = d(e)
+      if dd <= r then n = n + 1 end
+      if dd <= 60 then n60 = n60 + 1 end
+    end
+    local nd, np = nearest_of(list)
+    return {count = n, within_60 = n60, nearest = nd, nearest_at = np}
+  end
+  out.trees = summary{type = "tree"}
+  out.rocks = summary{type = "simple-entity"}
+  out.spawners = summary{type = "unit-spawner"}
+  out.worms = summary{type = "turret", force = "enemy"}
+  local wt = s.find_tiles_filtered{area = area, collision_mask = "water_tile"}
+  local best, bp
+  for _, t in pairs(wt) do
+    local q = {x = t.position.x + 0.5, y = t.position.y + 0.5}
+    local dd = d(q)
+    if best == nil or dd < best then best, bp = dd, q end
+  end
+  out.water = {tiles = #wt, nearest = best and round(best) or nil, nearest_at = bp}
+  return out
+end
+
 -- As if the run's player pressed the GUI's Take back button (works in `requested` too).
 handlers.dev_take_back_button = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end

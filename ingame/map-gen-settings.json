@@ -1,0 +1,4 @@
+{
+  "_comment": "Test-server map generation: defaults except a 300% starting area, which keeps enemy bases beyond ~450 tiles of spawn without moving the starting resources (see ingame/seeds.md). Player-client runs use the same: Starting area 300% in the new-game map settings.",
+  "starting_area": 3
+}

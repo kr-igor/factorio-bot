@@ -1,0 +1,176 @@
+# Placement path — measurements
+
+Task 1 of `docs/superpowers/plans/2026-12-08-hand-play.md`. Step 1 (the checked fallback on the
+test server) is measured here; step 2 (the player path, `build_from_cursor`, on the player's
+client) is for the controller, see "To measure on the player's client" at the end.
+
+## Setup
+
+Test server (`ingame/harness.py`, Factorio 2.1.25, seed 424242 with `ingame/map-gen-settings.json`),
+2026-12-08. The player-less test character only (no player exists). Measured with the dev-only
+commands added to `autopilot-devtools` for this (test tooling, not the real mod):
+
+- `dev_try_place {name, x, y, direction?, create?, consume?, require_checks?, opts?}` reports, for
+  the test character: `surface.can_place_entity{name, position, direction, force, build_check_type}`
+  for **every** `defines.build_check_type`, `character.can_place_entity{name, position, direction}`
+  (LuaControl), `character.build_distance`, distance from the character to the entity's centre and
+  to its collision box, and the item count. Then (if asked) `character.remove_item{name, count=1}`
+  and `surface.create_entity{name, position, direction, force, raise_built=true, ...opts}`, the
+  created entity, the inventory delta and the build events fired during the call
+  (`on_built_entity`, `script_raised_built`, recorded by devtools handlers).
+- `dev_give`, `dev_at`, `dev_spill`, `dev_find_offshore`, `dev_survey` for set-up.
+
+Scripts (scratch, not committed) drove these over RCON; all numbers below are from those runs.
+
+## API facts (2.1.25 `runtime-api.json`)
+
+- `LuaSurface.can_place_entity`: `name, position, direction, force, build_check_type, forced,
+  inner_name`. **`build_check_type` defaults to `ghost_revive`**, not `manual`; `force` defaults to
+  `neutral`.
+- `LuaControl.can_place_entity{name, position, direction}`: "can this character or player build
+  the entity here". Measured: it is exactly the `manual` check **plus build reach**; it does **not**
+  look at the inventory.
+- `LuaSurface.create_entity` has `player` (sets `last_user`; the player whose undo queue gets the
+  action; simulates fast replace for that player), `character` (simulates fast replace for that
+  character), `fast_replace` (default false), `spill` (default true), `raise_built` (default false),
+  `create_build_effect_smoke` (default true), `snap_to_grid` (default: snaps), `undo_index`,
+  `move_stuck_players`, `item`, `preserve_ghosts_and_corpses`, `spawn_decorations`. There is no
+  `player` on the test server, so `player=` could not be measured here.
+- `on_built_entity` has `player_index`, `consumed_items`, `tags`; `script_raised_built` only
+  `entity`.
+
+## Results
+
+`manual` / `ghost_revive` = `surface.can_place_entity` with that check type; `char` =
+`character.can_place_entity`; reach = collision box within `build_distance` (10). "created" is
+what `create_entity` did when called anyway ("unchecked" rows skip the checks on purpose, to see
+what `create_entity` itself enforces). Events: only `script_raised_built` ever fired (no player).
+
+| Case | manual | ghost_revive | char | created | consumed | matches a player? |
+|---|---|---|---|---|---|---|
+| Stone furnace, open ground, 2 tiles away | true | true | true | yes, at (3, 0) | 1 | yes |
+| Furnace overlapping a furnace | false | false | false | — | — | yes (refused) |
+| … same, `create_entity` unchecked | | | | **yes, overlapping** | 1 | no: `create_entity` does not check collisions |
+| Furnace over a tree | false | false | false | — | — | yes (a player can't build over a tree) |
+| … same, unchecked | | | | **yes, tree kept under it** | 1 | no |
+| Furnace over a rock | false | false | false | — | — | yes |
+| Furnace on water | false | false | false | — | — | yes |
+| Furnace over an item on the ground (iron plate) | true | **false** | true | yes; the plate **stays under the furnace** | 1 | unknown — what does a player's build do with the item? (client list) |
+| Burner drill on iron ore, each of N/E/S/W | true ×4 | true ×4 | true ×4 | yes (west, north tried); `status = no_fuel` | 1 | yes |
+| Burner drill off ore, each of N/E/S/W | **false** ×4 | **true** ×4 | false | — | — | the manual check refuses a drill with no resource under it; whether a player can is for the client list |
+| Transport belt N, then belt E on the same tile | true | false | true | plain `create_entity`: **nil** (nothing built, old belt kept) | (an item removed first is lost) | — |
+| … `fast_replace=true, character=c` | | | | yes, belt now E | 1, and the old belt **back in the inventory** (net 0) | yes (a player's fast replace returns the old belt) |
+| … `fast_replace=true`, no character | | | | yes, belt now E | 1; old belt **gone** (not returned, not spilled) | no: needs `character` |
+| Belt N over a belt N (same direction) | false | false | false | — | — | yes (nothing to replace) |
+| Wooden chest over a belt | false | false | false | — | — | yes |
+| Offshore pump on open ground | **false** | **true** | false | — | — | yes for manual |
+| Offshore pump on deep water (water all around) | false ×4 | false ×4 | false | — | — | yes |
+| Offshore pump at the shore, the one direction that faces the water | true | true | true | yes | 1 | yes (direction auto-turn: client list) |
+| … same spot, the other three directions | false | false | false | — | — | the manual check wants the exact shore direction |
+| Furnace out of reach (box 10.3) | true | true | **false** | — | — | yes via `char` |
+| … unchecked, 20 tiles away | | | | **yes** | 1 | no: `create_entity` ignores reach |
+| Furnace with none in the inventory | true | true | **true** | — | — | `char` ignores the inventory: check it separately |
+| … unchecked | | | | **yes, built from nothing** | 0 | no: `create_entity` ignores the inventory |
+| Furnace with `raise_built=false` | | | | yes | 1 | fires no event at all |
+| Cliffs | — | — | — | — | — | not measured: no cliff within 300 tiles of spawn on this seed |
+
+### Build reach
+
+`character.can_place_entity` against `build_distance` = 10, character at a known spot, steps of
+0.1–0.5 tiles:
+
+| Entity | centre distance | distance to collision box | char |
+|---|---|---|---|
+| chest (1×1, box ±0.35) | 10.0 | 9.652 | true |
+| chest | 10.203 | 9.855 | true |
+| chest | 10.402 | 10.055 | false |
+| chest | 10.5 | 10.152 | false |
+| furnace (2×2, box ±0.7) | 10.512 | 9.801 | true |
+| furnace | 10.715 | 10.004 | false |
+| furnace | 11.011 | 10.301 | false |
+| chest, diagonal | 9.899 | 9.408 | true |
+| chest, diagonal | 10.607 | 10.115 | false |
+
+Every row fits **distance from the character's position to the entity's collision box ≤
+`build_distance`**; the centre distance does not (a furnace at 10.51 is in reach, a chest at 10.40
+is not).
+
+### Position snapping
+
+`create_entity` (default `snap_to_grid`) and `can_place_entity` both snap the position:
+
+- 2×2 stone furnace: (6.3, 0.3) → (6, 0); (9.7, 0.7) → (10, 1). A furnace asked at 4.45 next to
+  one at 3 (unsnapped it would just clear it) is refused by `can_place_entity`: it checked the
+  snapped 4.
+- 1×1 belt (3.3, 3.8) → (3.5, 3.5); chest at (5, 3) → (5.5, 3.5).
+
+Rule (per axis, using the rotated tile size): **even size → `floor(v + 0.5)` (nearest tile
+corner); odd size → `floor(v) + 0.5` (centre of the tile containing v)**. This is also how a
+player's cursor snaps a building to the mouse position. The mod should snap the requested x, y
+itself, use the snapped position for every check and for `create_entity`, and report it.
+
+### Other differences from a player's build
+
+- **Events:** `create_entity{raise_built=true}` fires `script_raised_built` only; a player's build
+  fires `on_pre_build` and `on_built_entity` (with `player_index`, `consumed_items`). Other mods
+  listening only to `on_built_entity` won't see fallback builds. (Irrelevant on the test server,
+  which runs no other mods.)
+- **`last_user`** stays nil (there is no player to name), and there is **no undo-queue entry**.
+  With a player, `player=` would set both, but then the player path is available anyway.
+- **Order of consumption:** `create_entity` can return nil (e.g. belt rotation without
+  `fast_replace`); remove the item **after** a successful create, never before.
+- **Fast replace** must be asked for: `fast_replace = true, character = c` when the manual check
+  passes and an entity is already at the spot (otherwise nil, or the old belt vanishes).
+- **Items on the ground** under the new building are left there (unreachable under the
+  building); what a player's build does is not yet known.
+- Build smoke is shown (`create_build_effect_smoke` defaults to true); no build sound is played
+  for a scripted create (not audible on the server; unverified).
+
+## Recommendation
+
+**Player path when the run's player is attached; checked fallback only when there is no player
+(test server).** Unchanged from the plan, for these reasons:
+
+- The fallback, done right, **places exactly what the game's manual check allows**: in every case
+  above `character.can_place_entity` (= manual check + build reach) agreed with the cases a player
+  can and can't do (water, trees, rocks, buildings, same-direction belt, offshore pump off shore or
+  facing wrong, out of reach). So test-server tests of `place` are meaningful and need not be
+  limited.
+- But `create_entity` itself enforces **nothing** (collision, reach, inventory all ignored), so
+  the honesty module carries the whole check, and the remaining differences (events, `last_user`,
+  undo, item-on-ground handling, maybe drills off ore) are differences a player and other mods can
+  observe. With a player attached, `build_from_cursor` gets all of these from the game itself.
+
+The checked fallback, as `honesty.can_place` + `place` should do it:
+
+1. Snap x, y (rule above, using the direction-rotated size).
+2. `character.get_item_count(item) >= 1` → else `no_item`.
+3. Distance from the character to the snapped collision box `<= character.build_distance` → else
+   `out_of_reach` (this is what `character.can_place_entity` uses; computing it ourselves lets the
+   report say which check failed).
+4. `surface.can_place_entity{name, position, direction, force, build_check_type =
+   defines.build_check_type.manual}` → else `cannot_place`. **Never the default check type**
+   (`ghost_revive` lets a drill go off-ore and an offshore pump onto land, and refuses spots with
+   items on the ground).
+5. Fast replace if an entity of the same `fast_replaceable_group` is at the spot.
+6. `create_entity{name, position, direction, force, raise_built = true, fast_replace = <5>,
+   character = c}`; if nil → `cannot_place`, nothing consumed.
+7. Then `character.remove_item{name = item, count = 1}` (must be 1), and verify the entity exists.
+
+## To measure on the player's client
+
+With `spike_build`-style commands (cursor from inventory with `cursor_stack.transfer_stack`,
+`can_build_from_cursor`, `build_from_cursor`, verify, clear the cursor), the player's character:
+
+1. Stone furnace on open ground 5 tiles away: built, 1 consumed; events fired (`on_pre_build`,
+   `on_built_entity` with `consumed_items`), `last_user`, an undo-queue entry.
+2. Burner drill **off ore**: `can_build_from_cursor` and the result. (Manual check says no.)
+3. Reach edge: furnace with collision box 9.8 and 10.3 tiles from the character (centre 10.5 /
+   11.0 straight along x): built / not built?
+4. Furnace over an item on the ground: what happens to the item (stays, spilled aside, picked up)?
+5. Belt over a belt of another direction: fast-replaced, old belt back to the inventory? Same
+   direction: refused?
+6. Offshore pump at a shore asked with a wrong direction: refused, or turned to face the water?
+7. Snapping: furnace asked at (x + 0.3, y + 0.3) and (x + 0.7, y + 0.7): where is it built?
+8. From the plan's step 2: the same build while the player looks elsewhere / has the map open /
+   holds something in the cursor (the cursor must come back exactly).

@@ -10,7 +10,6 @@ import time
 
 import pytest
 
-MAP_SEED = 1234567  # ingame/harness.py
 BUILTIN = {"base", "space-age", "quality", "elevated-rails", "recycler"}
 
 
@@ -57,8 +56,8 @@ def test_poll_idle(h):
 def test_setup_reports_real_seed_and_mods(h):
     r = h.rcon("ap_setup", {})
     assert r["ok"] is True, r
-    assert r["seed"] == MAP_SEED
-    assert r["map_settings"]["seed"] == MAP_SEED
+    assert r["seed"] == h.seed  # the harness's seed (ingame/seeds.md)
+    assert r["map_settings"]["seed"] == h.seed
     assert isinstance(r["map_settings"]["autoplace_controls"], dict)
     mods = r["active_mods"]
     assert mods["claude-autopilot"] == "0.1.0" == r["mod_version"]

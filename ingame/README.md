@@ -41,7 +41,7 @@ stop whatever was started.
   `factorio-current.log`, `script-output/`, the lock file), `mods/` (shared by server and client:
   `mod-list.json` enabling base, space-age, quality, elevated-rails, recycler and the repo mods in
   `DEV_MODS`; symlinks to `mod/claude-autopilot` and `mod/autopilot-devtools`),
-  `saves/test.zip` (map seed 1234567), `rcon-password` (random, mode 600), `*.pid`, `*-stdout.log`.
+  `saves/test.zip` (map seed and settings: see `ingame/seeds.md`), `rcon-password` (random, mode 600), `*.pid`, `*-stdout.log`.
 - Server settings: `ingame/server-settings.json` (auto_pause off, not public, no verification, no
   game password, no autosave).
 - Processes are stopped only by the PIDs in the pidfiles, and only if that PID's command line still
@@ -74,10 +74,31 @@ one JSON line each:
   mining_time), a water tile deep in a lake plus the nearest dry spot, or a start with a clear strip
   `length` tiles east
 - `dev_place {name, positions}` / `dev_remove {unit_numbers}` → place / remove obstacles (walls)
+- `dev_try_place {name, x, y, direction?, item?, create?, consume?, require_checks?, opts?}` →
+  placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
+  reach distances, item count; then (optionally) `remove_item` + `create_entity` with the build
+  events seen (`docs/superpowers/specs/2026-12-08-placement-results.md`)
+- `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
+  entities at a spot), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
+  (shore spots where an offshore pump passes the manual check, per direction)
+- `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
+  spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
 
 The take-over, input and button commands go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
 only when autopilot-devtools is active (never in a player's run; the companion flags extra mods in
 a run's setup). There is no connected player on the server, so the run's player is index 0.
+
+## Map seed
+
+Seed and map settings are chosen in `ingame/seeds.md`: seed 424242 with
+`ingame/map-gen-settings.json` (300% starting area, no enemies within ~450 tiles). Override the
+seed with `AUTOPILOT_MAP_SEED` or `harness.py start --seed N`.
+
+## Screen control of the player's client (`ingame/desktop.py`)
+
+For player-attached checks run by the controller on the player's own game (not the harness):
+screenshots cropped to the Factorio window, clicks, moves, keys, typed text; refuses to act
+without a Factorio window. See the module docstring.
 
 ## The test client and Steam (what needs the player)
 
