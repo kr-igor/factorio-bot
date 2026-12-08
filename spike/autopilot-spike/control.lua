@@ -163,7 +163,12 @@ script.on_event(defines.events.on_tick, function(event)
     mining = ms and ms.mining or false,
   }
   if task.kind == "mine" then
-    e.mining_progress = round(player.character_mining_progress or 0)
+    -- 2.1 moved mining_progress onto LuaControl; 2.0 had character_mining_progress.
+    local ok, mp = pcall(function() return ctl.mining_progress end)
+    if not ok or mp == nil then
+      ok, mp = pcall(function() return player.character_mining_progress end)
+    end
+    e.mining_progress = round((ok and mp) or 0)
     local sel = player.selected
     e.selected = sel and sel.valid and sel.name or nil
     e.target_valid = task.target and task.target.valid or false

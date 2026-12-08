@@ -74,7 +74,7 @@ Why it exists:
   arrives through RCON commands, which the game synchronises, so this holds.
 - **Claude Code is the agent.** It runs headless, started by the companion program, with the
   game tools offered through MCP and every other tool (Bash, file read/write, web) disabled.
-- Target: Factorio 2.0 with Space Age enabled. First milestone plays on Nauvis.
+- Target: Factorio 2.1 (the player's game updated from 2.0 to 2.1.25) with Space Age enabled. First milestone plays on Nauvis.
 
 ## Approaches considered
 

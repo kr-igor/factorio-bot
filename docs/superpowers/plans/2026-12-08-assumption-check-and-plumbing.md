@@ -14,7 +14,7 @@ This plan covers only the first two stages of the design: checking the risky ass
 
 ## Global Constraints
 
-- Target: Factorio 2.0 with Space Age enabled. Use `storage` (not `global`), `helpers.table_to_json` / `helpers.json_to_table`, reply to RCON with `rcon.print`.
+- Target: Factorio 2.1 (2.1.25 installed on 2026-12-08; the design was written for 2.0) with Space Age enabled. `info.json` uses `factorio_version: "2.1"`. Check the 2.1 changelog (`factorio.app/Contents/data/changelog.txt`) before using an API; e.g. 2.1 moved `mining_progress` onto LuaControl. Use `storage` (not `global`), `helpers.table_to_json` / `helpers.json_to_table`, reply to RCON with `rcon.print`.
 - Every mod command refuses to run when `event.player_index ~= nil` (typed in chat); it prints `{"ok":false,"error":"rcon_only"}` to the player and does nothing.
 - Every action tool takes a required, non-empty `why` string.
 - The mod pauses the game itself (`game.tick_paused = true`) on: takeover, the tick a command ends for any reason, character death, and a companion yield.
