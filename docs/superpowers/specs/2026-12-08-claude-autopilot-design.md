@@ -209,6 +209,14 @@ Every action tool takes a required `why` string, which goes to the timeline.
   reach.
 - `configure(entity, …)` — recipe, filters, circuit conditions, limits, rotate.
 - `set_research(technology | queue)`.
+- `equip(item, slot)` — armour, guns, ammo and armour equipment, from the inventory, the way a
+  player moves them into those slots.
+- `shoot(target | position)` — the character's own gun, at its real range, rate of fire and ammo
+  use, driven through the character's shooting state; needs a gun and ammo equipped. A long
+  form ("keep shooting enemies in range until none remain or ammo runs out") so a fight is one
+  command, not one per shot.
+- Defences use the ordinary actions: turrets and walls with `place`/`place_ghosts`, ammo with
+  `insert`.
 - `wait(condition | duration)`.
 - `cancel()`.
 
@@ -274,11 +282,13 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
    timeline shows it.
 2. **Hand play.** All hand actions and observations; the honesty rule's tests. Claude can
    reach "automate iron plate smelting with burner drills".
-3. **Planning tools.** Calculator, router, validator, then the layout generator. Claude can
+3. **Combat and defence.** `equip`, `shoot`, attack reports, turret ammo; honesty tests for
+   combat. Claude can clear a small nest near its base and keep a turret line supplied.
+4. **Planning tools.** Calculator, router, validator, then the layout generator. Claude can
    reach "red science at N/min" with a compact build.
-4. **Robots and blueprints.** Ghost placement and construction robots.
-5. **Scores and comparison.** Score at run end; a simple way to compare two runs.
-6. Later: other planets and space platforms.
+5. **Robots and blueprints.** Ghost placement and construction robots.
+6. **Scores and comparison.** Score at run end; a simple way to compare two runs.
+7. Later: other planets, space platforms and vehicles.
 
 ## Decided by the player
 
@@ -296,6 +306,15 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
   The test layout should let an automated in-game harness be added later without restructuring,
   if a headless server is set up.
 
+- **Enemies are in scope.** Runs are played on maps with biters, under normal map settings.
+  Claude must defend itself and its factory: shooting, armour, turrets, walls, ammo supply.
+  The observation side reports attacks on the character and on buildings, enemy bases and
+  expansion, and pollution reaching enemies. Being attacked interrupts the current command and
+  pauses the game, as already described, and Claude decides what to do; the mod never fights on
+  its own. Combat follows the same honesty rule (range, rate of fire, ammo consumed), with its
+  own cheat attempts in the honesty checklist. Early milestones may be developed on a peaceful
+  map for convenience, but the first finished version plays with enemies.
+
 ## Calls made by the designer (player may override)
 
 - **Objective check.** When Claude declares an objective met, the companion checks it where it
@@ -310,9 +329,9 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
   then Take over with the same objective continues the same run and notebook; a new objective
   starts a new run. An optional per-run budget (turns or wall-clock time) is a setting, off by
   default.
-- **Enemies.** The first milestones assume a map with enemies off or peaceful. Combat actions
-  (shooting, equipment, and vehicles as a related item) come as their own milestone after
-  robots, built to the same honesty rule (rate of fire, range, ammo consumed).
+- **Vehicles** (car, tank, trains as transport the player rides) are left for later; nothing in
+  defending a base requires them. Trains as part of the factory's logistics are just buildings
+  and are allowed.
 - **Fidelity beats spectating.** The player stays attached to the character, so the mod can use
   the real player build path (placing from the cursor, blueprints). The player watches, and any
   manual movement or build input counts as Take back. Placing with `create_entity` after
