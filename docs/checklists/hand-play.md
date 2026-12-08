@@ -25,3 +25,15 @@ Factorio restarted so 0.2.0 loaded; the test game's autosave (made with 0.1.0) w
 
 Note: the Take over / Take back button moves up when the label disappears; nothing wrong, but a
 fixed layout would make it easier to hit.
+
+## Craft task, 2026-12-08
+
+Factorio restarted to load the craft code; the controller acted as the companion over RCON
+(`ap_start`, `ap_act craft`, `ap_status`) during a run started with the real Take over button.
+
+| Check | Result |
+|---|---|
+| Craft more gears than the plates allow (the player's own queued iron chests had taken the plates) | **Pass**: `blocked` / `missing_ingredients`, `craftable` 3, `missing` iron-plate 14, nothing changed |
+| 3 gears | **Pass**: finished in 94 ticks (3×31+1) |
+| Player queued 15 iron chests (real right-clicks in the crafting menu) before Take over; then `craft` 10 gears | **Pass**: `queued_before` 15, the gears waited behind the player's chests; the player's GUI queue showed the chest entry, then the gear entry |
+| Real W while the gears waited | **Pass**: `interrupted` / `take_back`, `cancelled` 10, plates back (120 before and after); the player's chests went on crafting (67 → 75 → 81) |
