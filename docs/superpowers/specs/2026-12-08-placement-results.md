@@ -174,3 +174,62 @@ With `spike_build`-style commands (cursor from inventory with `cursor_stack.tran
 7. Snapping: furnace asked at (x + 0.3, y + 0.3) and (x + 0.7, y + 0.7): where is it built?
 8. From the plan's step 2: the same build while the player looks elsewhere / has the map open /
    holds something in the cursor (the cursor must come back exactly).
+
+## Measured on the player's client (2026-12-08, by the controller)
+
+The player's own Mac client (Factorio 2.1.25, Steam), hosted Freeplay on seed 98765 with Starting
+area 300% (not public, Steam or LAN), mods: built-ins + claude-autopilot + autopilot-devtools.
+`dev_player_build` (devtools) does the player path: the item's stack into the cursor with
+`cursor_stack.transfer_stack` (remembering what the cursor held), `can_build_from_cursor`,
+`build_from_cursor`, then restores the cursor; it reports events, `last_user`, the undo-stack
+delta and the inventory delta. Real mouse/keyboard builds (pipette Q, left click) were used to
+check what the **player** can do where the script call might differ. The survey matched
+`ingame/seeds.md` (iron 28, copper 44, stone 38, coal 54, trees 44, water 45, no enemies within 200).
+
+| Case | Player path (`build_from_cursor`) | Real click | Fallback (server) | Same? |
+|---|---|---|---|---|
+| Furnace on open ground | built; `on_built_entity` (player_index 1, `consumed_items`), `last_user` = player, undo +1, 1 consumed | – | built; `script_raised_built` only, no `last_user`, no undo | **events / last_user / undo differ** |
+| Snapping: furnace (6.3, 0.3), belt (3.3, -3.8) | (6, 0), (3.5, -3.5) | – | same | yes |
+| Burner drill off ore (N, E) | `can_build_from_cursor` false, nothing built | – | manual: refused | yes |
+| **Reach** (box distance) | built at box **10.04, 10.1, 10.3, … 19.1**; refused at 20.1 | built at box **9.57, 9.61** (centre 10.12); **not** built at **10.04, 10.43, 12.1** | `character.can_place_entity`: box ≤ 10 | **script call is NOT a reach check**; real player = box ≤ `build_distance` |
+| Furnace over an item on the ground | built; the item **picked up into the inventory** (+1 iron plate) | same (+1 iron plate) | built; the item stays under the building | **differs** |
+| Belt east over belt north | fast-replaced, inventory net 0 (old belt back) | – | with `fast_replace` + `character`: same | yes |
+| Belt over a same-direction belt; chest over a belt | refused | – | refused | yes |
+| Offshore pump: shore, wrong direction (N/E/W) / right (S) / on land | refused / built / refused | – | same (manual) | yes (no auto-rotation on the script path) |
+| No item in the inventory | refused (`can_build_from_cursor` false) | – | must be checked by the mod | – |
+| Player holds 5 furnaces in the cursor | built a belt; the cursor came back with exactly 5 furnaces | – | n/a | ok |
+| **Map open** (remote view) | `player.get_main_inventory()` is **nil**: the player path cannot run | – | n/a | **needs handling** |
+
+Other observations:
+- `player.build_distance` reads 10, yet `build_from_cursor` called from a script built at box
+  distance 19.1. The spike's "fails silently out of reach" was beyond ~20 tiles. **The mod must
+  check reach itself (box ≤ `build_distance`) on the player path too.**
+- Synthetic key presses (Q, M, W) register, but a single held key-down does not walk the
+  character; repeated key-down events (every 30 ms, like autorepeat) do. `ingame/desktop.py`'s
+  `key NAME HOLD` should repeat while held.
+- `dev_character` creates a test character when none exists, also on the player's client; don't
+  call it there.
+
+## Decision (step 3)
+
+**Player path when the run's player is attached and in their character view; the checked
+fallback otherwise (test server, or the player has the map open).** In both, the honesty module
+does every check first, the same way:
+
+1. Snap the position.
+2. Item in the character's main inventory (`character.get_item_count`, not the player's,
+   which is nil in map view) → else `no_item`.
+3. Box distance ≤ `character.build_distance` → else `out_of_reach` (**also on the player path**:
+   `build_from_cursor` does not enforce the player's reach).
+4. Manual placement check (`can_place_entity`, `build_check_type.manual`; on the player path
+   `can_build_from_cursor` as well) → else `cannot_place`.
+5. Build: player path = cursor from inventory → `build_from_cursor` → restore the cursor exactly;
+   fallback = `create_entity{raise_built = true, fast_replace, character}`, then pick up the items
+   on the ground the building covers into the character (as a player's build does; what doesn't
+   fit is reported, never lost), then remove 1 item.
+6. Verify the entity exists; report `path` (`player` / `fallback`) in the result, so a run's
+   record shows which path each build used.
+
+The remaining fallback differences (`script_raised_built` instead of `on_built_entity`, no
+`last_user`, no undo entry) are acceptable for the test server and for the map-open case, and
+are listed in `honesty.lua`'s audit list.

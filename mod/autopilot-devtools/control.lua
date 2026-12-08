@@ -432,6 +432,85 @@ handlers.dev_give = function(args)
   return {inventory = inv_counts(c)}
 end
 
+-- {name, x, y, direction?, item?, player?}: the PLAYER path, for comparison with dev_try_place.
+-- Moves the item's stack from the player's inventory into the cursor (remembering what the
+-- cursor held), checks can_build_from_cursor, calls build_from_cursor, reports what was built,
+-- the build events, last_user, the undo stack size and the inventory delta, then restores the
+-- player's cursor. Needs a connected player (the player's own client).
+handlers.dev_player_build = function(args)
+  local p = target_player(args)
+  if not (p and p.valid and p.character) then return {ok = false, error = "no_player"} end
+  local name = args.name
+  local proto = prototypes.entity[name]
+  if not proto then return {ok = false, error = "bad_args", detail = "name"} end
+  local item = args.item or name
+  local dir = DIRS[args.direction or "north"]
+  if dir == nil then return {ok = false, error = "bad_args", detail = "direction"} end
+  local pos = {x = args.x, y = args.y}
+  local c = p.character
+  local inv = p.get_main_inventory()
+  local cs = p.cursor_stack
+  local prior = (cs and cs.valid_for_read) and {name = cs.name, count = cs.count} or nil
+  local before = inv_counts(c)
+  if prior then before[prior.name] = (before[prior.name] or 0) + prior.count end
+  local undo = p.undo_redo_stack
+  local undo_before = undo and undo.get_undo_item_count() or nil
+  local out = {character = pos_of(c.position), build_distance = p.build_distance,
+               dist_box = round(dist_to_box(c.position, placed_box(proto, pos, dir))),
+               prior_cursor = prior}
+  p.clear_cursor()
+  local stack = inv.find_item_stack(item)
+  out.has_item = stack ~= nil
+  if stack then out.transferred = cs.transfer_stack(stack) end
+  out.can_build_from_cursor = p.can_build_from_cursor{position = pos, direction = dir}
+  local existing = {}
+  for _, e in pairs(c.surface.find_entities_filtered{name = name, position = pos, radius = 2}) do
+    existing[e.unit_number or 0] = true
+  end
+  capture = {}
+  local ok, err = pcall(p.build_from_cursor, {position = pos, direction = dir})
+  out.events = capture
+  capture = nil
+  out.build_call_ok = ok
+  if not ok then out.build_error = tostring(err) end
+  for _, e in pairs(c.surface.find_entities_filtered{name = name, position = pos, radius = 2}) do
+    if not existing[e.unit_number or 0] then
+      out.created = {name = e.name, position = pos_of(e.position),
+                     direction = DIR_NAMES[e.direction] or e.direction, unit_number = e.unit_number,
+                     last_user = e.last_user and e.last_user.name or nil}
+      if e.type == "mining-drill" then
+        for k, v in pairs(defines.entity_status) do if v == e.status then out.created.status = k end end
+      end
+    end
+  end
+  out.undo_items_delta = undo and (undo.get_undo_item_count() - undo_before) or nil
+  p.clear_cursor()
+  if prior then
+    local s2 = inv.find_item_stack(prior.name)
+    if s2 then cs.transfer_stack(s2) end
+  end
+  local now = cs.valid_for_read and {name = cs.name, count = cs.count} or nil
+  out.cursor_restored = (prior == nil and now == nil) or
+    (prior ~= nil and now ~= nil and prior.name == now.name and prior.count == now.count)
+  local after = inv_counts(c)
+  if now then after[now.name] = (after[now.name] or 0) + now.count end
+  local delta = {}
+  for k, v in pairs(after) do if v ~= (before[k] or 0) then delta[k] = v - (before[k] or 0) end end
+  for k, v in pairs(before) do if after[k] == nil then delta[k] = -v end end
+  out.inventory_delta = delta
+  return out
+end
+
+-- {items = {name = count}, player?}: set up the connected player's inventory (test tooling).
+handlers.dev_give_player = function(args)
+  local p = target_player(args)
+  if not (p and p.valid and p.character) then return {ok = false, error = "no_player"} end
+  for name, count in pairs(args.items or {}) do
+    if count > 0 then p.insert{name = name, count = count} else p.remove_item{name = name, count = -count} end
+  end
+  return {inventory = inv_counts(p.character), position = pos_of(p.character.position)}
+end
+
 -- {x, y, radius?=0.5}: what is at a spot (entities incl. items on ground), and the tile there.
 handlers.dev_at = function(args)
   local s = game.surfaces["nauvis"]
