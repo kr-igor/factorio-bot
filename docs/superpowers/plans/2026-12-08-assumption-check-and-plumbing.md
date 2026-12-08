@@ -430,7 +430,7 @@ The `rt` fixture (in `tests_lua/conftest.py`) loads the mod with a fake world: a
 
 **Interfaces:**
 - Produces:
-  - `runs.Run.create(runs_dir: Path, run_id: str, objective: str, setup: dict, claude_meta: dict) -> Run` → creates `runs_dir/<run_id>/` with `setup.json` (`setup` from `ap_setup` merged with `claude_meta`: `model`, `claude_code_version`, `prompt_tools_sha256`), `timeline.jsonl`, `notes.md`. `Run.open(runs_dir, run_id) -> Run` for resume.
+  - `runs.Run.create(runs_dir: Path, run_id: str, objective: str, setup: dict, claude_meta: dict, *, now: datetime | None = None) -> Run` → creates `runs_dir/<UTC YYYYmmddTHHMMSSZ>-<run_id>/` (mode 0700; `_2`, `_3`, ... suffix if taken) with `setup.json` (`setup` from `ap_setup` merged with `claude_meta`: `model`, `claude_code_version`, `prompt_tools_sha256`; plus `run_id`, `objective`, `started_at`, `dir_name`, and `extra_mods` when `active_mods` is present, with a logged warning if non-empty), `timeline.jsonl`, `notes.md`. Exposes `run.dir`, `run.dir_name`, `run.run_id`, `run.objective`, `run.setup`, `run.timeline`, `run.timeline_entries()`. `Run.open(runs_dir, name) -> Run` for resume: `name` is a directory name or a bare mod run id (most recent match; `FileNotFoundError` if none).
   - `Run.notes_read() -> str`, `Run.notes_write(text: str) -> None` (replaces; also appends a `notes` timeline entry with the full text).
   - `timeline.Timeline(path)`: `record(kind: str, **fields)` appends one JSON line with `ts` (ISO UTC), `kind`, and the fields; `kind` ∈ `run_start`, `tool_call`, `notes`, `run_end`, `error`. A `tool_call` carries `tool`, `args`, `why`, `result`, `tick_before`, `tick_after`, `duration_s`.
 
@@ -438,9 +438,9 @@ The `rt` fixture (in `tests_lua/conftest.py`) loads the mod with a fake world: a
 
 ```python
 def test_create_writes_setup_and_run_start(tmp_path):
-    r = Run.create(tmp_path, "run-1", "chop a tree", {"seed": 42}, {"model": "m"})
-    assert json.loads((tmp_path/"run-1/setup.json").read_text())["seed"] == 42
-    first = json.loads((tmp_path/"run-1/timeline.jsonl").read_text().splitlines()[0])
+    r = Run.create(tmp_path, "run-1", "chop a tree", {"seed": 42}, {"model": "m"}, now=T0)
+    assert json.loads((tmp_path/"20261208T120000Z-run-1/setup.json").read_text())["seed"] == 42
+    first = json.loads((r.dir/"timeline.jsonl").read_text().splitlines()[0])
     assert first["kind"] == "run_start" and first["objective"] == "chop a tree"
 
 def test_tool_call_entries_are_one_line_each(tmp_path): ...

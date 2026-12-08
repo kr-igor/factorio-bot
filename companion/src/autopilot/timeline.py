@@ -1,0 +1,47 @@
+"""The run timeline: one JSON object per line, appended and flushed as it happens.
+
+Every entry has `ts` (ISO 8601, UTC) and `kind`. A `tool_call` carries `tool`, `args`, `why`,
+`result`, `tick_before`, `tick_after`, `duration_s`. Values JSON can't encode are written with
+str() rather than failing the run.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+KINDS = ("run_start", "tool_call", "notes", "run_end", "error")
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class Timeline:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+
+    def record(self, kind: str, **fields: Any) -> dict:
+        """Append one entry and return it. Raises ValueError for an unknown kind or a `ts` field."""
+        if kind not in KINDS:
+            raise ValueError(f"unknown timeline kind {kind!r}; expected one of {KINDS}")
+        if "ts" in fields:
+            raise ValueError("'ts' is set by the timeline")
+        entry = {"ts": utc_now_iso(), "kind": kind, **fields}
+        line = json.dumps(entry, default=str, ensure_ascii=False) + "\n"
+        with self._lock:
+            # Opened per entry: each line is written and closed (so flushed) before returning,
+            # and no handle outlives the call.
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(line)
+        return entry
+
+    def entries(self) -> list[dict]:
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
