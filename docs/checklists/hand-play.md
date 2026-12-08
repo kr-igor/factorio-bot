@@ -113,3 +113,14 @@ Note: `player.insert` (devtools set-up) tops up the cursor stack first when the 
 | Burner-iron block on iron ore at (-27, 22): 2 burner drills facing north feeding 2 stone furnaces, one command, from 65 tiles away | **Pass**: 4 built, `path.player` 4, walked 64.2 tiles, 437 ticks; 5 coal into each (insert), 900 ticks later each furnace held 2 iron plates |
 | 20 chests with 15 held, `partial: true`, real W during the walk | **Pass**: `interrupted` / `take_back`, 0 built, 20 `remaining`, `missing_items` chest 5 |
 | The same plan to the end | **Pass**: 15 built (`path.player` 15), `blocked` / `no_item`, 5 `remaining`, `missing_items` chest 5 |
+
+## wait / entity / data / production task, 2026-12-08
+
+| Check | Result |
+|---|---|
+| Furnace placed (player path), 5 coal + 20 ore inserted, `wait` until its output holds 3 iron plates | **Pass**: waited 579 ticks (3 × 192 + 3), game tick advanced exactly 579 |
+| `entity` on that furnace | **Pass**: working, recipe iron-plate, burner coal 3.13 MJ left, fuel 4 coal, input 16 ore, output 3 plates |
+| `production` iron-plate, 60 s | **Pass**: 3 per minute, 3 in the window |
+| `wait` 120 ticks | **Pass**: exactly 120 |
+| `wait` 3000 ticks, real W after ~1 s | **Pass**: `interrupted` / `take_back` after 184 ticks |
+| Production against the P window | Not compared on screen |
