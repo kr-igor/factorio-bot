@@ -50,8 +50,8 @@ MAP_SEED = 1234567
 TEST_PLAYER = "autopilot-test"
 
 BUILTIN_MODS = ["base", "space-age", "quality", "elevated-rails", "recycler"]
-# Repo mods linked into the harness mods dir; mod/claude-autopilot joins this list later.
-DEV_MODS = ["autopilot-devtools"]
+# Repo mods linked into the harness mods dir and enabled in its mod-list.json.
+DEV_MODS = ["claude-autopilot", "autopilot-devtools"]
 
 SERVER_READY_TIMEOUT_S = 180
 CLIENT_READY_TIMEOUT_S = 240

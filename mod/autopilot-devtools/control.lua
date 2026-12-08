@@ -130,6 +130,30 @@ handlers.dev_dump = function(args)
   return {what = args.what, data = data, file = args.file}
 end
 
+-- Player stand-ins for the server-only harness, through claude-autopilot's test interface (which
+-- that mod adds only when this mod is active). They run the same code as the GUI's Take over
+-- button and the linked custom inputs. player_index defaults to 0 (no such player).
+local AUTOPILOT = "claude-autopilot-test"
+
+local function autopilot_interface()
+  return remote.interfaces[AUTOPILOT] ~= nil
+end
+
+-- {objective, player_index?}
+handlers.dev_take_over = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  local res = remote.call(AUTOPILOT, "take_over", tonumber(args.player_index) or 0, args.objective)
+  if not res.ok then return {ok = false, error = res.error} end
+  return {run_id = res.run_id}
+end
+
+-- {player_index?}: as if that player pressed a movement / build / mine / shoot key.
+handlers.dev_press_input = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  remote.call(AUTOPILOT, "press_input", tonumber(args.player_index) or 0)
+  return {}
+end
+
 -- {msg}: writes to the server's factorio-current.log.
 handlers.dev_log = function(args)
   log("[dev_log] " .. tostring(args.msg))

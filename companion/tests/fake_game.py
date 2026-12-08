@@ -52,6 +52,16 @@ class _Error(Exception):
         self.code, self.detail = code, detail
 
 
+def _drop_nulls(v: Any) -> Any:
+    """The mod can't send null: helpers.table_to_json leaves out keys whose value is nil (checked
+    on 2.1.25: an idle ap_poll has no run_id / objective / command). Mirror that."""
+    if isinstance(v, dict):
+        return {k: _drop_nulls(x) for k, x in v.items() if x is not None}
+    if isinstance(v, list):
+        return [_drop_nulls(x) for x in v]
+    return v
+
+
 def _num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -226,7 +236,7 @@ class FakeGame:
             reply = {"ok": False, "error": "bad_args", "detail": str(e)}
         except _Error as e:
             reply = {"ok": False, "error": e.code, "detail": e.detail}
-        return json.dumps(reply, ensure_ascii=False) + "\n"
+        return json.dumps(_drop_nulls(reply), ensure_ascii=False) + "\n"
 
     # ---------------------------------------------------------------- helpers
 

@@ -321,6 +321,16 @@ touched.
 **Done when:** start → test client joins → `dev_ping` over RCON → screenshot file exists →
 character present for the test player → stop leaves no processes; one in-game smoke test passes.
 
+**Outcome (2026-12-08):** the test client is blocked by Steam: the Steam copy of Factorio,
+started directly, hands itself to Steam ("Steam requires game restart") and Steam won't start a
+second copy while the player's game runs (details in `ingame/README.md`). **The player chose
+server-only in-game testing (2026-12-08).** The harness runs the dedicated server with
+`autopilot-devtools` and `claude-autopilot`; a player-less test character (`dev_character`)
+stands in for character-level checks, and `dev_take_over` / `dev_press_input` drive the mod's
+Take over and take-back-key paths through a test interface the mod adds only when
+`autopilot-devtools` is active. Player-level checks (GUI, buttons, chat rejection, real key
+presses, screenshots) stay on the player's checklist (`docs/checklists/plumbing.md`).
+
 ---
 
 ### Task 5: Mod bridge, run state machine, GUI and pausing

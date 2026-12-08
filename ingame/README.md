@@ -4,6 +4,10 @@ A dedicated Factorio test server (and, where possible, a windowed test client) t
 can drive over RCON to check mod work against the real game. The player's own game, config, saves
 and mods are never touched.
 
+**Server-only is the chosen mode (player's decision, 2026-12-08):** Steam blocks the test client
+(see the end of this file). The server runs `claude-autopilot` with `autopilot-devtools`; what
+needs a real player is on `docs/checklists/plumbing.md`.
+
 ## Use
 
 Run from `companion/` so the companion venv (and its `RconClient`) is used:
@@ -35,8 +39,8 @@ stop whatever was started.
 - Everything under `~/.local/share/claude-autopilot/ingame/` (override `AUTOPILOT_INGAME_DIR`):
   `server-config.ini` / `client-config.ini` (`[path] write-data=` → `server/` / `client/`, which hold
   `factorio-current.log`, `script-output/`, the lock file), `mods/` (shared by server and client:
-  `mod-list.json` enabling base, space-age, quality, elevated-rails, recycler and the dev mods;
-  symlinks to `mod/autopilot-devtools`, add `mod/claude-autopilot` to `DEV_MODS` later),
+  `mod-list.json` enabling base, space-age, quality, elevated-rails, recycler and the repo mods in
+  `DEV_MODS`; symlinks to `mod/claude-autopilot` and `mod/autopilot-devtools`),
   `saves/test.zip` (map seed 1234567), `rcon-password` (random, mode 600), `*.pid`, `*-stdout.log`.
 - Server settings: `ingame/server-settings.json` (auto_pause off, not public, no verification, no
   game password, no autosave).
@@ -56,6 +60,14 @@ one JSON line each:
 - `dev_dump {what=players|entities, radius?, file?}` → returns the data; with `file`, also writes it
   to `server/script-output/<file>`
 - `dev_log {msg}` → `log()` to the server's `factorio-current.log`
+- `dev_take_over {objective, player_index?=0}` → `{run_id}`: the Take over button's path
+  (`run.request`) in claude-autopilot; errors `busy`, `no_objective`, `no_autopilot`
+- `dev_press_input {player_index?=0}` → as if that player pressed a linked movement / build / mine /
+  shoot key (take back while `running` and the player is the run's player)
+
+The last two go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
+only when autopilot-devtools is active (never in a player's run; the companion flags extra mods in
+a run's setup). There is no connected player on the server, so the run's player is index 0.
 
 ## The test client and Steam (what needs the player)
 

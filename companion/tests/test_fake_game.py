@@ -87,3 +87,8 @@ async def test_unknown_kind(fake_game, client):
 async def test_setup_reports_mods(fake_game, client):
     s = await call(client, "setup", {})
     assert set(s) >= {"ok", "seed", "map_settings", "game_version", "mod_version", "active_mods"}
+
+
+async def test_replies_leave_out_nulls_like_table_to_json(fake_game, client):
+    p = await call(client, "poll", {})
+    assert p == {"ok": True, "state": "idle", "paused": False, "tick": fake_game.tick}
