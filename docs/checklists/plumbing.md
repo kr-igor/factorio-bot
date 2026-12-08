@@ -266,3 +266,38 @@ running for that run).
 Observed:
 
 Then stop the companion with Ctrl-C (it logs nothing about a run: none is live).
+
+---
+
+## Results — 2026-12-08, run by Claude through screen control
+
+Run on the player's own Mac client (Factorio 2.1.25, Steam), hosted Freeplay, seed 3989709934
+(not public, not Steam, not LAN), mods: built-ins + claude-autopilot only. Claude drove the
+game with real mouse clicks and key presses (macOS CoreGraphics events, with the player's
+Screen Recording + Accessibility permission for iTerm) and read screenshots, RCON replies and
+the run folders. No step was simulated through devtools.
+
+| Item | Result |
+|---|---|
+| 1. Button and frame | **Pass**, with a note: the `Autopilot` button is hidden under the debug FPS counter (top left) when "show FPS" is on; it works (tooltip, click) and is visible in map view. Frame toggles open/closed/open with the right contents. |
+| 2. Take over, no objective | **Pass**: chat `Claude Autopilot: type an objective first.`, still idle, unpaused. |
+| 3. Take over pauses | **Pass**: tick frozen at 6718, state line and button flipped, box read-only, `ap_poll` `requested` with `run-6718-1`. |
+| 4. Chat refused | **Pass**: `/ap_poll {}` and `/ap_end …` each printed `{"ok":false,"error":"rcon_only"}`; state unchanged; no achievements warning. |
+| 5. Start, W takes back | **Pass**: real W → `take_back`, unpaused, button greyed. |
+| 6. End the run | **Pass** (ends in idle). The first try was ended by the mod itself after 300 ticks without a poll (`take_back_no_companion`, as designed); `ap_end` itself verified in item 7. |
+| 7. Button and other keys | **Pass** for the Take back button, S, A, D, left click, right click, Space: each `running` → `take_back`, unpaused; fast `ap_end` → idle. S while `requested` does nothing. Clicking the Autopilot button while running does **not** take back. |
+| 8. Walk, player attached | **Pass**: 19.15 tiles in 131 ticks, within 1 tile, paused on the end tick; mouse moved meanwhile. |
+| 9. W mid-walk | **Pass**: `interrupted` / `take_back` after 73 ticks (10.5 tiles), unpaused. |
+| 10. Mine with the cursor on a neighbour | **Pass with rocks** (no trees near spawn on this desert seed): mined the named big sand rock (242 ticks, +21 stone) while the mouse pointed at another rock; the named one gone, the other kept. Overlapping trees were covered by the spike and the test server. |
+| 11. Mine out of reach | **Pass** (rock 24 tiles away): `blocked` / `out_of_reach`, 0 ticks, nothing changed. |
+| 12. Claude plays | **Pass** (objective: nearest big sand rock, no trees nearby): observe_self → scan → notes_write → walk_to → mine (+21 stone) → scan, `OBJECTIVE COMPLETE`, run ended `claude_finished` in 15 s; only `mcp__factorio__*` tools; `setup.json` seed = live seed, `extra_mods: []`. |
+| 13. W during Claude's walk | **Pass**: walk_to `interrupted` / `take_back` after 10.2 tiles, run ended `take_back`, Claude's process gone, game idle. |
+
+Findings for the next stage:
+- **`ap_scan` is flooded by ore tiles.** It lists the nearest 200 entities; next to an ore patch
+  all 200 are resource tiles and trees/rocks further out never appear. Resource tiles must be
+  summarised as patches (the design already says so) before Claude plays near ore.
+- **The objective box keeps the last objective** after a run; typing a new one appends unless
+  the old text is cleared first. Consider clearing or selecting it when a run ends.
+- **The Autopilot button can be covered** by the debug FPS counter; a different spot or a
+  sprite button would avoid it.
