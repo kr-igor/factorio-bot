@@ -298,7 +298,8 @@ them, ignore them, or ask them to try again with different constraints.
   as possible within a given area and orientation, with input/output points. Approach is the
   builder's call: parameterised known-good patterns plus a constraint solver for packing is the
   expected starting point.
-- **Router.** Belts and pipes between points around obstacles, using underground belts and pipes,
+- **Router.** Belts and pipes between points around obstacles, using underground belts and pipes
+  (pipes underground wherever possible — the player's rule, 2026-12-08),
   minimising length and footprint (A* or similar on the tile grid, aware of belt lanes and
   underground limits).
 - **Validator.** Given a planned layout: collisions, unconnected belts/pipes, machines that will
