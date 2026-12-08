@@ -105,3 +105,11 @@ The test save now has electronics researched by script and one furnace destroyed
 | Pipe line from the offshore pump, 9 tiles | **Pass**: one underground pair (entrance faces the pump), `connected`, water 100 at the far end after 300 ticks |
 
 Note: `player.insert` (devtools set-up) tops up the cursor stack first when the cursor holds the same item.
+
+## build_plan task, 2026-12-08
+
+| Check | Result |
+|---|---|
+| Burner-iron block on iron ore at (-27, 22): 2 burner drills facing north feeding 2 stone furnaces, one command, from 65 tiles away | **Pass**: 4 built, `path.player` 4, walked 64.2 tiles, 437 ticks; 5 coal into each (insert), 900 ticks later each furnace held 2 iron plates |
+| 20 chests with 15 held, `partial: true`, real W during the walk | **Pass**: `interrupted` / `take_back`, 0 built, 20 `remaining`, `missing_items` chest 5 |
+| The same plan to the end | **Pass**: 15 built (`path.player` 15), `blocked` / `no_item`, 5 `remaining`, `missing_items` chest 5 |
