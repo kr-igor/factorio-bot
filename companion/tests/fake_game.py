@@ -24,6 +24,8 @@ TYPE_EXEC = 2
 TYPE_AUTH_RESPONSE = 2
 TYPE_AUTH = 3
 
+PASSWORD = "test-password"
+
 KINDS = ("walk_to", "mine")
 
 
@@ -47,7 +49,7 @@ def _num(v: Any) -> bool:
 
 
 class FakeGame:
-    def __init__(self, password: str = "test-password", *, seed: int = 123456):
+    def __init__(self, password: str = PASSWORD, *, seed: int = 123456):
         self.password = password
         self.seed = seed
         self.port: int | None = None

@@ -6,7 +6,7 @@ import pytest
 from autopilot.rcon import RconAuthError, RconClient, RconUnavailable
 from autopilot.protocol import GameError, call
 
-from conftest import PASSWORD
+from fake_game import PASSWORD
 
 
 async def test_command_roundtrip(fake_game, client):

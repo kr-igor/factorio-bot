@@ -2,9 +2,7 @@ import pytest
 
 from autopilot.config import Settings
 from autopilot.rcon import RconClient
-from fake_game import FakeGame
-
-PASSWORD = "test-password"
+from fake_game import PASSWORD, FakeGame
 
 
 @pytest.fixture(autouse=True)
