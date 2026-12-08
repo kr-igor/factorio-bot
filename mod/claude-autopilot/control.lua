@@ -10,6 +10,8 @@ local honesty = require("scripts.honesty")
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
 runner.register("craft", require("scripts.actions.craft"))
+runner.register("place", require("scripts.actions.place"))
+runner.register("pickup", require("scripts.actions.pickup"))
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",

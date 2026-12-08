@@ -1,0 +1,300 @@
+-- place {item, x, y, direction?, entity?}: build one item from the character's inventory, as a
+-- player's click does. Instant, as a player's build is: the command ends in the tick it starts.
+--
+-- Checks first, in the placement decision's order (honesty.can_place;
+-- docs/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
+-- the item in the character's main inventory (no_item), box distance <= build_distance
+-- (out_of_reach: also on the player path, where build_from_cursor does not check reach), the
+-- game's manual placement check (cannot_place). A refusal changes nothing and consumes nothing.
+--
+-- Then one of two paths, reported as `path`:
+--   player    the run's player is attached to this character and in character view
+--             (controller_type character): the item's stack goes from the inventory into the
+--             player's cursor, can_build_from_cursor (else cannot_place), build_from_cursor, and
+--             the cursor is put back exactly as it was (what it held, and a cursor ghost). The
+--             game consumes the item, fast-replaces, picks up items on the ground, fires
+--             on_built_entity, sets last_user and the undo entry itself.
+--   fallback  no player (the test server), the map is open (remote view: the player's own
+--             inventory reads nil), or the cursor holds something that can't be put back exactly
+--             (a blueprint or other item with data; or it couldn't be emptied):
+--             surface.create_entity{raise_built = true, fast_replace when an entity of the same
+--             fast_replaceable_group is at the spot, character = c} (the replaced entity's item
+--             goes back to the character, as for a player); nil -> cannot_place with nothing
+--             consumed; then 1 item is removed, and items on the ground under the building are
+--             picked up into the character (what doesn't fit stays on the ground, reported).
+--             Differences from a player's build: honesty.lua's audit list.
+-- Either way the entity is looked up at the snapped position afterwards; not there -> blocked /
+-- cannot_place.
+-- Report: {entity = {name, position, direction, unit_number}, path, path_reason?, picked_up?,
+-- left_on_ground?, replaced?, cursor_restored? (player path), ticks = 0}; when blocked: {detail,
+-- position}.
+
+local honesty = require("scripts.honesty")
+local targets = require("scripts.target")
+
+local place = {interrupt_on = {}}
+
+local DIRECTIONS = {"north", "east", "south", "west"}
+
+local function direction_of(name)
+  for _, d in ipairs(DIRECTIONS) do
+    if d == name then return defines.direction[d] end
+  end
+  return nil
+end
+
+local function direction_name(v)
+  for _, d in ipairs(DIRECTIONS) do
+    if defines.direction[d] == v then return d end
+  end
+  return v
+end
+
+local function lookup(kind, name)
+  local ok, p = pcall(function() return prototypes[kind][name] end)
+  if ok then return p end
+  return nil
+end
+
+local function places(entity_proto, item)
+  local ok, list = pcall(function() return entity_proto.items_to_place_this end)
+  for _, it in pairs(ok and list or {}) do
+    if it.name == item then return true end
+  end
+  return false
+end
+
+-- args -> item, entity name, direction; or nil, why (bad_args).
+local function parse(args)
+  local item = args.item
+  if type(item) ~= "string" or item == "" then
+    return nil, "item (an item name from your inventory, e.g. stone-furnace) is required"
+  end
+  if not (targets.finite(args.x) and targets.finite(args.y)) then
+    return nil, "x and y (numbers) are required"
+  end
+  local direction = defines.direction.north
+  if args.direction ~= nil then
+    direction = type(args.direction) == "string" and direction_of(args.direction) or nil
+    if direction == nil then
+      return nil, "direction must be north, east, south or west, got " .. tostring(args.direction)
+    end
+  end
+  local item_proto = lookup("item", item)
+  if item_proto == nil then return nil, "unknown item " .. item end
+  local result = item_proto.place_result
+  if result == nil then return nil, item .. " cannot be placed (it is not a building)" end
+  local entity = result.name
+  if args.entity ~= nil and args.entity ~= entity then
+    local proto = type(args.entity) == "string" and lookup("entity", args.entity) or nil
+    if proto == nil then return nil, "unknown entity " .. tostring(args.entity) end
+    if not places(proto, item) then
+      return nil, item .. " does not place " .. args.entity .. " (it places " .. entity .. ")"
+    end
+    entity = args.entity
+  end
+  return item, entity, direction
+end
+
+local function brief(e)
+  return {name = e.name, position = {x = e.position.x, y = e.position.y},
+          direction = direction_name(e.direction), unit_number = e.unit_number}
+end
+
+local function empty(t)
+  return next(t) == nil
+end
+
+---------------------------------------------------------------------------- the player path
+
+-- Why the player path can't be used, or nil when it can.
+local function player_path_refusal(ctx)
+  local p = ctx.player
+  if p == nil or not p.valid then return "no player is attached (test character)" end
+  if p.character ~= ctx.character then return "the player is not this character" end
+  if p.controller_type ~= defines.controllers.character then
+    return "the player is not in character view (map or other view open)"
+  end
+  if p.cursor_stack == nil then return "the player has no cursor" end
+  return nil
+end
+
+local function quality_name(q)
+  if type(q) == "table" or type(q) == "userdata" then return q.name end
+  return q or "normal"
+end
+
+-- What the cursor holds, to put back afterwards: {} when empty, {name, count, quality}; nil and
+-- why when it holds something find_item_stack can't bring back exactly (an item with data).
+local function cursor_contents(p)
+  local cs = p.cursor_stack
+  if not cs.valid_for_read then return {} end
+  local ok, data = pcall(function() return cs.item end)
+  if ok and data ~= nil then
+    return nil, "the cursor holds an item with data (" .. cs.name .. ")"
+  end
+  return {name = cs.name, count = cs.count, quality = quality_name(cs.quality)}
+end
+
+local function cursor_ghost(p)
+  local ok, g = pcall(function() return p.cursor_ghost end)
+  if ok then return g end
+  return nil
+end
+
+-- Bring the cursor back to `prior`: clear it into the inventory, then move exactly prior.count of
+-- prior's item from the inventory into it (several stacks if need be), and the cursor ghost.
+-- True when the cursor holds what it held before.
+local function restore_cursor(p, inv, prior, ghost)
+  p.clear_cursor()
+  local cs = p.cursor_stack
+  if prior.name then
+    for _ = 1, 20 do
+      local have = cs.valid_for_read and cs.count or 0
+      if have >= prior.count then break end
+      local st = inv.find_item_stack{name = prior.name, quality = prior.quality}
+      if st == nil then break end
+      cs.transfer_stack(st, prior.count - have)
+      local now = cs.valid_for_read and cs.count or 0
+      if now <= have then break end
+    end
+  end
+  if ghost ~= nil then pcall(function() p.cursor_ghost = ghost end) end
+  if prior.name == nil then return not cs.valid_for_read end
+  return cs.valid_for_read and cs.name == prior.name and cs.count == prior.count and
+         quality_name(cs.quality) == prior.quality
+end
+
+-- The player's build. Returns {built = bool, cursor_restored}, or nil and why to use the fallback
+-- (nothing changed then).
+local function build_as_player(ctx, item, name, pos, direction)
+  local p, c = ctx.player, ctx.character
+  local prior, why = cursor_contents(p)
+  if prior == nil then return nil, why end
+  local ghost = cursor_ghost(p)
+  local cs = p.cursor_stack
+  if prior.name then
+    p.clear_cursor()
+    if cs.valid_for_read then
+      return nil, "the cursor could not be emptied into the inventory (inventory full)"
+    end
+  end
+  local inv = c.get_main_inventory()
+  local stack = inv.find_item_stack(item)
+  local built = false
+  if stack ~= nil then
+    cs.transfer_stack(stack)
+    if p.can_build_from_cursor{position = pos, direction = direction} then
+      local ok, err = pcall(function()
+        p.build_from_cursor{position = pos, direction = direction}
+      end)
+      if not ok then log("[claude-autopilot] build_from_cursor failed: " .. tostring(err)) end
+      built = ok
+    end
+  end
+  local restored = restore_cursor(p, inv, prior, ghost)
+  return {built = built, cursor_restored = restored}
+end
+
+---------------------------------------------------------------------------- the action
+
+local function blocked(slot, reason, detail)
+  slot.report.detail = detail
+  return {status = "blocked", reason = reason}
+end
+
+-- Ground items under the building before the build: {entity, count}.
+local function ground_before(c, box)
+  local out = {}
+  for _, e in ipairs(honesty.ground_items(c, box)) do
+    out[#out + 1] = {entity = e, name = e.stack.name, count = e.stack.count}
+  end
+  return out
+end
+
+-- What left the ground since `before` (the player path: the game picked it up).
+local function ground_taken(before)
+  local taken = {}
+  for _, g in ipairs(before) do
+    local now = (g.entity.valid and g.entity.stack.valid_for_read) and g.entity.stack.count or 0
+    if now < g.count then taken[g.name] = (taken[g.name] or 0) + (g.count - now) end
+  end
+  return taken
+end
+
+function place.start(ctx, args)
+  local item, name, direction = parse(args)
+  if item == nil then return {error = "bad_args", detail = name} end
+  local c, slot = ctx.character, ctx.slot
+  slot.report = {item = item}
+
+  local refused, pos = honesty.can_place(c, item, name, {x = args.x, y = args.y}, direction)
+  if pos then slot.report.position = {x = pos.x, y = pos.y} end
+  if refused and refused.error == "bad_args" then return refused end
+  if refused then return blocked(slot, refused.error, refused.detail) end
+
+  local _, box = honesty.snap(name, pos, direction)
+  local old = honesty.fast_replace_target(c, name, pos, direction)
+  local old_brief = old and brief(old) or nil
+  local surface = c.surface
+  local report = slot.report
+
+  local path_refusal = player_path_refusal(ctx)
+  local entity
+  if path_refusal == nil then
+    local before = ground_before(c, box)
+    local res, why = build_as_player(ctx, item, name, pos, direction)
+    if res then
+      report.path = "player"
+      report.cursor_restored = res.cursor_restored
+      if not res.built then
+        return blocked(slot, "cannot_place", name .. " cannot be built there (the game refused "
+                       .. "it from the cursor)")
+      end
+      entity = surface.find_entity(name, pos)
+      local taken = ground_taken(before)
+      if not empty(taken) then report.picked_up = taken end
+    else
+      path_refusal = why
+    end
+  end
+
+  if report.path == nil then
+    report.path = "fallback"
+    report.path_reason = path_refusal
+    entity = surface.create_entity{name = name, position = pos, direction = direction,
+                                   force = c.force, raise_built = true,
+                                   fast_replace = old ~= nil, character = c}
+    if entity == nil then
+      return blocked(slot, "cannot_place", name .. " could not be created there")
+    end
+    honesty.take_items(c, item, 1)
+    local picked, left = honesty.pick_up_ground_items(c, box)
+    if not empty(picked) then report.picked_up = picked end
+    if not empty(left) then report.left_on_ground = left end
+  end
+
+  -- an old entity still there unchanged means nothing was built
+  local unchanged = old ~= nil and old.valid and entity == old and
+                    direction_name(entity.direction) == old_brief.direction
+  if entity == nil or not entity.valid or entity.name ~= name or unchanged then
+    return blocked(slot, "cannot_place", name .. " is not at (" .. pos.x .. ", " .. pos.y ..
+                   ") after the build")
+  end
+  report.entity = brief(entity)
+  if old_brief then report.replaced = old_brief end
+  return {status = "finished"}
+end
+
+function place.tick(ctx)
+  return {status = "finished"}
+end
+
+function place.report(ctx)
+  return ctx.slot.report or {}
+end
+
+function place.stop(ctx)
+end
+
+return place

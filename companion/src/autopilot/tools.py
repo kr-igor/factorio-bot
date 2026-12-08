@@ -33,7 +33,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "continue_command", "cancel")
+ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
@@ -41,6 +41,7 @@ MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTOTYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 MAX_CRAFT_COUNT = 10000
+DIRECTIONS = ("north", "east", "south", "west")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -49,8 +50,8 @@ RESULT_KEYS = ("status", "reason", "report", "events", "tick")
 
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
-    "walking speed, mining by hand within reach, crafting at crafting speed, nothing created "
-    "from nothing. The game is "
+    "walking speed, mining by hand within reach, crafting at crafting speed, building and picking "
+    "up within reach, nothing created from nothing. The game is "
     "paused while you think and runs only while an action tool is running. Observe before "
     "acting; every action needs a short `why`."
 )
@@ -100,6 +101,27 @@ def _given(args: dict, key: str) -> bool:
     return args.get(key) is not None
 
 
+def _target_args(args: dict, example: str) -> dict[str, Any]:
+    """An entity named by unit_number, or by x, y and name (mine, pickup)."""
+    by_unit = _given(args, "unit_number")
+    by_pos = [k for k in ("x", "y", "name") if _given(args, k)]
+    if by_unit and by_pos:
+        raise ArgError("bad_args", "give either unit_number, or x, y and name, not both")
+    if by_unit:
+        unit = args["unit_number"]
+        if not _is_int(unit) or unit <= 0:
+            raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
+        return {"unit_number": unit}
+    if by_pos:
+        x, y = _number(args, "x"), _number(args, "y")
+        name = args.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ArgError("bad_args", f"name is required with x and y (the entity name, "
+                           f"{example})")
+        return {"x": x, "y": y, "name": name}
+    raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+
+
 # ------------------------------------------------------------------ the server
 
 class FactorioServer(MCPServer):
@@ -110,6 +132,7 @@ class FactorioServer(MCPServer):
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
+            "place": self._place, "pickup": self._pickup,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -207,24 +230,7 @@ class FactorioServer(MCPServer):
             protocol.WALK_TO, {"x": x, "y": y}, **self._wait_kwargs()))
 
     async def _mine(self, args: dict) -> dict:
-        by_unit = _given(args, "unit_number")
-        by_pos = [k for k in ("x", "y", "name") if _given(args, k)]
-        if by_unit and by_pos:
-            raise ArgError("bad_args", "give either unit_number, or x, y and name, not both")
-        if by_unit:
-            unit = args["unit_number"]
-            if not _is_int(unit) or unit <= 0:
-                raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
-            game_args: dict[str, Any] = {"unit_number": unit}
-        elif by_pos:
-            x, y = _number(args, "x"), _number(args, "y")
-            name = args.get("name")
-            if not isinstance(name, str) or not name.strip():
-                raise ArgError("bad_args", "name is required with x and y (the entity or "
-                               "resource name, e.g. iron-ore)")
-            game_args = {"x": x, "y": y, "name": name}
-        else:
-            raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+        game_args = _target_args(args, "e.g. iron-ore")
         if _given(args, "count"):
             count = args["count"]
             if not _is_int(count) or count <= 0:
@@ -247,6 +253,33 @@ class FactorioServer(MCPServer):
         if isinstance(result.get("report"), dict):
             _lists(result["report"], "queued", "missing")
         return result
+
+    async def _place(self, args: dict) -> dict:
+        item = args.get("item")
+        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+            raise ArgError("bad_args", f"item must be an item name like \"stone-furnace\" "
+                           f"(lowercase, dashes), got {item!r}")
+        x, y = _number(args, "x"), _number(args, "y")
+        game_args: dict[str, Any] = {"item": item, "x": x, "y": y}
+        if _given(args, "direction"):
+            direction = args["direction"]
+            if direction not in DIRECTIONS:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                               f"got {direction!r}")
+            game_args["direction"] = direction
+        if _given(args, "entity"):
+            entity = args["entity"]
+            if not isinstance(entity, str) or not PROTOTYPE_NAME_RE.match(entity):
+                raise ArgError("bad_args", f"entity must be an entity name (lowercase, dashes), "
+                               f"got {entity!r}")
+            game_args["entity"] = entity
+        return self._action_result(await self.game.run_command(
+            protocol.PLACE, game_args, **self._wait_kwargs()))
+
+    async def _pickup(self, args: dict) -> dict:
+        game_args = _target_args(args, "e.g. stone-furnace")
+        return self._action_result(await self.game.run_command(
+            protocol.PICKUP, game_args, **self._wait_kwargs()))
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -368,6 +401,60 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("craft", {"recipe": recipe, "count": count,
                                                      "why": why}))
 
+    async def place(
+        item: Annotated[str, Field(description="The item to build from your inventory, e.g. "
+                                               "stone-furnace, burner-mining-drill, "
+                                               "transport-belt.")],
+        x: Annotated[float, Field(description="Where to build (map tiles); snapped to the grid "
+                                              "as the game's cursor does: report.entity."
+                                              "position is where it went.")],
+        y: Annotated[float, Field(description="See x.")],
+        why: Why,
+        direction: Annotated[str | None, Field(
+            description="north (default), east, south or west: where the building faces "
+                        "(a burner-mining-drill drops its ore on that side, a belt moves items "
+                        "that way).")] = None,
+        entity: Annotated[str | None, Field(
+            description="Only when the item can place more than one entity; default: the "
+                        "item's own building.")] = None,
+    ) -> str:
+        """Build one item from your inventory at (x, y), as a player's click does: instant, the
+        game stays paused. Your character does not move: the building's box must be within your
+        build reach (reach.build in observe_self, 10 tiles from you to the nearest edge of the
+        building), so walk_to near the spot first. Placing a belt over a belt facing another way
+        turns it (the old belt comes back to you). Results: finished (report.entity: name,
+        position, direction, unit_number; report.picked_up: items that lay on the ground under
+        it and went into your inventory); blocked with reason no_item (none in your inventory),
+        out_of_reach (too far: walk closer), cannot_place (the spot is taken, the ground is wrong
+        (water), a drill is not on ore, an offshore pump not facing water); nothing is used or
+        changed when blocked."""
+        args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
+                "entity": entity}
+        return dumps(await server.dispatch("place", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
+    async def pickup(
+        why: Why,
+        unit_number: Annotated[int | None, Field(
+            description="The building's unit_number from scan or place.")] = None,
+        x: Annotated[float | None, Field(description="Position of the building (with y and "
+                                                     "name).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        name: Annotated[str | None, Field(description="The building's name at (x, y), e.g. "
+                                                      "stone-furnace.")] = None,
+    ) -> str:
+        """Pick up (mine) one of your buildings by hand, as a player holding the mine key over
+        it. It takes the building's real mining time (a stone furnace about 0.4 s); the game runs
+        meanwhile and pauses when it is done. The building's item and everything inside it (fuel,
+        ore, plates) go into your inventory: report.gained lists them. It must be within reach
+        (10 tiles to the building's edge). Results: finished; blocked with reason out_of_reach,
+        inventory_full (the building and its contents don't fit: report.slots_needed /
+        slots_free; nothing was moved), cannot_select, no_progress; interrupted (take_back,
+        damaged, ...); yielded: call continue_command. Trees, rocks and ore: use mine."""
+        args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name}
+        return dumps(await server.dispatch("pickup", {k: v for k, v in args.items()
+                                                      if v is not None}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it hit the real-time cap (status yielded). The game
         runs again until the command ends or the cap is reached again."""
@@ -388,8 +475,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, walk_to, mine, craft, continue_command, cancel, notes_read,
-            notes_write]
+    return [observe_self, scan, walk_to, mine, craft, place, pickup, continue_command, cancel,
+            notes_read, notes_write]
 
 
 def build_server(game: GameClient, run: Run, settings: Settings) -> FactorioServer:

@@ -22,18 +22,37 @@
 --     tick (assumption check, item 3).
 --  3. runner.lua / run.lua: `game.tick_paused` (the game pauses while Claude thinks and runs only
 --     while an action runs). Not a world change a player makes, but it only stops time.
---  4. PLANNED (Task 4, `place`): the checked fallback when no player is attached (test server) or
---     the player has the map open: `surface.create_entity{name, position, direction, force,
---     raise_built = true, fast_replace, character}` after `can_place` passed, then the items on
---     the ground under the building picked up into the character (via give_items, overflow
---     reported), then `take_items(item, 1)`. Known differences from a player's build
+--  4. actions/place.lua, the checked fallback (no player attached: the test server; or the player
+--     has the map open; or the cursor holds an item with data that can't be put back exactly):
+--     after can_place passed, `surface.create_entity{name, position, direction, force,
+--     raise_built = true, fast_replace = <an entity of the same fast_replaceable_group is at the
+--     spot>, character = c}` (with `character` the replaced entity's item goes back to the
+--     character, as for a player); only when it returned an entity, `take_items(item, 1)`; then
+--     `pick_up_ground_items` (below). Known differences from a player's build
 --     (docs/superpowers/specs/2026-12-08-placement-results.md): `script_raised_built` fires
---     instead of `on_pre_build` + `on_built_entity`; no `last_user`; no undo-queue entry; no build
---     sound. With a player in character view the player path (cursor + build_from_cursor) is used.
---  5. take_items / give_items below: move items out of / into the character's main inventory.
+--     instead of `on_pre_build` + `on_built_entity` (mods listening only to on_built_entity don't
+--     see it); no `last_user`; no undo-queue entry; no build sound. create_entity itself checks
+--     nothing (collision, reach, inventory): can_place is the whole check.
+--  5. pick_up_ground_items below (place's fallback only): items on the ground under the new
+--     building go into the character's main inventory (`inventory.insert(stack)`, then the
+--     item-entity is destroyed, or its stack count reduced by what went in). A player's build does
+--     this itself (measured on the player's client); create_entity leaves them under the building.
+--     What doesn't fit stays on the ground and is reported; nothing is deleted that didn't go in.
+--  6. take_items / give_items below: move items out of / into the character's main inventory.
 --     Used only for what a player's action moves (an item consumed by a build, items picked up);
 --     give_items returns what did not fit, it never spills or deletes silently.
---  (Player-path APIs, listed so the audit is complete, not exceptions: actions/craft.lua calls
+--  7. actions/pickup.lua: `selected` / `mining_state` exactly as mine (item 2), on a building of
+--     the character's force within reach_pickup. The game mines it at its real mining time and
+--     moves the building's item and contents into the character itself; the mod moves nothing.
+--  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
+--     path (the run's player attached and in character view) moves the item's stack from the
+--     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
+--     `build_from_cursor` (a player's click: the game consumes the item, fast-replaces, picks up
+--     ground items, fires on_built_entity, sets last_user and the undo entry), then
+--     `clear_cursor` and `transfer_stack` put the cursor back exactly as it was (and
+--     `cursor_ghost`). build_from_cursor does NOT check reach (built at box 19.1 from a script):
+--     can_place's reach check is what keeps it a player's build.
+--     actions/craft.lua calls
 --     `character.begin_crafting{recipe, count, silent = true}` and
 --     `character.cancel_crafting{index, count}`, the calls behind a player's click in the crafting
 --     menu and on a queue slot. The game takes the ingredients, auto-queues intermediates, crafts
@@ -223,6 +242,139 @@ function honesty.can_place(ctl, item, entity_name, position, direction)
                                    pos.y)}, pos
   end
   return nil, pos
+end
+
+-- The entity already at a build spot that a build of `entity_name` there would fast-replace (a
+-- belt turned to another direction, ...): one of the character's force, of the same
+-- fast_replaceable_group, at the same snapped position. nil when there is none. Whether the
+-- replacement is allowed at all is can_place's manual check (it refuses a same-direction belt).
+function honesty.fast_replace_target(ctl, entity_name, position, direction)
+  local proto = prototype_of(entity_name)
+  local group = proto and proto.fast_replaceable_group
+  if group == nil or group == "" then return nil end
+  local _, box = honesty.snap(entity_name, position, direction)
+  for _, e in pairs(ctl.surface.find_entities_filtered{
+      area = {box.left_top, box.right_bottom}, force = ctl.force}) do
+    local ok, g = pcall(function() return e.prototype.fast_replaceable_group end)
+    if e.valid and ok and g == group and e.position.x == position.x and
+       e.position.y == position.y then
+      return e
+    end
+  end
+  return nil
+end
+
+-- Items lying on the ground (item-entity) whose box meets `box`.
+function honesty.ground_items(ctl, box)
+  local out = {}
+  for _, e in pairs(ctl.surface.find_entities_filtered{
+      area = {box.left_top, box.right_bottom}, type = "item-entity"}) do
+    if e.valid then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- What a player's build does to items on the ground under the new building (measured on the
+-- player's client: build_from_cursor and a real click both put the iron plate under a furnace
+-- into the inventory; create_entity leaves it there). For the checked fallback only: each item
+-- on the ground in `box` goes into the character's main inventory as its own stack (health and
+-- data kept); what does not fit stays on the ground, its count reduced by what went in. Returns
+-- picked ({name = count}) and left ({name = count}, still on the ground). Nothing is deleted
+-- that did not go into the inventory.
+function honesty.pick_up_ground_items(ctl, box)
+  local inv = main_inventory(ctl)
+  local picked, left = {}, {}
+  for _, e in ipairs(honesty.ground_items(ctl, box)) do
+    local stack = e.stack
+    local name, n = stack.name, stack.count
+    local inserted = inv and inv.insert(stack) or 0
+    if inserted > 0 then picked[name] = (picked[name] or 0) + inserted end
+    if inserted >= n then
+      e.destroy()
+    else
+      stack.count = n - inserted
+      left[name] = (left[name] or 0) + (n - inserted)
+    end
+  end
+  return picked, left
+end
+
+---------------------------------------------------------------------------- picking up
+
+-- Picking up (mining) a building: the game's own can_reach_entity, i.e. distance from the
+-- character to the building's collision box <= reach_distance (10). Measured on 2.1.25 (test
+-- server, 2026-12-08): with `selected` = a stone furnace and mining_state held every tick, the
+-- furnace was mined at box distance 9.80 and 9.90 (progress 1/24 per tick), and made no progress
+-- at all at 10.004, 10.05, 10.10, 10.25, 10.80 and 11.80; can_reach_entity was true / false at
+-- exactly the same points. So the game enforces this reach itself; the mod checks it first to
+-- say why, and every tick while mining.
+function honesty.reach_pickup(ctl, entity)
+  return honesty.reach_entity(ctl, entity)
+end
+
+local function item_amount(p)
+  if p.amount then return p.amount end
+  return p.amount_max or p.amount_min or 1
+end
+
+-- What picking up `entity` gives a player: its mining products (the building's item) and the
+-- contents of every inventory it has (fuel, input, output, burnt result, chest slots, modules),
+-- as a list of {name, count, quality}. The game may add the item it is working on (an ore being
+-- smelted comes back too); this is the estimate for the inventory check.
+function honesty.pickup_items(entity)
+  local out = {}
+  local mp = entity.prototype.mineable_properties
+  for _, p in pairs(mp and mp.products or {}) do
+    if p.type == nil or p.type == "item" then
+      out[#out + 1] = {name = p.name, count = item_amount(p), quality = "normal"}
+    end
+  end
+  local ok, max = pcall(function() return entity.get_max_inventory_index() end)
+  for i = 1, (ok and max or 0) do
+    local inv = entity.get_inventory(i)
+    if inv then
+      for _, it in pairs(inv.get_contents()) do
+        out[#out + 1] = {name = it.name, count = it.count, quality = it.quality or "normal"}
+      end
+    end
+  end
+  return out
+end
+
+local function stack_size(name)
+  local ok, p = pcall(function() return prototypes.item[name] end)
+  if ok and p and p.stack_size then return p.stack_size end
+  return 1
+end
+
+-- Can the character's main inventory take all of `stacks` together? The slots they need (after
+-- filling partial stacks of the same item) against the empty slots (bar excluded). Returns ok,
+-- {slots_needed, slots_free}. A player's pick-up of a building whose contents and item don't fit
+-- moves what fits and leaves the building (measured: a furnace with coal and ore, 0-2 free slots:
+-- coal / ore moved, furnace stayed, mining stalled); the mod refuses before anything moves.
+function honesty.fits(ctl, stacks)
+  local inv = main_inventory(ctl)
+  if inv == nil then return false, {slots_needed = 1, slots_free = 0} end
+  local empty = inv.count_empty_stacks(false, false)
+  local merged, order = {}, {}
+  for _, s in ipairs(stacks) do
+    local key = s.name .. "/" .. (s.quality or "normal")
+    if merged[key] == nil then
+      merged[key] = {name = s.name, quality = s.quality or "normal", count = 0}
+      order[#order + 1] = key
+    end
+    merged[key].count = merged[key].count + s.count
+  end
+  local needed = 0
+  for _, key in ipairs(order) do
+    local m = merged[key]
+    local size = stack_size(m.name)
+    local insertable = inv.get_insertable_count{name = m.name, quality = m.quality}
+    local partial = math.max(0, insertable - empty * size)
+    local rest = m.count - partial
+    if rest > 0 then needed = needed + math.ceil(rest / size) end
+  end
+  return needed <= empty, {slots_needed = needed, slots_free = empty}
 end
 
 ---------------------------------------------------------------------------- crafting

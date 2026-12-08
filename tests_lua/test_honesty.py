@@ -236,3 +236,56 @@ def test_box_distance(rt, hon):
     assert hon.box_distance(pos(rt, 2, 1.5), box) == 0
     assert hon.box_distance(pos(rt, 0, 1.5), box) == 1
     assert hon.box_distance(pos(rt, 0, 0), box) == pytest.approx(math.sqrt(2))
+
+
+# ------------------------------------------------------------------ place / pickup helpers
+
+def stacks(rt, *items):
+    return rt.lua.table_from([rt.lua.table_from({"name": n, "count": c, "quality": "normal"})
+                              for n, c in items])
+
+
+def test_fits_counts_slots_after_partial_stacks(rt, hon):
+    rt.character.inventory.slots = 4
+    give(rt, "coal", 40)     # one slot, room for 10 more
+    give(rt, "wood", 100)    # one full slot
+    ok, room = call(hon.fits, rt.character, stacks(rt, ("coal", 10), ("stone-furnace", 1)))
+    assert ok is True and py(rt, room) == {"slots_needed": 1, "slots_free": 2}
+    ok, room = call(hon.fits, rt.character, stacks(rt, ("coal", 11), ("stone-furnace", 1),
+                                                   ("iron-ore", 5)))
+    assert ok is False and py(rt, room) == {"slots_needed": 3, "slots_free": 2}
+
+
+def test_fits_merges_the_same_item(rt, hon):
+    rt.character.inventory.slots = 1
+    ok, room = call(hon.fits, rt.character, stacks(rt, ("coal", 30), ("coal", 30)))
+    assert ok is False and py(rt, room)["slots_needed"] == 2
+
+
+def test_pick_up_ground_items_partial(rt, hon):
+    rt.character.inventory.slots = 1
+    give(rt, "iron-plate", 97)
+    g = rt.add_entity(name="item-on-ground", type="item-entity", x=3, y=0, half=0.15,
+                      stack={"name": "iron-plate", "count": 5})
+    box = rt.lua.table_from({"left_top": pos(rt, 2, -1), "right_bottom": pos(rt, 4, 1)})
+    picked, left = call(hon.pick_up_ground_items, rt.character, box)
+    assert py(rt, picked) == {"iron-plate": 3} and py(rt, left) == {"iron-plate": 2}
+    assert g.valid is True and g.stack.count == 2 and count(rt, "iron-plate") == 100
+
+
+def test_fast_replace_target_same_group_same_tile(rt, hon):
+    belt = rt.add_entity(name="transport-belt", type="transport-belt", x=3.5, y=0.5,
+                         unit_number=9, half=0.4)
+    assert hon.fast_replace_target(rt.character, "fast-transport-belt", pos(rt, 3.5, 0.5),
+                                   d(rt, "east")).unit_number == belt.unit_number
+    assert hon.fast_replace_target(rt.character, "transport-belt", pos(rt, 4.5, 0.5),
+                                   d(rt, "east")) is None
+    assert hon.fast_replace_target(rt.character, "stone-furnace", pos(rt, 3, 0),
+                                   d(rt, "north")) is None
+
+
+def test_reach_pickup_is_can_reach_entity(rt, hon):
+    near = rt.add_entity(name="stone-furnace", type="furnace", x=9.5, y=0, half=0.7)
+    far = rt.add_entity(name="stone-furnace", type="furnace", x=10.5, y=0, half=0.7)
+    assert call(hon.reach_pickup, rt.character, near)[0] is True
+    assert call(hon.reach_pickup, rt.character, far)[0] is False

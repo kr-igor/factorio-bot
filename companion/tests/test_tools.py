@@ -11,7 +11,8 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "craft", "continue_command", "cancel",
+ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "craft", "place", "pickup",
+             "continue_command", "cancel",
              "notes_read", "notes_write"}
 
 
@@ -337,6 +338,117 @@ async def test_craft_yields_at_the_cap_and_continues(tools, fake_game, settings)
     assert r["status"] == "yielded" and fake_game.paused
     r = await tools.call("continue_command", {"why": "keep crafting"})
     assert r["status"] == "yielded"
+
+
+# ------------------------------------------------------------------ place
+
+async def test_place_schema(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    schema = listed["place"].input_schema
+    assert set(schema["required"]) == {"item", "x", "y", "why"}
+    assert set(schema["properties"]) == {"item", "x", "y", "why", "direction", "entity"}
+    assert "reach" in listed["place"].description
+    pickup = listed["pickup"].input_schema
+    assert pickup["required"] == ["why"]
+    assert set(pickup["properties"]) == {"why", "unit_number", "x", "y", "name"}
+
+
+@pytest.mark.parametrize("args", [
+    {"item": "stone-furnace", "x": 3, "y": 0},                     # no why
+    {"item": "stone-furnace", "x": 3, "y": 0, "why": " "},
+    {"x": 3, "y": 0, "why": "w"},
+    {"item": "Stone Furnace", "x": 3, "y": 0, "why": "w"},
+    {"item": 7, "x": 3, "y": 0, "why": "w"},
+    {"item": "stone-furnace", "y": 0, "why": "w"},
+    {"item": "stone-furnace", "x": "3", "y": 0, "why": "w"},
+    {"item": "stone-furnace", "x": float("nan"), "y": 0, "why": "w"},
+    {"item": "stone-furnace", "x": 3, "y": 0, "direction": "up", "why": "w"},
+    {"item": "stone-furnace", "x": 3, "y": 0, "direction": 2, "why": "w"},
+    {"item": "stone-furnace", "x": 3, "y": 0, "direction": "North", "why": "w"},
+    {"item": "stone-furnace", "x": 3, "y": 0, "entity": "", "why": "w"},
+    {"item": "stone-furnace", "x": 3, "y": 0, "why": "w", "force": True},
+])
+async def test_place_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("place", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "place"
+
+
+async def test_place_finishes_and_is_recorded(tools, fake_game, run):
+    fake_game.inventory["stone-furnace"] = 2
+    fake_game.set_outcome("place", "finished", None, ticks=0)
+    r = await tools.call("place", {"item": "stone-furnace", "x": 3, "y": 0, "direction": "east",
+                                   "why": "a furnace next to the ore"})
+    assert r["status"] == "finished" and r["report"]["entity"]["name"] == "stone-furnace"
+    assert r["report"]["entity"]["direction"] == "east" and r["report"]["path"] == "fallback"
+    assert fake_game.acts == [("place", {"item": "stone-furnace", "x": 3, "y": 0,
+                                         "direction": "east"})]
+    assert fake_game.inventory["stone-furnace"] == 1 and fake_game.paused
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "place" and e["why"] == "a furnace next to the ore"
+    assert e["result"]["status"] == "finished"
+
+
+@pytest.mark.parametrize("reason", ["no_item", "out_of_reach", "cannot_place"])
+async def test_place_blocked_reasons_pass_through(tools, fake_game, reason):
+    fake_game.set_outcome("place", "blocked", reason, ticks=0,
+                          report={"detail": "why", "position": {"x": 3, "y": 0}, "ticks": 0})
+    r = await tools.call("place", {"item": "stone-furnace", "x": 3, "y": 0, "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", reason)
+    assert r["report"]["detail"] == "why"
+
+
+# ------------------------------------------------------------------ pickup
+
+@pytest.mark.parametrize("args", [
+    {"unit_number": 5},                                   # no why
+    {"why": "w"},
+    {"unit_number": 0, "why": "w"},
+    {"unit_number": "5", "why": "w"},
+    {"unit_number": 5.5, "why": "w"},
+    {"x": 1, "y": 2, "why": "w"},
+    {"x": 1, "y": 2, "name": "", "why": "w"},
+    {"unit_number": 5, "x": 1, "y": 2, "name": "stone-furnace", "why": "w"},
+    {"unit_number": 5, "count": 1, "why": "w"},
+])
+async def test_pickup_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("pickup", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "pickup"
+
+
+async def test_pickup_finishes_and_is_recorded(tools, fake_game, run):
+    fake_game.set_outcome("pickup", "finished", None, ticks=25)
+    r = await tools.call("pickup", {"unit_number": 103, "why": "take the chest back"})
+    assert r["status"] == "finished" and r["report"]["gained"] == {"wooden-chest": 1}
+    assert fake_game.acts == [("pickup", {"unit_number": 103})]
+    assert all(e.get("unit_number") != 103 for e in fake_game.entities)
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "pickup" and e["why"] == "take the chest back"
+    assert r["report"]["ticks"] == 25
+
+
+async def test_pickup_by_position(tools, fake_game):
+    fake_game.set_outcome("pickup", "blocked", "out_of_reach", ticks=0)
+    r = await tools.call("pickup", {"x": 3, "y": -4, "name": "wooden-chest", "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", "out_of_reach")
+    assert fake_game.acts == [("pickup", {"x": 3, "y": -4, "name": "wooden-chest"})]
+
+
+async def test_pickup_yields_at_the_cap_and_take_back(tools, fake_game, settings):
+    settings.action_cap_s = 0.2
+    fake_game.set_outcome("pickup", "running", None, ticks=None)
+    r = await tools.call("pickup", {"unit_number": 103, "why": "w"})
+    assert r["status"] == "yielded" and fake_game.paused
+    task = asyncio.create_task(tools.call("continue_command", {"why": "keep going"}))
+    await asyncio.sleep(0.05)
+    fake_game.press_take_back()
+    r = await asyncio.wait_for(task, 2)
+    assert (r["status"], r["reason"]) == ("interrupted", "take_back")
 
 
 # ------------------------------------------------------------------ RCON trouble

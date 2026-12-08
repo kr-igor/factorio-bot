@@ -81,6 +81,9 @@ one JSON line each:
 - `dev_can_place {name, x, y, direction?, item?}` → claude-autopilot's `honesty.can_place` on the
   test character (`result`: ok / no_item / out_of_reach / cannot_place, `detail`, snapped `position`)
   next to the game's `character.can_place_entity` at the same spot; changes nothing
+- `dev_insert {unit_number, items, inventory?}` → items straight into a building (fuel / input /
+  output / chest, or wherever `entity.insert` puts them), and its contents (test set-up for
+  `pickup`)
 - `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
   entities at a spot), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
   (shore spots where an offshore pump passes the manual check, per direction)

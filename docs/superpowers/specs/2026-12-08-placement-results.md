@@ -233,3 +233,29 @@ does every check first, the same way:
 The remaining fallback differences (`script_raised_built` instead of `on_built_entity`, no
 `last_user`, no undo entry) are acceptable for the test server and for the map-open case, and
 are listed in `honesty.lua`'s audit list.
+
+## Picking up a building (Task 4, measured on the test server, 2026-12-08)
+
+`selected` = a stone furnace and `mining_state = {mining = true, position}` held every tick on the
+player-less test character (`/sc` probes on the harness server, not committed):
+
+- **Time:** mining progress 1/24 per tick (mining time 0.2 s at character mining speed 0.5), the
+  furnace gone on the 25th tick of holding. The `pickup` command reports 26 ticks: its first tick
+  sets the state (the game acts on it the next tick) and it sees the furnace gone one tick after
+  the last progress.
+- **Reach:** mined at collision-box distance 9.80 and 9.90; **no progress at all** at 10.004, 10.05,
+  10.10, 10.25, 10.80, 11.80 (selected all the same). `character.can_reach_entity` was true / false
+  at exactly the same points, so building mining reach = box distance ≤ `reach_distance` (10), and
+  the game enforces it itself. `honesty.reach_pickup` is `can_reach_entity`.
+- **Contents:** furnace with 5 coal (fuel) and 10 iron ore (input), 3+ free slots: inventory got the
+  furnace, 4 coal (one was burning) and 10 ore (the one being smelted comes back too).
+- **Inventory too small:** 0 free slots: nothing moved, furnace stays, progress stalls. 1 free slot:
+  the coal moved, furnace stays. 2 free slots: coal and 9 ore moved, furnace stays. The game moves
+  what fits and keeps the building; `pickup` therefore checks the slots needed (item + contents,
+  after partial stacks) before starting and refuses with `inventory_full`, moving nothing.
+- **`game.get_entity_by_unit_number`** returns nil for a stone furnace (it only finds prototypes
+  with the `get-by-unit-number` flag), so `place`'s unit_number could not be used to find the
+  furnace. The mod looks the entity up among those within 64 tiles of the character instead
+  (`scripts/target.lua`); `dev_remove` / `dev_insert` search the player force's entities.
+- The fallback `place`: `create_entity{fast_replace = true, character}` for a belt turned east over
+  a north belt gives a **new** entity (new unit_number), and the old belt comes back (net 0).

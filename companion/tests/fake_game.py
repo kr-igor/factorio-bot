@@ -2,7 +2,7 @@
 
 Implements every command of the plan's protocol table against in-memory state. It does not
 simulate the world: an action's outcome is set in advance with set_walk_outcome /
-set_mine_outcome / set_craft_outcome. An outcome other than "running" ends the command at once
+set_mine_outcome / set_craft_outcome / set_outcome(kind, ...). An outcome other than "running" ends the command at once
 (the game pauses, as the mod does on the tick a command ends) and advances `tick` by `ticks`;
 "running" stays running until yield / cancel / take back / end, advancing `tick` by one per
 ap_status call while unpaused.
@@ -35,7 +35,7 @@ PASSWORD = "test-password"
 # the suite quick. Split replies are sent back to back unless packet_gap_s is set.
 TEST_QUIET_S = 0.005
 
-KINDS = ("walk_to", "mine", "craft")
+KINDS = ("walk_to", "mine", "craft", "place", "pickup")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -187,6 +187,11 @@ class FakeGame:
                           report: dict | None = None) -> None:
         self._outcomes["craft"] = {"status": status, "reason": reason, "ticks": ticks,
                                    "report": report}
+
+    def set_outcome(self, kind: str, status: str, reason: str | None, ticks: int | None,
+                    report: dict | None = None) -> None:
+        self._outcomes[kind] = {"status": status, "reason": reason, "ticks": ticks,
+                                "report": report}
 
     # ---------------------------------------------------------------- RCON server
 
@@ -449,6 +454,25 @@ class FakeGame:
             cmd["report"].setdefault("produced", {name: n})
             cmd["report"].setdefault("queued", [{"recipe": name, "count": n,
                                                  "prerequisite": False}])
+        elif kind == "place" and isinstance(args.get("item"), str):
+            # the item is its own building; positions are not snapped here
+            item = args["item"]
+            self.inventory[item] = self.inventory.get(item, 0) - 1
+            unit = max([e.get("unit_number", 0) for e in self.entities] + [100]) + 1
+            pos = {"x": args.get("x"), "y": args.get("y")}
+            self.entities.append({"unit_number": unit, "name": item, "type": "building",
+                                  "position": pos})
+            cmd["report"].setdefault("entity", {"name": item, "position": pos,
+                                                "direction": args.get("direction", "north"),
+                                                "unit_number": unit})
+            cmd["report"].setdefault("path", "fallback")
+        elif kind == "pickup" and "unit_number" in args:
+            for e in self.entities:
+                if e.get("unit_number") == args["unit_number"]:
+                    self.entities.remove(e)
+                    self.inventory[e["name"]] = self.inventory.get(e["name"], 0) + 1
+                    cmd["report"].setdefault("gained", {e["name"]: 1})
+                    break
 
     def _cmd_status(self, args: dict) -> dict:
         cmd = self._command(args)

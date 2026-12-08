@@ -268,11 +268,22 @@ handlers.dev_place = function(args)
   return {unit_numbers = placed}
 end
 
--- {unit_numbers = [...]}: remove what dev_place created.
+-- The entity with unit number u: get_entity_by_unit_number only finds prototypes with the
+-- get-by-unit-number flag (not a stone furnace), so search the player force's entities otherwise.
+local function by_unit(u)
+  local e = game.get_entity_by_unit_number(u)
+  if e and e.valid then return e end
+  for _, f in pairs(game.surfaces["nauvis"].find_entities_filtered{force = "player"}) do
+    if f.unit_number == u then return f end
+  end
+  return nil
+end
+
+-- {unit_numbers = [...]}: remove what dev_place (or a test's place) created.
 handlers.dev_remove = function(args)
   local n = 0
   for _, u in ipairs(args.unit_numbers or {}) do
-    local e = game.get_entity_by_unit_number(u)
+    local e = by_unit(u)
     if e and e.valid then e.destroy() n = n + 1 end
   end
   return {removed = n}
@@ -538,6 +549,30 @@ handlers.dev_at = function(args)
                                        stack = e.type == "item-entity" and e.stack.name or nil}
   end
   return out
+end
+
+-- {unit_number, items = {name = count}, inventory? = "fuel" | "input" | "output" | "chest"}: put
+-- items straight into a building (test set-up only; the real mod's insert is Task 5). Without
+-- `inventory`, entity.insert decides (fuel into fuel, ore into input). Reports the contents.
+handlers.dev_insert = function(args)
+  local e = by_unit(tonumber(args.unit_number) or 0)
+  if not (e and e.valid) then return {ok = false, error = "bad_args", detail = "unit_number"} end
+  local which = {fuel = defines.inventory.fuel, input = defines.inventory.crafter_input,
+                 output = defines.inventory.crafter_output, chest = defines.inventory.chest}
+  local inserted = {}
+  for name, count in pairs(args.items or {}) do
+    local target = e
+    if args.inventory then target = e.get_inventory(which[args.inventory]) end
+    inserted[name] = target.insert{name = name, count = count}
+  end
+  local contents = {}
+  for i = 1, e.get_max_inventory_index() do
+    local inv = e.get_inventory(i)
+    if inv then
+      for _, it in pairs(inv.get_contents()) do contents[it.name] = (contents[it.name] or 0) + it.count end
+    end
+  end
+  return {inserted = inserted, contents = contents}
 end
 
 -- {name, x, y}: an item on the ground (one item-on-ground entity).

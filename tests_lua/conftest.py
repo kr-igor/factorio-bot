@@ -38,6 +38,8 @@ defines = {
   build_check_type = { script = 0, manual = 1, manual_ghost = 2, script_ghost = 3,
                        blueprint_ghost = 4, ghost_revive = 5 },
   events = {},
+  controllers = { ghost = 0, character = 1, god = 2, editor = 4, cutscene = 6, spectator = 5,
+                  remote = 7 },
 }
 """
 
@@ -350,32 +352,80 @@ local PRODUCTS = { tree = { { type = "item", name = "wood", amount = 4 } },
 
 function world.add_entity(spec)
   local e = { valid = true, name = spec.name, type = spec.type,
-              position = { x = spec.x, y = spec.y }, amount = spec.amount }
+              position = { x = spec.x, y = spec.y }, amount = spec.amount,
+              direction = spec.direction or 0, force = spec.force or world.force,
+              minable = spec.minable ~= false }
   local half = spec.half or 0.9
   e.selection_box = { left_top = { x = spec.x - half, y = spec.y - half },
                       right_bottom = { x = spec.x + half, y = spec.y + half } }
+  e.bounding_box = e.selection_box
   if spec.unit_number then e.unit_number = spec.unit_number end
   local products = PRODUCTS[spec.type] or { { type = "item", name = spec.name, amount = 1 } }
-  e.prototype = { mineable_properties = { minable = true, products = products } }
+  local proto = prototypes.entity[spec.name] or {}
+  e.prototype = { name = spec.name, type = spec.type,
+                  fast_replaceable_group = proto.fast_replaceable_group,
+                  mineable_properties = { minable = spec.proto_minable ~= false,
+                                          products = products } }
+  if spec.stack then
+    e.stack = { valid_for_read = true, name = spec.stack.name, count = spec.stack.count,
+                quality = { name = "normal" } }
+  end
+  -- inventories: a list of {item = count} maps (index 1 = fuel, 2 = input, 3 = output, ...)
+  e.inventories = {}
+  for i, items in ipairs(spec.inventories or {}) do
+    local inv = world.new_inventory()
+    for name, n in pairs(items) do inv.items[name] = n end
+    e.inventories[i] = inv
+  end
+  e.get_max_inventory_index = function() return #e.inventories end
+  e.get_inventory = function(i) return e.inventories[i] end
   e.destroy = function() e.valid = false end
   world.entities[#world.entities + 1] = e
   return e
 end
 
 -- capacity: the most items (of all names together) it holds; nil = unlimited.
-local function new_inventory()
-  local inv = { items = {}, capacity = nil }
+-- slots: the number of slots (items of a name fill ceil(count / stack_size) of them); nil = 1000.
+local function stack_size(name)
+  local p = prototypes.item[name]
+  return p and p.stack_size or 50
+end
+local function item_name(item)
+  if type(item) == "table" then return item.name end
+  return item
+end
+function world.new_inventory()
+  local inv = { items = {}, capacity = nil, slots = nil }
   inv.get_item_count = function(name) return inv.items[name] or 0 end
   inv.total = function()
     local n = 0
     for _, c in pairs(inv.items) do n = n + c end
     return n
   end
+  inv.count_empty_stacks = function()
+    local used = 0
+    for name, c in pairs(inv.items) do used = used + math.ceil(c / stack_size(name)) end
+    return math.max(0, (inv.slots or 1000) - used)
+  end
+  inv.get_insertable_count = function(item)
+    local name = item_name(item)
+    local size, c = stack_size(name), inv.items[name] or 0
+    return inv.count_empty_stacks() * size + (math.ceil(c / size) * size - c)
+  end
   inv.insert = function(s)
     local n = s.count or 1
     if inv.capacity then n = math.max(0, math.min(n, inv.capacity - inv.total())) end
+    n = math.min(n, inv.get_insertable_count(s.name))
     if n > 0 then inv.items[s.name] = (inv.items[s.name] or 0) + n end
     return n
+  end
+  -- a stack view of (part of) the items of a name: at most one stack's worth
+  inv.find_item_stack = function(item)
+    local name = item_name(item)
+    local c = inv.items[name] or 0
+    if c <= 0 then return nil end
+    return { valid_for_read = true, name = name, count = math.min(c, stack_size(name)),
+             quality = { name = "normal" }, _inv = inv }
   end
   inv.remove = function(s)
     local n = math.min(s.count or 1, inv.items[s.name] or 0)
@@ -632,7 +682,7 @@ function world.new_character(x, y)
                 _ws = { walking = false, direction = 0 }, _ms = { mining = false },
                 _wfresh = false, _mfresh = false, _sel = nil, _mining_entity = nil,
                 writes = { walking = 0, mining = 0 } }
-  local inv = new_inventory()
+  local inv = world.new_inventory()
   raw.inventory = inv
   raw.get_main_inventory = function() return inv end
   raw.prototype.crafting_categories = { crafting = true }
@@ -712,6 +762,9 @@ function world.step()
         for _, p in ipairs(target.prototype.mineable_properties.products) do
           c.inventory.insert({ name = p.name, count = p.amount })
         end
+        for _, inv in ipairs(target.inventories or {}) do  -- a building's contents
+          for name, n in pairs(inv.items) do c.inventory.insert({ name = name, count = n }) end
+        end
         if target.type == "resource" then
           target.amount = target.amount - 1
           if target.amount <= 0 then target.valid = false end
@@ -745,9 +798,11 @@ world.surface = {
       if e.valid and (f.name == nil or e.name == f.name) and (types == nil or types[e.type]) then
         local ok = true
         if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
-        if f.area then ok = in_box({ left_top = { x = f.area[1][1], y = f.area[1][2] },
-                                     right_bottom = { x = f.area[2][1], y = f.area[2][2] } },
-                                   e.position) end
+        if f.area then
+          local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
+          ok = in_box({ left_top = { x = a.x or a[1], y = a.y or a[2] },
+                        right_bottom = { x = b.x or b[1], y = b.y or b[2] } }, e.position)
+        end
         if ok then out[#out + 1] = e end
       end
     end
@@ -758,26 +813,167 @@ world.surface = {
     end
     return out
   end,
-  -- Refuses when the snapped collision box would overlap a valid entity's selection box, or when
-  -- world.cannot_place is set. Every call is kept in world.place_checks.
+  -- Refuses when the snapped collision box would overlap a valid entity's selection box (items on
+  -- the ground don't block; an entity of the same fast_replaceable_group at the same position
+  -- facing another way is fast-replaceable), or when world.cannot_place is set. Every call is
+  -- kept in world.place_checks.
   can_place_entity = function(spec)
     world.place_checks[#world.place_checks + 1] = copy(spec)
     if world.cannot_place then return false end
-    local proto = prototypes.entity[spec.name]
-    local cb = proto.collision_box
-    local lt = { x = spec.position.x + cb.left_top.x, y = spec.position.y + cb.left_top.y }
-    local rb = { x = spec.position.x + cb.right_bottom.x, y = spec.position.y + cb.right_bottom.y }
+    return world.blocker(spec.name, spec.position, spec.direction or 0) == nil
+  end,
+  -- create_entity as on 2.1.25: checks nothing; an entity of the same fast_replaceable_group at
+  -- the spot makes it return nil unless fast_replace (then the old one goes, and its item goes to
+  -- `character` when given). world.create_returns_nil forces nil. Calls kept in world.creates.
+  create_entity = function(spec)
+    world.creates[#world.creates + 1] = copy(spec)
+    if world.create_returns_nil then return nil end
+    return world.build(spec.name, spec.position, spec.direction or 0, spec.fast_replace,
+                       spec.character, spec.raise_built and "script_raised_built" or nil)
+  end,
+  find_entity = function(name, position)
     for _, e in ipairs(world.entities) do
-      local b = e.selection_box
-      if e.valid and b.left_top.x < rb.x and b.right_bottom.x > lt.x and
-         b.left_top.y < rb.y and b.right_bottom.y > lt.y then
-        return false
+      if e.valid and e.name == name and e.position.x == position.x and
+         e.position.y == position.y then
+        return e
       end
     end
-    return true
+    return nil
   end,
 }
 world.place_checks = {}
+world.creates = {}
+world.built_events = {}
+
+local function box_at(name, pos)
+  local cb = prototypes.entity[name].collision_box
+  return { left_top = { x = pos.x + cb.left_top.x, y = pos.y + cb.left_top.y },
+           right_bottom = { x = pos.x + cb.right_bottom.x, y = pos.y + cb.right_bottom.y } }
+end
+world.box_at = box_at
+
+local function overlaps(a, b)
+  return a.left_top.x < b.right_bottom.x and a.right_bottom.x > b.left_top.x and
+         a.left_top.y < b.right_bottom.y and a.right_bottom.y > b.left_top.y
+end
+
+-- The entity that blocks building `name` at pos facing dir, "replace" and the entity when it
+-- would be fast-replaced, nil when the spot is free.
+function world.blocker(name, pos, dir)
+  local box = box_at(name, pos)
+  local group = prototypes.entity[name].fast_replaceable_group
+  local replace = nil
+  for _, e in ipairs(world.entities) do
+    if e.valid and e.type ~= "item-entity" and overlaps(e.selection_box, box) then
+      if group and e.prototype.fast_replaceable_group == group and e.position.x == pos.x and
+         e.position.y == pos.y and e.direction ~= dir then
+        replace = e
+      else
+        return e
+      end
+    end
+  end
+  if replace then return nil, replace end
+  return nil
+end
+
+-- Put an entity in the world (create_entity and build_from_cursor).
+function world.build(name, pos, dir, fast_replace, character, event)
+  local _, old = world.blocker(name, pos, dir)
+  if old then
+    if not fast_replace then return nil end
+    old.valid = false
+    if character then character.inventory.insert({ name = old.name, count = 1 }) end
+  end
+  local proto = prototypes.entity[name]
+  local cb = proto.collision_box
+  world.next_unit = world.next_unit + 1
+  local e = world.add_entity({ name = name, type = proto.type, x = pos.x, y = pos.y,
+                               direction = dir, unit_number = world.next_unit,
+                               half = cb.right_bottom.x })
+  if event then world.built_events[#world.built_events + 1] = { event = event, entity = e } end
+  return e
+end
+
+-- The items on the ground whose position is in `box`.
+function world.ground_items_in(box)
+  local out = {}
+  for _, e in ipairs(world.entities) do
+    if e.valid and e.type == "item-entity" and in_box(box, e.position) then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- A LuaItemStack for a cursor: transfer_stack moves items from a find_item_stack view.
+local function new_cursor()
+  local cs = { valid_for_read = false, name = nil, count = 0, quality = nil, transfers = 0 }
+  cs.set = function(name, count)
+    if count > 0 then
+      cs.valid_for_read, cs.name, cs.count, cs.quality = true, name, count, { name = "normal" }
+    else
+      cs.valid_for_read, cs.name, cs.count, cs.quality = false, nil, 0, nil
+    end
+  end
+  cs.transfer_stack = function(src, amount)
+    cs.transfers = cs.transfers + 1
+    if cs.valid_for_read and cs.name ~= src.name then return false end
+    local n = math.min(amount or src.count, src.count, stack_size(src.name) - cs.count)
+    if n <= 0 then return false end
+    n = src._inv.remove({ name = src.name, count = n })
+    cs.set(src.name, cs.count + n)
+    return n == (amount or src.count)
+  end
+  return cs
+end
+
+-- The player's own build API on 2.1.25 (measured on the player's client): can_build_from_cursor
+-- and build_from_cursor do the game's placement check but NOT the player's reach (built at box
+-- 19.1); a build consumes one item from the cursor, fast-replaces (the old item back to the
+-- inventory), and picks up items on the ground under the building. world.map_open: the player's
+-- own inventory reads nil (remote view).
+function world.attach_player(p, c)
+  p.controller_type = defines.controllers.character
+  p.cursor_stack = new_cursor()
+  p.cursor_ghost = nil
+  p.builds = {}
+  p.get_main_inventory = function()
+    if p.controller_type ~= defines.controllers.character then return nil end
+    return c.inventory
+  end
+  p.clear_cursor = function()
+    local cs = p.cursor_stack
+    if cs.valid_for_read then
+      local n = c.inventory.insert({ name = cs.name, count = cs.count })
+      cs.set(cs.name, cs.count - n)
+    end
+    p.cursor_ghost = nil
+    return not cs.valid_for_read
+  end
+  local function placeable(spec)
+    local cs = p.cursor_stack
+    if not cs.valid_for_read then return nil end
+    local ip = prototypes.item[cs.name]
+    local result = ip and ip.place_result
+    if result == nil or world.cannot_place then return nil end
+    if world.blocker(result.name, spec.position, spec.direction or 0) ~= nil then return nil end
+    return result.name
+  end
+  p.can_build_from_cursor = function(spec) return placeable(spec) ~= nil end
+  p.build_from_cursor = function(spec)
+    p.builds[#p.builds + 1] = copy(spec)
+    local name = placeable(spec)
+    if name == nil then return end
+    local e = world.build(name, spec.position, spec.direction or 0, true, c, "on_built_entity")
+    if e == nil then return end
+    e.last_user = p
+    p.cursor_stack.set(p.cursor_stack.name, p.cursor_stack.count - 1)
+    for _, g in ipairs(world.ground_items_in(box_at(name, spec.position))) do
+      local n = c.inventory.insert({ name = g.stack.name, count = g.stack.count })
+      g.stack.count = g.stack.count - n
+      if g.stack.count <= 0 then g.valid = false end
+    end
+  end
+end
 
 -- Entity prototypes for snapping, placement and scan's type validation (sizes as on 2.1.25).
 local function proto(type_, w, h, lt, rb)
@@ -789,6 +985,7 @@ prototypes = { entity = {
   ["stone-furnace"] = proto("furnace", 2, 2, { -0.7, -0.7 }, { 0.7, 0.7 }),
   ["burner-mining-drill"] = proto("mining-drill", 2, 2, { -0.7, -0.7 }, { 0.7, 0.7 }),
   ["transport-belt"] = proto("transport-belt", 1, 1, { -0.4, -0.4 }, { 0.4, 0.4 }),
+  ["fast-transport-belt"] = proto("transport-belt", 1, 1, { -0.4, -0.4 }, { 0.4, 0.4 }),
   ["wooden-chest"] = proto("container", 1, 1, { -0.35, -0.35 }, { 0.35, 0.35 }),
   ["boiler"] = proto("boiler", 3, 2, { -1.29, -0.79 }, { 1.29, 0.79 }),
   ["offshore-pump"] = proto("offshore-pump", 1, 1, { -0.6, -1.05 }, { 0.6, 0.3 }),
@@ -798,7 +995,20 @@ prototypes = { entity = {
   ["tree-07-stump"] = proto("corpse", 1, 1, { 0, 0 }, { 0, 0 }),
   ["item-on-ground"] = proto("item-entity", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
   ["character"] = proto("character", 1, 1, { -0.2, -0.2 }, { 0.2, 0.2 }),
-} }
+}, item = {} }
+for name, p in pairs(prototypes.entity) do p.name = name end
+prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
+prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
+for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",
+                     "boiler", "offshore-pump", "fast-transport-belt" }) do
+  local ep = prototypes.entity[n]
+  prototypes.item[n] = { name = n, stack_size = (n:find("belt") and 100) or 50, place_result = ep }
+  ep.items_to_place_this = { { name = n, count = 1 } }
+end
+for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wood = 100,
+                          stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1 }) do
+  prototypes.item[name] = { name = name, stack_size = size }
+end
 """
 
 
