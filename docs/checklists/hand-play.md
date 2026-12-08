@@ -94,3 +94,14 @@ modifier keys.
 | Furnace destroyed (`dev_kill`) and electronics finished (`dev_research`) | **Pass**: next poll's `game_events` has `destroyed`, `research_finished` and the player's `entity_destroyed` alert, once each; the poll after that is empty |
 
 The test save now has electronics researched by script and one furnace destroyed (test setup).
+
+## place_line task, 2026-12-08
+
+| Check | Result |
+|---|---|
+| 31 belts north from (36.5, 2.5), longer than reach | **Pass**: 31 placed, all north, `path.player` 31, walked 35.2 tiles, 270 ticks, 31 belts used |
+| 41-tile belt line, real W after ~1 s | **Pass**: `interrupted` / `take_back`, 27 placed, 14 `remaining` |
+| Small pole line, 21 tiles | **Pass**: poles every 7 (4 poles), `connected`, `path.player` 4 |
+| Pipe line from the offshore pump, 9 tiles | **Pass**: one underground pair (entrance faces the pump), `connected`, water 100 at the far end after 300 ticks |
+
+Note: `player.insert` (devtools set-up) tops up the cursor stack first when the cursor holds the same item.
