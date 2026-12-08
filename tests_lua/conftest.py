@@ -350,6 +350,19 @@ end
 local PRODUCTS = { tree = { { type = "item", name = "wood", amount = 4 } },
                    ["simple-entity"] = { { type = "item", name = "stone", amount = 20 } } }
 
+local FUEL = { coal = true, wood = true }
+local SMELTABLE = { ["iron-ore"] = true, ["copper-ore"] = true, stone = true }
+local function fuel(n) return FUEL[n] == true end
+local function smeltable(n) return SMELTABLE[n] == true end
+local function anything() return true end
+INVENTORY_LAYOUT = {
+  furnace = { names = { "fuel", "crafter_input", "crafter_output", "crafter_modules" },
+              slots = { 1, 1, 1, 0 }, accepts = { fuel, smeltable } },
+  ["mining-drill"] = { names = { "fuel", "mining_drill_modules" }, slots = { 1, 0 },
+                       accepts = { fuel } },
+  container = { names = { "chest" }, slots = { 16 }, accepts = { anything } },
+}
+
 function world.add_entity(spec)
   local e = { valid = true, name = spec.name, type = spec.type,
               position = { x = spec.x, y = spec.y }, amount = spec.amount,
@@ -371,14 +384,33 @@ function world.add_entity(spec)
                 quality = { name = "normal" } }
   end
   -- inventories: a list of {item = count} maps (index 1 = fuel, 2 = input, 3 = output, ...)
+  -- names (get_inventory_name) and slots per type as on 2.1.25; a type listed here gets all its
+  -- inventories, empty when spec.inventories doesn't fill them.
+  local layout = INVENTORY_LAYOUT[spec.type] or { names = {}, slots = {} }
   e.inventories = {}
-  for i, items in ipairs(spec.inventories or {}) do
+  e.inventory_names = {}
+  local n_inv = math.max(#(spec.inventories or {}), #layout.names)
+  for i = 1, n_inv do
     local inv = world.new_inventory()
-    for name, n in pairs(items) do inv.items[name] = n end
+    for name, n in pairs((spec.inventories or {})[i] or {}) do inv.items[name] = n end
+    inv.slots = layout.slots[i]
+    inv.accepts = layout.accepts and layout.accepts[i]
     e.inventories[i] = inv
+    e.inventory_names[i] = layout.names[i]
   end
   e.get_max_inventory_index = function() return #e.inventories end
   e.get_inventory = function(i) return e.inventories[i] end
+  e.get_inventory_name = function(i) return e.inventory_names[i] end
+  -- LuaEntity.insert: into the first inventory whose `accepts` takes the item (fuel: fuel items;
+  -- a furnace's input: smeltables, one slot; a chest: anything), as much
+  -- as fits there; 0 when none takes it.
+  e.insert = function(s)
+    if world.refuse_insert then return 0 end
+    for _, inv in ipairs(e.inventories) do
+      if inv.accepts and inv.accepts(s.name) then return inv.insert(s) end
+    end
+    return 0
+  end
   e.destroy = function() e.valid = false end
   world.entities[#world.entities + 1] = e
   return e

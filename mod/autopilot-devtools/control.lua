@@ -652,6 +652,24 @@ handlers.dev_take_back_button = function(args)
   return {taken_back = res.ok}
 end
 
+-- {ticks}: lets `ticks` game ticks pass, then pauses again (test set-up only: smelting between
+-- commands while the run keeps the game paused; there is no wait action yet). Returns at once;
+-- poll dev_ping until paused and tick >= until.
+handlers.dev_run_ticks = function(args)
+  local n = math.floor(tonumber(args.ticks) or 0)
+  if n < 1 or n > 36000 then return {ok = false, error = "bad_args", detail = "ticks 1..36000"} end
+  storage.dev_pause_at = game.tick + n
+  game.tick_paused = false
+  return {tick = game.tick, ["until"] = storage.dev_pause_at}
+end
+script.on_event(defines.events.on_tick, function()
+  local at = storage.dev_pause_at
+  if at and game.tick >= at then
+    storage.dev_pause_at = nil
+    game.tick_paused = true
+  end
+end)
+
 -- {msg}: writes to the server's factorio-current.log.
 handlers.dev_log = function(args)
   log("[dev_log] " .. tostring(args.msg))

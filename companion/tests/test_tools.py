@@ -12,6 +12,7 @@ from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "walk_to", "mine", "craft", "place", "pickup",
+             "insert", "take",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
 
@@ -449,6 +450,108 @@ async def test_pickup_yields_at_the_cap_and_take_back(tools, fake_game, settings
     fake_game.press_take_back()
     r = await asyncio.wait_for(task, 2)
     assert (r["status"], r["reason"]) == ("interrupted", "take_back")
+
+
+# ------------------------------------------------------------------ insert / take
+
+async def test_insert_and_take_schemas(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    ins = listed["insert"].input_schema
+    assert set(ins["required"]) == {"unit_number", "item", "count", "why"}
+    assert set(ins["properties"]) == {"unit_number", "item", "count", "why"}
+    assert "fuel slot" in listed["insert"].description
+    tk = listed["take"].input_schema
+    assert set(tk["required"]) == {"unit_number", "why"}
+    assert set(tk["properties"]) == {"unit_number", "why", "item", "count", "inventory"}
+    assert "output" in listed["take"].description
+
+
+@pytest.mark.parametrize("args", [
+    {"unit_number": 103, "item": "coal", "count": 5},                   # no why
+    {"unit_number": 103, "item": "coal", "count": 5, "why": ""},
+    {"item": "coal", "count": 5, "why": "w"},
+    {"unit_number": "103", "item": "coal", "count": 5, "why": "w"},
+    {"unit_number": 0, "item": "coal", "count": 5, "why": "w"},
+    {"unit_number": 103, "count": 5, "why": "w"},
+    {"unit_number": 103, "item": "Coal", "count": 5, "why": "w"},
+    {"unit_number": 103, "item": "coal", "why": "w"},
+    {"unit_number": 103, "item": "coal", "count": 0, "why": "w"},
+    {"unit_number": 103, "item": "coal", "count": -1, "why": "w"},
+    {"unit_number": 103, "item": "coal", "count": 2.5, "why": "w"},
+    {"unit_number": 103, "item": "coal", "count": True, "why": "w"},
+    {"unit_number": 103, "item": "coal", "count": 5, "why": "w", "inventory": "fuel"},
+    {"x": 3, "y": -4, "name": "wooden-chest", "item": "coal", "count": 5, "why": "w"},
+])
+async def test_insert_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("insert", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "insert"
+
+
+@pytest.mark.parametrize("args", [
+    {"unit_number": 103},                                               # no why
+    {"why": "w"},
+    {"unit_number": 103.0, "why": "w"},
+    {"unit_number": 103, "count": 5, "why": "w"},                      # count without item
+    {"unit_number": 103, "item": "coal", "count": 0, "why": "w"},
+    {"unit_number": 103, "item": "", "why": "w"},
+    {"unit_number": 103, "inventory": "modules", "why": "w"},
+    {"unit_number": 103, "inventory": "Output", "why": "w"},
+    {"unit_number": 103, "why": "w", "all": True},
+])
+async def test_take_bad_args_never_reach_the_game(tools, fake_game, run, args):
+    received = len(fake_game.received)
+    r = await tools.call("take", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "take"
+
+
+async def test_insert_then_take_round_trip_is_recorded(tools, fake_game, run):
+    fake_game.inventory["coal"] = 10
+    fake_game.set_outcome("insert", "finished", None, ticks=0)
+    fake_game.set_outcome("take", "finished", None, ticks=0)
+    r = await tools.call("insert", {"unit_number": 103, "item": "coal", "count": 4,
+                                    "why": "store coal in the chest"})
+    assert r["status"] == "finished" and r["report"]["moved"] == {"coal": 4}
+    assert r["report"]["ticks"] == 0 and fake_game.inventory["coal"] == 6
+    r = await tools.call("take", {"unit_number": 103, "item": "coal", "count": 3,
+                                  "inventory": "chest", "why": "need coal for the furnace"})
+    assert r["status"] == "finished" and r["report"]["moved"] == {"coal": 3}
+    assert fake_game.inventory["coal"] == 9
+    assert fake_game.acts == [
+        ("insert", {"unit_number": 103, "item": "coal", "count": 4}),
+        ("take", {"unit_number": 103, "item": "coal", "count": 3, "inventory": "chest"})]
+    calls = _tool_calls(run)[-2:]
+    assert [c["tool"] for c in calls] == ["insert", "take"]
+    assert calls[1]["why"] == "need coal for the furnace"
+
+
+@pytest.mark.parametrize("kind,reason", [("insert", "out_of_reach"), ("insert", "no_item"),
+                                         ("insert", "not_accepted"), ("take", "full"),
+                                         ("take", "no_item"), ("take", "out_of_reach")])
+async def test_transfer_blocked_reasons_pass_through(tools, fake_game, kind, reason):
+    fake_game.set_outcome(kind, "blocked", reason, ticks=0,
+                          report={"moved": {}, "detail": "why", "ticks": 0})
+    args = {"unit_number": 103, "why": "w"}
+    if kind == "insert":
+        args.update(item="coal", count=1)
+    r = await tools.call(kind, args)
+    assert (r["status"], r["reason"]) == ("blocked", reason)
+    assert r["report"]["detail"] == "why" and r["report"]["moved"] == {}
+
+
+async def test_take_partial_short_passes_through(tools, fake_game):
+    fake_game.set_outcome("take", "finished", None, ticks=0,
+                          report={"moved": {"iron-plate": 40}, "short": 10,
+                                  "short_reason": "full", "stayed": {"iron-plate": 10},
+                                  "ticks": 0})
+    r = await tools.call("take", {"unit_number": 103, "why": "plates"})
+    assert r["status"] == "finished" and r["report"]["short_reason"] == "full"
+    assert r["report"]["stayed"] == {"iron-plate": 10}
+    assert fake_game.acts == [("take", {"unit_number": 103})]
 
 
 # ------------------------------------------------------------------ RCON trouble

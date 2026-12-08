@@ -87,6 +87,8 @@ one JSON line each:
 - `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
   entities at a spot), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
   (shore spots where an offshore pump passes the manual check, per direction)
+- `dev_run_ticks {ticks}` → unpauses for `ticks` game ticks, then pauses again (smelting between
+  commands; there is no `wait` action yet); returns `{tick, until}` at once, poll `dev_ping`
 - `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
   spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
 

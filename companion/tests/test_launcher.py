@@ -61,7 +61,8 @@ def test_system_prompt_is_package_data_with_objective():
     assert "chop {a} tree" in text and "{objective}" not in text
     for must in ("OBJECTIVE COMPLETE", "GIVING UP", "yielded", "take_back", "notes_write",
                  "walk_to", "observe_self", "continue_command", "place", "pickup",
-                 "cannot_place", "out_of_reach", "no_item", "inventory_full"):
+                 "cannot_place", "out_of_reach", "no_item", "inventory_full", "insert", "take",
+                 "not_accepted", "fuel slot", "short_reason"):
         assert must in text
 
 

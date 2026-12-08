@@ -33,7 +33,8 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "continue_command", "cancel")
+ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take",
+                "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
@@ -41,6 +42,8 @@ MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTOTYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 MAX_CRAFT_COUNT = 10000
+MAX_TRANSFER_COUNT = 1000000
+TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
@@ -50,8 +53,8 @@ RESULT_KEYS = ("status", "reason", "report", "events", "tick")
 
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
-    "walking speed, mining by hand within reach, crafting at crafting speed, building and picking "
-    "up within reach, nothing created from nothing. The game is "
+    "walking speed, mining by hand within reach, crafting at crafting speed, building, picking "
+    "up and filling or emptying buildings within reach, nothing created from nothing. The game is "
     "paused while you think and runs only while an action tool is running. Observe before "
     "acting; every action needs a short `why`."
 )
@@ -122,6 +125,39 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
     raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
 
 
+def _unit_number(args: dict) -> int:
+    unit = args.get("unit_number")
+    if unit is None:
+        raise ArgError("bad_args", "unit_number is required (the building's, from scan or place)")
+    if not _is_int(unit) or unit <= 0:
+        raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
+    return unit
+
+
+def _item(args: dict, key: str, *, required: bool) -> str | None:
+    if not _given(args, key):
+        if required:
+            raise ArgError("bad_args", f"{key} is required (an item name, e.g. coal)")
+        return None
+    v = args[key]
+    if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
+        raise ArgError("bad_args", f"{key} must be an item name like \"iron-ore\" "
+                       f"(lowercase, dashes), got {v!r}")
+    return v
+
+
+def _transfer_count(args: dict, *, required: bool) -> int | None:
+    if not _given(args, "count"):
+        if required:
+            raise ArgError("bad_args", "count is required (a positive integer)")
+        return None
+    count = args["count"]
+    if not _is_int(count) or not 1 <= count <= MAX_TRANSFER_COUNT:
+        raise ArgError("bad_args", f"count must be an integer from 1 to {MAX_TRANSFER_COUNT}, "
+                       f"got {count!r}")
+    return count
+
+
 # ------------------------------------------------------------------ the server
 
 class FactorioServer(MCPServer):
@@ -133,6 +169,7 @@ class FactorioServer(MCPServer):
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
             "place": self._place, "pickup": self._pickup,
+            "insert": self._insert, "take": self._take,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -280,6 +317,32 @@ class FactorioServer(MCPServer):
         game_args = _target_args(args, "e.g. stone-furnace")
         return self._action_result(await self.game.run_command(
             protocol.PICKUP, game_args, **self._wait_kwargs()))
+
+    async def _insert(self, args: dict) -> dict:
+        game_args = {"unit_number": _unit_number(args),
+                     "item": _item(args, "item", required=True),
+                     "count": _transfer_count(args, required=True)}
+        return self._action_result(await self.game.run_command(
+            protocol.INSERT, game_args, **self._wait_kwargs()))
+
+    async def _take(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        item = _item(args, "item", required=False)
+        count = _transfer_count(args, required=False)
+        if item is not None:
+            game_args["item"] = item
+        if count is not None:
+            if item is None:
+                raise ArgError("bad_args", "count needs item (which item to take that many of)")
+            game_args["count"] = count
+        if _given(args, "inventory"):
+            inventory = args["inventory"]
+            if inventory not in TAKE_INVENTORIES:
+                raise ArgError("bad_args", f"inventory must be one of "
+                               f"{', '.join(TAKE_INVENTORIES)}, got {inventory!r}")
+            game_args["inventory"] = inventory
+        return self._action_result(await self.game.run_command(
+            protocol.TAKE, game_args, **self._wait_kwargs()))
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -455,6 +518,54 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("pickup", {k: v for k, v in args.items()
                                                       if v is not None}))
 
+    async def insert(
+        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
+                                                      "or place.")],
+        item: Annotated[str, Field(description="The item from your inventory, e.g. coal, "
+                                               "iron-ore, wood.")],
+        count: Annotated[int, Field(description="How many (a positive integer); you must hold "
+                                                "that many.")],
+        why: Why,
+    ) -> str:
+        """Put items from your inventory into one of your buildings, as a player's click does:
+        instant (no game time passes). The game decides where they go, as for a player: fuel
+        (coal, wood) into the fuel slot, ore into a furnace's input, a recipe's ingredients into
+        an assembler, anything into a chest. The building must be within reach (10 tiles from
+        you to its edge). Results: finished (report.moved, report.contents: the building's
+        fuel / input / output / chest after); if the building took only part, still finished
+        with report.short (how many stayed with you) and short_reason not_accepted. Blocked
+        with reason out_of_reach (walk closer), no_item (you hold fewer: report.have),
+        not_accepted (it took none: it doesn't use that item, or that slot is full or holds
+        another item); nothing moves when blocked."""
+        return dumps(await server.dispatch("insert", {"unit_number": unit_number, "item": item,
+                                                      "count": count, "why": why}))
+
+    async def take(
+        unit_number: Annotated[int, Field(description="The building's unit_number from scan "
+                                                      "or place.")],
+        why: Why,
+        item: Annotated[str | None, Field(description="Only this item; default: everything "
+                                                      "in that inventory.")] = None,
+        count: Annotated[int | None, Field(description="How many of `item` (needs item); "
+                                                       "default: all of it.")] = None,
+        inventory: Annotated[str | None, Field(
+            description="output (default for furnaces, drills, assemblers: the products), "
+                        "chest (default for chests), fuel, input, or any.")] = None,
+    ) -> str:
+        """Take items out of one of your buildings into your inventory, as a player does from
+        its window: instant (no game time passes). From a furnace you normally take the output
+        (the plates); fuel and input only to move them elsewhere. A burner-mining-drill has no
+        output (it drops its ore in front of it): only fuel. Within reach (10 tiles to the
+        building's edge). Results: finished (report.moved, report.contents after); if not all
+        of it moved, still finished with report.short and short_reason full (your inventory
+        filled up: report.stayed is what is left in the building) or only_had (you asked for
+        more than was there). Blocked with reason out_of_reach, no_item (nothing of that there),
+        full (no room in your inventory at all); nothing moves when blocked."""
+        args = {"unit_number": unit_number, "why": why, "item": item, "count": count,
+                "inventory": inventory}
+        return dumps(await server.dispatch("take", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it hit the real-time cap (status yielded). The game
         runs again until the command ends or the cap is reached again."""
@@ -475,7 +586,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, walk_to, mine, craft, place, pickup, continue_command, cancel,
+    return [observe_self, scan, walk_to, mine, craft, place, pickup, insert, take,
+            continue_command, cancel,
             notes_read, notes_write]
 
 

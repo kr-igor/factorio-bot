@@ -44,6 +44,19 @@
 --  7. actions/pickup.lua: `selected` / `mining_state` exactly as mine (item 2), on a building of
 --     the character's force within reach_pickup. The game mines it at its real mining time and
 --     moves the building's item and contents into the character itself; the mod moves nothing.
+--  8. actions/transfer.lua (insert / take), through insert_into / take_from below. There is no
+--     player-path API for a player's inventory transfer (ctrl-click, a cursor click on a
+--     building), so these are script transfers, all made at once in the command's start (they
+--     work while paused; a player's transfer is instant too: ticks = 0):
+--     insert: `entity.insert{name, count}` (the game picks the inventory as for a player: fuel
+--     into fuel, ore into the furnace's input, only recipe ingredients into an assembler; it
+--     refuses what the building doesn't take), then `take_items` of exactly what went in.
+--     take: `character main inventory.insert{name, count, quality}` first, then
+--     `building inventory.remove{name, count, quality}` of exactly what went in (an item's extra
+--     data such as spoilage is not carried over: none of the early-game items have any).
+--     Only on a building of the character's force, after reach_entity (the game's
+--     can_reach_entity, as when a player opens it). Nothing goes on the ground; the sums of
+--     character + building are equal before and after (tests).
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -378,6 +391,88 @@ function honesty.fits(ctl, stacks)
     if rest > 0 then needed = needed + math.ceil(rest / size) end
   end
   return needed <= empty, {slots_needed = needed, slots_free = empty}
+end
+
+---------------------------------------------------------------------------- insert / take
+
+-- What a player sees of a building's inventories, by the game's own inventory names (2.1.25,
+-- measured with get_inventory_name: a stone furnace has fuel, crafter_input, crafter_output,
+-- burnt_result; a burner drill fuel and burnt_result; a chest chest; a lab lab_input; an assembler
+-- crafter_input / crafter_output). Classes: fuel (fuel, burnt_result), input (*_input, *_source),
+-- output (*_output, *_result except burnt_result), chest (chest, car_trunk, cargo_wagon), trash
+-- (*_trash, *_dump: what a recipe change pushed out). Modules are not listed (not taken here).
+local INVENTORY_CLASS = {
+  fuel = "fuel", burnt_result = "fuel",
+  crafter_input = "input", lab_input = "input", furnace_source = "input",
+  assembling_machine_input = "input", rocket_silo_input = "input",
+  crafter_output = "output", furnace_result = "output", assembling_machine_output = "output",
+  rocket_silo_output = "output",
+  chest = "chest", car_trunk = "chest", cargo_wagon = "chest",
+  crafter_trash = "trash", assembling_machine_dump = "trash", furnace_trash = "trash",
+  assembling_machine_trash = "trash", lab_trash = "trash",
+}
+
+-- The entity's player-accessible inventories: a list of {class, name, inventory}, in index order.
+function honesty.entity_inventories(entity)
+  local out = {}
+  local ok, max = pcall(function() return entity.get_max_inventory_index() end)
+  for i = 1, (ok and max or 0) do
+    local inv = entity.get_inventory(i)
+    local okn, name = pcall(function() return entity.get_inventory_name(i) end)
+    local class = okn and name and INVENTORY_CLASS[name] or nil
+    if inv and class then
+      out[#out + 1] = {class = class, name = name, inventory = inv}
+    end
+  end
+  return out
+end
+
+-- A player's transfer of `count` `name` from the character into `entity` (cursor click on the
+-- building / ctrl-click from the inventory): the game's own LuaEntity.insert chooses the inventory
+-- as for a player (measured 2.1.25: coal into a furnace's fuel slot and nothing else once that is
+-- full; iron ore into its input; iron plate refused by a furnace while steel is not researched;
+-- coal into a burner drill's fuel, ore refused; an assembler only takes its recipe's
+-- ingredients). The character must hold `count` (the caller checks). Only what went in is then
+-- removed from the character: returns moved (0 = the entity took none).
+function honesty.insert_into(ctl, entity, name, count)
+  local moved = entity.insert{name = name, count = count}
+  if moved <= 0 then return 0 end
+  local removed = honesty.take_items(ctl, name, moved)
+  if removed < moved then -- can't happen when the caller checked has_items; never create items
+    local extra = moved - removed
+    for _, e in ipairs(honesty.entity_inventories(entity)) do
+      if extra <= 0 then break end
+      extra = extra - e.inventory.remove{name = name, count = extra}
+    end
+    moved = removed
+  end
+  return moved
+end
+
+-- A player's transfer out of a building's inventory into the character: up to `count` of `name`
+-- (nil = every item, all of it) from `inv`. Each item goes into the character's main inventory
+-- first and only what went in is removed from the building. Returns moved ({name = n}) and stayed
+-- ({name = n}: what was wanted but did not fit in the character).
+function honesty.take_from(ctl, inv, name, count)
+  local cinv = main_inventory(ctl)
+  local moved, stayed = {}, {}
+  for _, it in pairs(inv.get_contents()) do
+    if (name == nil or it.name == name) and (count == nil or count > 0) then
+      local want = it.count
+      if count ~= nil then want = math.min(want, count) end
+      local q = it.quality or "normal"
+      local got = cinv and cinv.insert{name = it.name, count = want, quality = q} or 0
+      if got > 0 then
+        local removed = inv.remove{name = it.name, count = got, quality = q}
+        if removed < got then cinv.remove{name = it.name, count = got - removed, quality = q} end
+        got = removed
+        moved[it.name] = (moved[it.name] or 0) + got
+      end
+      if got < want then stayed[it.name] = (stayed[it.name] or 0) + (want - got) end
+      if count ~= nil then count = count - want end
+    end
+  end
+  return moved, stayed
 end
 
 ---------------------------------------------------------------------------- crafting

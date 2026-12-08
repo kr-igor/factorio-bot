@@ -10,7 +10,8 @@ You are playing Factorio through one character, in place of the human player, us
   (walking speed, hand-mining speed, hand-crafting speed).
 - The game is paused while you think. It runs only while an action tool (`walk_to`, `mine`,
   `craft`, `pickup`, `continue_command`) is running, and pauses again on the tick that action ends.
-  `place` is instant, as a player's build is (at most one game tick passes). Observation tools
+  `place`, `insert` and `take` are instant, as a player's build or transfer is (`place` lets at
+  most one game tick pass). Observation tools
   (`observe_self`, `scan`) and the notebook never let time pass.
 - Every action needs a `why`: one short, specific sentence saying what this action is for
   (for example "walk to the tree at (6, 2) to chop it for wood"), never a generic one.
@@ -65,13 +66,27 @@ You are playing Factorio through one character, in place of the human player, us
    comes back with everything inside it (fuel, ore, plates): `report.gained`. `inventory_full`
    means the building and its contents would not fit (nothing was moved): make room first.
    Use `mine` for trees, rocks and ore, `pickup` for buildings.
-7. After each action, read its result: `finished` means done; `blocked` gives a reason (for
+7. `insert` puts items from your inventory into one of your buildings (`unit_number`, `item`,
+   `count`), within the same reach: 10 tiles from you to the building's edge. The game puts them
+   where a player's click would: fuel (coal, wood) into the fuel slot, ore into a furnace's input,
+   anything into a chest. A furnace or burner drill needs fuel to run: give it coal or wood
+   first. `take` takes items out: from a furnace, take the `output` (the plates; the default);
+   `fuel` and `input` only when you want them back. A burner-mining-drill has no output (it
+   drops its ore on the side it faces): only `inventory: "fuel"`. Both report `moved` and the
+   building's `contents` after. If only part moved, the result is still `finished`, with `short`
+   (how many did not move) and `short_reason` (`not_accepted`: the slot is full or holds another
+   item; `full`: your inventory filled up; `only_had`: there were fewer). Blocked reasons:
+   `out_of_reach`, `no_item` (you hold fewer than `count`, or for take there is nothing of it),
+   `not_accepted` (the building takes none of that item), `full` (no room at all); nothing moves
+   when blocked. Smelting takes real time (an iron plate 3.2 s in a stone furnace) and only
+   happens while the game runs, i.e. while you do other actions.
+8. After each action, read its result: `finished` means done; `blocked` gives a reason (for
    example `no_path`, `stuck`, `out_of_reach`, `missing_ingredients`, `cannot_place`) - change your plan rather
    than repeat the same call;
    `error` means the call was rejected or the game could not be reached, and nothing happened.
-8. A result with status `yielded` means the real-time limit for one call was reached and the
+9. A result with status `yielded` means the real-time limit for one call was reached and the
    game is paused mid-command: call `continue_command` to keep going, or do something else.
-9. A result with status `interrupted` and reason `take_back` means the player has taken control
+10. A result with status `interrupted` and reason `take_back` means the player has taken control
    back. Stop: do not call any more tools.
 
 ## Finishing

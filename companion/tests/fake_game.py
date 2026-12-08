@@ -35,7 +35,7 @@ PASSWORD = "test-password"
 # the suite quick. Split replies are sent back to back unless packet_gap_s is set.
 TEST_QUIET_S = 0.005
 
-KINDS = ("walk_to", "mine", "craft", "place", "pickup")
+KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -473,6 +473,38 @@ class FakeGame:
                     self.inventory[e["name"]] = self.inventory.get(e["name"], 0) + 1
                     cmd["report"].setdefault("gained", {e["name"]: 1})
                     break
+        elif kind == "insert" and isinstance(args.get("item"), str):
+            # every building takes everything; contents are kept per building under "chest"
+            e = self._entity(args.get("unit_number"))
+            item, n = args["item"], min(args.get("count", 0), self.inventory.get(args["item"], 0))
+            if e is not None and n > 0:
+                self.inventory[item] -= n
+                box = e.setdefault("contents", {}).setdefault("chest", {})
+                box[item] = box.get(item, 0) + n
+                cmd["report"].setdefault("moved", {item: n})
+                cmd["report"].setdefault("contents", e["contents"])
+        elif kind == "take":
+            e = self._entity(args.get("unit_number"))
+            moved: dict[str, int] = {}
+            for box in (e or {}).get("contents", {}).values():
+                for item in list(box):
+                    if args.get("item") not in (None, item):
+                        continue
+                    n = min(box[item], args.get("count", box[item]))
+                    box[item] -= n
+                    if not box[item]:
+                        del box[item]
+                    self.inventory[item] = self.inventory.get(item, 0) + n
+                    moved[item] = moved.get(item, 0) + n
+            cmd["report"].setdefault("moved", moved)
+            if e is not None:
+                cmd["report"].setdefault("contents", e.get("contents", {}))
+
+    def _entity(self, unit_number: Any) -> dict | None:
+        for e in self.entities:
+            if e.get("unit_number") == unit_number:
+                return e
+        return None
 
     def _cmd_status(self, args: dict) -> dict:
         cmd = self._command(args)

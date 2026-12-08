@@ -1,0 +1,193 @@
+"""insert and take against the real game (2.1.25), server-only (the test character). Buildings are
+placed with the real `place` action and removed afterwards (dev_remove); dev_give stocks the
+character, dev_insert {items: {}} reads a building's contents, dev_run_ticks lets the game run
+between commands (smelting) as there is no wait action yet. Every check sums character +
+building before and after: only smelting changes totals."""
+import time
+
+from test_ingame_actions import poll, start_run, teleport
+from test_ingame_place import h, inventory, place, stock  # noqa: F401  (h is a fixture)
+from test_ingame_actions import act, status
+
+ORE = (24, 24)  # a 2x2 iron-ore spot on seed 424242 (as in test_ingame_place)
+
+
+def setup(h, x=0, y=0, **items):
+    teleport(h, x, y)
+    stock(h, **items)
+    start_run(h)
+
+
+def contents(h, unit):
+    r = h.rcon("dev_insert", {"unit_number": unit, "items": {}})
+    assert r["ok"] is True, r
+    return {k: v for k, v in r["contents"].items() if v}
+
+
+def total(h, unit):
+    out = dict(inventory(h))
+    for k, v in contents(h, unit).items():
+        out[k] = out.get(k, 0) + v
+    return out
+
+
+def transfer(h, cid, kind, **args):
+    tick = poll(h)["tick"]
+    act(h, cid, kind, args)
+    s = status(h, cid)
+    assert s["status"] in ("finished", "blocked"), s
+    assert s["report"]["ticks"] == 0
+    p = poll(h)
+    assert p["paused"] is True and p["tick"] == tick  # instant: no tick ran
+    return s
+
+
+def build(h, cid, item, x, y, direction=None):
+    args = {"item": item, "x": x, "y": y}
+    if direction:
+        args["direction"] = direction
+    s = place(h, cid, **args)
+    assert s["status"] == "finished", s
+    return s["report"]["entity"]["unit_number"]
+
+
+def run_ticks(h, n):
+    r = h.rcon("dev_run_ticks", {"ticks": n})
+    assert r["ok"] is True, r
+    deadline = time.monotonic() + 30
+    while True:
+        p = h.rcon("dev_ping", {})
+        if p["paused"] and p["tick"] >= r["until"]:
+            return
+        assert time.monotonic() < deadline, p
+        time.sleep(0.05)
+
+
+# ------------------------------------------------------------------ furnace: fuel, ore, plates
+
+def test_furnace_fuel_and_ore_then_plates_after_smelting(h):
+    setup(h, stone_furnace=1, coal=10, iron_ore=5)
+    unit = build(h, "f", "stone-furnace", 3, 0)
+    before = total(h, unit)
+    s = transfer(h, "i1", "insert", unit_number=unit, item="coal", count=4)
+    print("coal", s)
+    assert s["status"] == "finished" and s["report"]["moved"] == {"coal": 4}
+    assert s["report"]["contents"] == {"fuel": {"coal": 4}}
+    s = transfer(h, "i2", "insert", unit_number=unit, item="iron-ore", count=5)
+    print("ore", s)
+    assert s["status"] == "finished" and s["report"]["moved"] == {"iron-ore": 5}
+    assert s["report"]["contents"] == {"fuel": {"coal": 4}, "input": {"iron-ore": 5}}
+    assert inventory(h) == {"coal": 6} and total(h, unit) == before
+
+    # nothing smelted yet: the output is empty
+    s = transfer(h, "t0", "take", unit_number=unit)
+    assert (s["status"], s["reason"]) == ("blocked", "no_item")
+
+    run_ticks(h, 5 * 192 + 30)  # iron plate 3.2 s at stone furnace speed 1: 192 ticks each
+    s = transfer(h, "t1", "take", unit_number=unit)
+    print("take", s)
+    assert s["status"] == "finished" and s["report"]["inventory"] == "output"
+    assert s["report"]["moved"] == {"iron-plate": 5}
+    assert "output" not in s["report"]["contents"] and "input" not in s["report"]["contents"]
+    inv = inventory(h)
+    assert inv["iron-plate"] == 5 and inv["coal"] == 6
+    left = contents(h, unit)
+    assert set(left) == {"coal"} and left["coal"] <= 4  # fuel burnt while smelting
+
+
+def test_furnace_source_full_partial_then_not_accepted(h):
+    setup(h, stone_furnace=1, iron_ore=200, copper_ore=5)
+    unit = build(h, "f", "stone-furnace", 3, 0)
+    before = total(h, unit)
+    s = transfer(h, "i1", "insert", unit_number=unit, item="iron-ore", count=200)
+    print("partial", s)
+    r = s["report"]
+    assert s["status"] == "finished" and r["short_reason"] == "not_accepted"
+    moved = r["moved"]["iron-ore"]
+    assert 0 < moved < 200 and r["short"] == 200 - moved
+    assert inventory(h)["iron-ore"] == 200 - moved
+    s = transfer(h, "i2", "insert", unit_number=unit, item="iron-ore", count=1)
+    assert (s["status"], s["reason"]) == ("blocked", "not_accepted") and s["report"]["moved"] == {}
+    s = transfer(h, "i3", "insert", unit_number=unit, item="copper-ore", count=5)
+    assert (s["status"], s["reason"]) == ("blocked", "not_accepted")
+    s = transfer(h, "i4", "insert", unit_number=unit, item="iron-plate", count=1)
+    assert s["status"] == "blocked"  # no_item: the character holds none
+    assert total(h, unit) == before
+
+
+# ------------------------------------------------------------------ drill, chest
+
+def test_coal_into_a_burner_drill_and_take_it_back(h):
+    setup(h, ORE[0] - 4, ORE[1] - 3, burner_mining_drill=1, coal=8, iron_ore=3)
+    unit = build(h, "d", "burner-mining-drill", ORE[0], ORE[1], "east")
+    s = transfer(h, "i1", "insert", unit_number=unit, item="coal", count=8)
+    print("drill", s)
+    assert s["status"] == "finished" and s["report"]["contents"] == {"fuel": {"coal": 8}}
+    s = transfer(h, "i2", "insert", unit_number=unit, item="iron-ore", count=3)
+    assert (s["status"], s["reason"]) == ("blocked", "not_accepted")
+    r = h.rcon("ap_act", {"command_id": "t1", "kind": "take", "args": {"unit_number": unit}})
+    assert r["ok"] is False and r["error"] == "bad_args" and "fuel" in r["detail"], r
+    s = transfer(h, "t2", "take", unit_number=unit, inventory="fuel", item="coal", count=5)
+    assert s["report"]["moved"] == {"coal": 5}
+    assert inventory(h) == {"coal": 5, "iron-ore": 3} and contents(h, unit) == {"coal": 3}
+
+
+def test_chest_insert_take_more_than_exists(h):
+    setup(h, wooden_chest=1, iron_plate=30, wood=10)
+    unit = build(h, "c", "wooden-chest", 2, 2)
+    before = total(h, unit)
+    assert transfer(h, "i1", "insert", unit_number=unit, item="iron-plate",
+                    count=30)["report"]["contents"] == {"chest": {"iron-plate": 30}}
+    transfer(h, "i2", "insert", unit_number=unit, item="wood", count=10)
+    s = transfer(h, "t1", "take", unit_number=unit, item="iron-plate", count=50)
+    print("more", s)
+    r = s["report"]
+    assert s["status"] == "finished" and r["moved"] == {"iron-plate": 30}
+    assert r["short"] == 20 and r["short_reason"] == "only_had" and r["have"] == 30
+    assert r["inventory"] == "chest" and r["contents"] == {"chest": {"wood": 10}}
+    s = transfer(h, "t2", "take", unit_number=unit, item="iron-plate")
+    assert (s["status"], s["reason"]) == ("blocked", "no_item")
+    assert total(h, unit) == before and contents(h, unit) == {"wood": 10}
+
+
+def test_take_into_a_full_character(h):
+    setup(h, wooden_chest=1, iron_plate=10)
+    unit = build(h, "c", "wooden-chest", 2, 2)
+    transfer(h, "i1", "insert", unit_number=unit, item="iron-plate", count=10)
+    r = h.rcon("dev_give", {"items": {"stone": 100000}})  # fill every slot
+    assert r["ok"] is True
+    before = total(h, unit)
+    s = transfer(h, "t1", "take", unit_number=unit)
+    print("full", s)
+    assert (s["status"], s["reason"]) == ("blocked", "full") and s["report"]["moved"] == {}
+    assert total(h, unit) == before and contents(h, unit) == {"iron-plate": 10}
+
+
+# ------------------------------------------------------------------ refusals
+
+def test_out_of_reach_and_not_held_change_nothing(h):
+    setup(h, stone_furnace=1, coal=5)
+    unit = build(h, "f", "stone-furnace", 8, 0)
+    teleport(h, -5, 0)  # furnace box at 8 - 0.7 - (-5) = 12.3 tiles
+    before = total(h, unit)
+    s = transfer(h, "i1", "insert", unit_number=unit, item="coal", count=5)
+    print("far", s)
+    assert (s["status"], s["reason"]) == ("blocked", "out_of_reach")
+    s = transfer(h, "t1", "take", unit_number=unit, inventory="any")
+    assert (s["status"], s["reason"]) == ("blocked", "out_of_reach")
+    teleport(h, 0, 0)
+    s = transfer(h, "i2", "insert", unit_number=unit, item="wood", count=1)
+    assert (s["status"], s["reason"]) == ("blocked", "no_item") and s["report"]["have"] == 0
+    s = transfer(h, "i3", "insert", unit_number=unit, item="coal", count=6)
+    assert (s["status"], s["reason"]) == ("blocked", "no_item") and s["report"]["have"] == 5
+    assert total(h, unit) == before == {"coal": 5}
+
+
+def test_unknown_entity_is_bad_args(h):
+    setup(h, coal=5)
+    for cid, kind, args in [("a", "insert", {"unit_number": 987654, "item": "coal", "count": 1}),
+                            ("b", "take", {"unit_number": 987654}),
+                            ("c", "insert", {"unit_number": 1, "item": "coal", "count": 1})]:
+        r = h.rcon("ap_act", {"command_id": cid, "kind": kind, "args": args})
+        assert r["ok"] is False and r["error"] == "bad_args", r
+    assert inventory(h) == {"coal": 5}

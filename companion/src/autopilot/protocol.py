@@ -28,6 +28,7 @@ S_RUNNING, S_FINISHED, S_BLOCKED, S_INTERRUPTED, S_YIELDED = (
     "running", "finished", "blocked", "interrupted", "yielded")
 # Action kinds in this plan.
 WALK_TO, MINE, CRAFT, PLACE, PICKUP = "walk_to", "mine", "craft", "place", "pickup"
+INSERT, TAKE = "insert", "take"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
 BAD_REPLY = "bad_reply"
