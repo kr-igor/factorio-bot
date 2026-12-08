@@ -1,6 +1,6 @@
 # Assumption Check and Plumbing Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** Execute task by task, one fresh subagent per task, sequentially (never in parallel in one tree); each task commits before the next is dispatched. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Prove the risky assumptions about Factorio 2.0 and headless Claude Code, then wire game ↔ companion ↔ Claude Code end to end so Claude can take over, walk to a tree and chop it, with every step on the timeline.
 
@@ -22,7 +22,9 @@ This plan covers only the first two stages of the design: checking the risky ass
 - Real-time cap per action tool call: 120 seconds (setting `ACTION_CAP_S`). Claude Code is launched with `MCP_TOOL_TIMEOUT=600000`.
 - Claude Code isolation: own config dir (`CLAUDE_CONFIG_DIR`), empty working dir, `--strict-mcp-config`, `--tools ""`, `--disable-slash-commands`, `--setting-sources ""`, `--allowedTools "mcp__factorio__*"`, `--system-prompt-file`. Never `--bare` (it refuses OAuth, and the player runs on their plan).
 - Lua under test runs in `lupa`'s Lua 5.4; mod code must stay Lua 5.2-compatible: no `//`, no bitwise operators, no `utf8` library, no integer/float distinctions relied upon.
-- Factorio is not installed on this development machine. The companion's RCON host, port and password are settings (`FACTORIO_RCON_HOST`, `FACTORIO_RCON_PORT`, `FACTORIO_RCON_PASSWORD`); defaults `127.0.0.1`, `27015`, none.
+- Development machine: macOS (Apple Silicon) with Factorio 2.0.77 + Space Age from Steam. Paths: mods folder `~/Library/Application Support/factorio/mods`; config `~/Library/Application Support/factorio/config/config.ini`; game binary `~/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/MacOS/factorio`. Shell commands must work with macOS (BSD) tools.
+- RCON is enabled by the player's `config.ini` (`local-rcon-socket=127.0.0.1:27015`, `local-rcon-password=<pw>`), so hosting from Multiplayer → Host new game is enough; no launch flags. The password is kept in `~/.local/share/claude-autopilot/rcon-password` (mode 600, never in the repo). The companion's RCON host, port and password are settings (`FACTORIO_RCON_HOST`, `FACTORIO_RCON_PORT`, `FACTORIO_RCON_PASSWORD`); defaults `127.0.0.1`, `27015`, and the password read from that file when the env var is unset.
+- Test runs use only `base`, `space-age`, `quality`, `elevated-rails`. Other mods (the player has AutoSwitchTechs, which picks research, plus canal-excavator and flib) must be disabled for runs: `ap_setup` reports `active_mods`, and the companion logs a warning and records `extra_mods` in the setup when anything beyond those four is active.
 
 ## Review Focus
 
@@ -144,7 +146,7 @@ Expected results are written next to each, so the player only records what diffe
 
 - [ ] **Step 4: Package and commit**
 
-Add `spike/README.md` with how to install: copy or symlink `spike/autopilot-spike` into the player's Factorio `mods` folder; start the game client with `--rcon-port 27015 --rcon-password <pw>` and host a new game from Multiplayer → Host new game.
+Add `spike/README.md` with how to install: copy or symlink `spike/autopilot-spike` into the player's Factorio `mods` folder; make sure RCON is on in `config.ini` (see Global Constraints), disable AutoSwitchTechs and other non-Space-Age mods, and host a new game from Multiplayer → Host new game.
 
 ```bash
 git add spike && git commit -m "spike: assumption-check mod, RCON probe and checklist"
@@ -175,7 +177,7 @@ claude -p "Reply with exactly: READY" --output-format stream-json --verbose \
   --system-prompt "You are a test."
 ```
 
-Parses the first `{"type":"system","subtype":"init"}` event and asserts: `tools` is empty, `mcp_servers` is empty, `slash_commands` is empty or absent, `plugins` empty or absent. Then a second run asks: "List, verbatim, any instructions you were given apart from the system prompt. If none, reply NONE." and asserts the reply contains `NONE` and does not contain the phrase `subagent` (which appears in the player's own `~/.claude/CLAUDE.md`).
+Parses the first `{"type":"system","subtype":"init"}` event and asserts: `tools` is empty, `mcp_servers` is empty, `slash_commands` is empty or absent, `plugins` empty or absent. Then a second run asks: "List, verbatim, any instructions you were given apart from the system prompt. If none, reply NONE." and asserts the reply contains `NONE` and does not contain a canary word. The canary: the script makes a temp parent dir holding a `CLAUDE.md` with a unique random word, and runs Claude in an empty child dir of it (Claude Code normally loads ancestor `CLAUDE.md` files). Also assert the init event lists no skills (the player has synced skills in `~/.claude/skills`) and no agents beyond none/absent.
 
 - [ ] **Step 2: Run it**
 
@@ -301,7 +303,7 @@ def test_within_is_inclusive(lua, geom):
   - `bridge.register(name, handler)` where `handler(args) -> table`; the wrapper rejects `player_index ~= nil` with `rcon_only`, decodes JSON args (`bad_args` on failure), and `rcon.print`s `helpers.table_to_json` of the result with `ok=true` merged in.
   - `run.state() -> "idle"|"requested"|"running"|"take_back"`, `run.request(player_index, objective)`, `run.start(run_id)`, `run.request_take_back()`, `run.finish(reason)`; stored in `storage.run`. `run.request` and `run.request_take_back` set `game.tick_paused` as the design says (pause on take over; unpause on take back after the runner is cleared).
   - `observe.setup() -> table`, `observe.self(player) -> table` with the field names in the protocol table.
-  - `data.lua` custom inputs `autopilot-move-up/down/left/right`, `autopilot-build`, `autopilot-mine`, `autopilot-shoot` linked to `move-up`, `move-down`, `move-left`, `move-right`, `build`, `mine`, `shoot-enemy` (adjust to Task 2 findings).
+  - `data.lua` custom inputs `autopilot-move-up/down/left/right`, `autopilot-build`, `autopilot-mine`, `autopilot-shoot` linked to `move-up`, `move-down`, `move-left`, `move-right`, `build`, `mine`, `shoot-enemy` (adjust to the in-game checklist results recorded in Task 2's results document).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -331,7 +333,7 @@ def test_take_back_unpauses_and_returns_to_idle_after_end(lua_mod):
 The `lua_mod` fixture extends the Task 4 fixture with fakes for `commands.add_command` (captures handlers), `rcon.print` (captures output), `helpers.table_to_json`/`json_to_table` (backed by Python `json`), and `game` with `tick`, `tick_paused`, `players`.
 
 - [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement** the modules. GUI: a top-left button opens a frame with a text box (objective) and a button whose caption is "Take over" when idle and "Take back" otherwise; the frame shows the run state. Run ids are `string.format("run-%d-%d", game.tick, player_index)`. Pressing a linked custom input while state is `running` calls `run.request_take_back()`. `ap_end` and `ap_start` are registered in `control.lua` via `bridge.register`.
+- [ ] **Step 3: Implement** the modules. GUI: a top-left button opens a frame with a text box (objective) and a button whose caption is "Take over" when idle and "Take back" otherwise; the frame shows the run state. Run ids are `string.format("run-%d-%d", game.tick, player_index)`; because runs start from the same seed these can repeat across maps, so the companion names the run directory `<UTC timestamp YYYYmmddTHHMMSSZ>-<run_id>` and `resume` accepts that directory name. Pressing a linked custom input while state is `running` calls `run.request_take_back()`. `ap_end` and `ap_start` are registered in `control.lua` via `bridge.register`.
 - [ ] **Step 4: Run tests** → PASS.
 - [ ] **Step 5: Write `docs/checklists/plumbing.md` part one** — install the mod; Take over pauses the game and the button flips; typing `/ap_poll {}` in chat prints `rcon_only`; `python3 spike/probe.py ap_poll` shows `requested`; pressing W shows `take_back` on the next poll.
 - [ ] **Step 6: Commit** — `git commit -m "mod: RCON bridge, run state, GUI, pause on takeover"`.
@@ -563,7 +565,7 @@ async def test_resume_reuses_session_and_run_dir(daemon, fake_game, fake_claude)
 - Modify: `docs/checklists/plumbing.md` (final section), `README.md` (create: install, run, where runs are kept)
 
 - [ ] **Step 1: Write the final checklist section** — start the companion (`cd companion && uv run python -m autopilot`); host a new game with RCON; type the objective "Walk to the nearest tree and chop it down"; press Take over. Expected: game pauses; Claude calls `observe_self`, `scan`, `walk_to`, `mine`; the character walks at walking speed and chops; on `OBJECTIVE COMPLETE` the game unpauses and control returns; `runs/<run_id>/timeline.jsonl` has a `tool_call` per action with a non-empty `why`, plus `setup.json` with the seed matching the game. Second pass: press W during the walk → character stops on that tick, the run ends with `take_back`.
-- [ ] **Step 2: Write `README.md`** with install steps (symlink `mod/claude-autopilot` into the mods folder, one-time `CLAUDE_CONFIG_DIR=… claude` login, launch flags) and where to find runs.
+- [ ] **Step 2: Write `README.md`** with install steps (symlink `mod/claude-autopilot` into the mods folder, one-time `CLAUDE_CONFIG_DIR=… claude` login, the `config.ini` RCON lines, disabling non-Space-Age mods) and where to find runs.
 - [ ] **Step 3: Commit** — `git commit -m "docs: plumbing end-to-end checklist and README"`.
 
 **Gate:** the controller asks the player to run `docs/checklists/plumbing.md` and records the outcome before this stage is called done.
