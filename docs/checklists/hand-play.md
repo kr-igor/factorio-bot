@@ -152,3 +152,17 @@ inventory and cursor, the building's contents, `ap_poll` tick), and say what was
 | `walk_to` 20 tiles | ticks >= distance / 0.15; the character visibly walks (no jump) |
 | `wait` 120 ticks with a furnace smelting | only the furnace's ore → plates and coal changed; the character's inventory unchanged |
 | Real W / mouse click during each slowed action (craft, mine, pickup, place_line, walk) | `take_back`, what was not done is given back / not done |
+
+## Honesty suite — player-client results, 2026-12-08
+
+| Check | Result |
+|---|---|
+| All 15 `ap_*` commands typed in chat during a running run, with arguments that would change something (`ap_act` walk_to, `ap_end`, `ap_start`, `ap_cancel`, …) | **Pass**: chat shows `{"ok":false,"error":"rcon_only"}`; run state, tick (677414, paused) and inventory unchanged |
+| Place with the only furnaces held in the cursor (real pipette Q, 7 furnaces) | **Pass**: `blocked` / `no_item`, nothing consumed, cursor untouched |
+| Player-path place out of reach / in reach | **Pass** earlier (place and pickup task): 10.75 refused, 9.75 built; the script call itself would have built at 19 |
+| Insert above one stack per slot | **Pass** earlier: capped at 50 after the fix |
+| Craft, pickup, insert/take, configure, research refusals; walk/wait; real W during slowed actions | **Pass** in the earlier tasks' client checks above |
+| `remote.interfaces["claude-autopilot-test"]` on the player's normal mod set | Not run on the client (needs `/c`, which disables achievements); covered by the in-game server without devtools |
+
+Seen: "Steam power finished" appeared during the session — the game's own trigger technology
+(craft 50 iron plates) firing from earlier smelting, not the mod.
