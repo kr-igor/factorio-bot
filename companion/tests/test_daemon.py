@@ -343,3 +343,28 @@ async def test_run_lost_when_game_forgets_it(daemon, fake_game, fake_claude, dse
     await daemon.step()
     assert not claude.running and daemon.active is None
     assert ends(Run.open(dsettings.runs_dir, "run-1"))[-1]["reason"] == "run_lost"
+
+
+async def test_run_ended_by_the_game_uses_its_reason(daemon, fake_game, fake_claude, dsettings):
+    fake_claude.set(steps=[{"sleep": 60}])
+    fake_game.press_take_over("chop")
+    await step_until(daemon, lambda: fake_claude.launches())
+    claude = daemon.active.claude
+    # The companion missed the take_back (e.g. RCON was down) and the mod ended the run itself.
+    fake_game.press_take_back()
+    fake_game.take_back_times_out()
+    await daemon.step()
+    assert not claude.running and daemon.active is None
+    assert ends(Run.open(dsettings.runs_dir, "run-1"))[-1]["reason"] == "take_back_no_companion"
+    assert sent(fake_game, "/ap_end") == []
+
+
+async def test_last_ended_of_another_run_is_still_run_lost(daemon, fake_game, fake_claude,
+                                                             dsettings):
+    fake_claude.set(steps=[{"sleep": 60}])
+    fake_game.press_take_over("chop")
+    await step_until(daemon, lambda: fake_claude.launches())
+    fake_game.state, fake_game.run_id = "idle", None
+    fake_game.last_ended = {"run_id": "run-other", "reason": "x", "tick": 1}
+    await daemon.step()
+    assert ends(Run.open(dsettings.runs_dir, "run-1"))[-1]["reason"] == "run_lost"

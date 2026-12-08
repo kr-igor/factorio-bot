@@ -230,3 +230,13 @@ def test_test_interface_with_devtools_uses_the_real_paths():
     m.invoke("ap_start", f'{{"run_id":"{rid}"}}')
     iface.press_input(0)
     assert m.run.state() == "take_back" and m.game.tick_paused is False
+
+
+def test_test_interface_take_back_button_works_from_requested():
+    m = LuaMod(new_runtime(), active_mods={"base": "2.1.25", "claude-autopilot": "0.1.0",
+                                           "autopilot-devtools": "0.1.0"})
+    iface = m.fake.interfaces["claude-autopilot-test"]
+    assert iface.take_back_button().ok is False  # idle: nothing to take back
+    iface.take_over(0, "x")
+    assert iface.take_back_button().ok is True
+    assert m.run.state() == "take_back" and m.game.tick_paused is False

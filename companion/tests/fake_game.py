@@ -84,6 +84,7 @@ class FakeGame:
         self.state = "idle"
         self.run_id: str | None = None
         self.objective: str | None = None
+        self.last_ended: dict | None = None  # {run_id, reason, tick} of the last run that ended
         self.paused = False
         self.tick = 1000
         self.position = {"x": 0.0, "y": 0.0}
@@ -140,6 +141,7 @@ class FakeGame:
             raise AssertionError(f"press_take_over in state {self.state}")
         self.state = "requested"
         self.objective = objective
+        self.last_ended = None
         self.run_id = run_id or f"run-{next(self._run_ids)}"
         return self.run_id
 
@@ -150,6 +152,21 @@ class FakeGame:
         self._interrupt_live_commands("take_back")
         self.paused = False
         self.state = "take_back"
+
+    def take_back_times_out(self) -> None:
+        """No ap_poll for 300 ticks while in take_back (no companion running): the mod ends the
+        run itself, reason take_back_no_companion, and ap_poll reports it as last_ended."""
+        if self.state != "take_back":
+            raise AssertionError(f"take_back_times_out in state {self.state}")
+        self.tick += 300
+        self._finish_run("take_back_no_companion")
+
+    def _finish_run(self, reason: str) -> None:
+        self._interrupt_live_commands("run_ended")
+        self.last_ended = {"run_id": self.run_id, "reason": reason, "tick": self.tick}
+        self.state = "idle"
+        self.paused = False
+        self.run_id = self.objective = None
 
     def set_walk_outcome(self, status: str, reason: str | None, ticks: int | None,
                          report: dict | None = None) -> None:
@@ -285,7 +302,8 @@ class FakeGame:
         summary = None if live is None else {"command_id": live["command_id"],
                                              "kind": live["kind"], "status": live["status"]}
         return {"state": self.state, "run_id": self.run_id, "objective": self.objective,
-                "command": summary, "paused": self.paused, "tick": self.tick}
+                "command": summary, "last_ended": self.last_ended, "paused": self.paused,
+                "tick": self.tick}
 
     def _cmd_start(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")
@@ -300,10 +318,7 @@ class FakeGame:
         self._str_arg(args, "reason")
         if self.state == "idle" or run_id != self.run_id:
             raise _Error("no_run", f"no live run {run_id} (state {self.state})")
-        self._interrupt_live_commands("run_ended")
-        self.state = "idle"
-        self.paused = False
-        self.run_id = self.objective = None
+        self._finish_run(args["reason"])
         return {}
 
     def _cmd_setup(self, args: dict) -> dict:
@@ -373,7 +388,7 @@ class FakeGame:
                     self.entities.remove(e)
                     item = "wood" if e["type"] == "tree" else "stone"
                     self.inventory[item] = self.inventory.get(item, 0) + 4
-                    cmd["report"].setdefault("mined", {item: 4})
+                    cmd["report"].setdefault("gained", {item: 4})
                     break
 
     def _cmd_status(self, args: dict) -> dict:

@@ -117,6 +117,13 @@ async def test_scan_bad_radius(tools, fake_game, radius):
     assert len(fake_game.received) == received
 
 
+async def test_empty_lists_from_the_game_become_lists(tools, fake_game):
+    # The real mod's helpers.table_to_json writes an empty Lua table as {}.
+    fake_game.raw_reply_override = '{"ok":true,"entities":{},"total":0,"radius":5,"tick":7}'
+    r = await tools.call("scan", {"radius": 5})
+    assert r["status"] == "ok" and r["entities"] == []
+
+
 async def test_mine_entity_that_no_longer_exists(tools, fake_game, run):
     fake_game.raw_reply_override = (
         '{"ok":false,"error":"bad_args","detail":"no entity with unit_number 999"}')

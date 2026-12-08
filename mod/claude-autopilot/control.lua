@@ -4,6 +4,10 @@ local bridge = require("scripts.bridge")
 local run = require("scripts.run")
 local gui = require("scripts.gui")
 local observe = require("scripts.observe")
+local runner = require("scripts.runner")
+
+runner.register("walk_to", require("scripts.actions.walk"))
+runner.register("mine", require("scripts.actions.mine"))
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",
@@ -11,9 +15,11 @@ local TAKE_BACK_INPUTS = {
 }
 
 run.set_on_change(gui.refresh_all)
+run.set_interrupt(runner.interrupt)
 
 local function init()
   run.init()
+  runner.init()
   gui.ensure_all()
 end
 
@@ -41,19 +47,32 @@ for _, name in ipairs(TAKE_BACK_INPUTS) do
   script.on_event(name, function(event) on_take_back_input(event.player_index) end)
 end
 
+------------------------------------------------------------------------------ the action runner
+
+script.on_event(defines.events.on_tick, function()
+  run.check_take_back_timeout()
+  runner.on_tick()
+end)
+
+script.on_event(defines.events.on_script_path_request_finished, runner.on_path)
+
+script.on_event(defines.events.on_entity_damaged, runner.on_damaged,
+                {{filter = "type", type = "character"}})
+script.on_event(defines.events.on_entity_died, runner.on_died,
+                {{filter = "type", type = "character"}})
+script.on_event(defines.events.on_player_died, runner.on_died)
+
 ------------------------------------------------------------------------------ RCON commands
 
-local function run_command_summary()
-  return nil -- the action runner (next task) reports its current command here
-end
-
 bridge.register("ap_poll", function(args)
+  run.note_poll()
   local r = run.current()
   return {
     state = r.state,
     run_id = r.run_id,
     objective = r.objective,
-    command = run_command_summary(),
+    command = runner.summary(),
+    last_ended = r.last_ended,
     paused = game.tick_paused,
     tick = game.tick,
   }
@@ -65,6 +84,7 @@ bridge.register("ap_start", function(args)
     local r = run.current()
     bridge.fail("no_run", "no requested run " .. run_id .. " (state " .. r.state .. ")")
   end
+  runner.reset()
   return {paused = true}
 end)
 
@@ -83,19 +103,77 @@ bridge.register("ap_setup", function(args)
   return observe.setup()
 end)
 
+-- The run's player and character for observation commands; fails no_run / no_character.
+local function observed()
+  if run.state() == "idle" then bridge.fail("no_run", "no run") end
+  local player, character = runner.resolve()
+  if player == nil and character == nil then
+    bridge.fail("no_character", "the run's player has no character")
+  end
+  return player, character
+end
+
+bridge.register("ap_observe_self", function(args)
+  return observe.self(observed())
+end)
+
+bridge.register("ap_scan", function(args)
+  local radius = args.radius
+  if radius == nil then radius = 32 end
+  if type(radius) ~= "number" or radius ~= radius or radius <= 0 then
+    bridge.fail("bad_args", "radius must be a positive number (at most 64)")
+  end
+  local _, character = observed()
+  if character == nil then bridge.fail("no_character", "the run's player has no character") end
+  return observe.scan(character, radius)
+end)
+
+local function args_table(args)
+  local a = args.args
+  if type(a) ~= "table" then bridge.fail("bad_args", "args must be an object") end
+  return a
+end
+
+bridge.register("ap_act", function(args)
+  local command_id = bridge.string_arg(args, "command_id")
+  local kind = bridge.string_arg(args, "kind")
+  return runner.act(command_id, kind, args_table(args))
+end)
+
+bridge.register("ap_status", function(args)
+  return runner.status(bridge.string_arg(args, "command_id"))
+end)
+
+bridge.register("ap_yield", function(args)
+  return runner.yield(bridge.string_arg(args, "command_id"))
+end)
+
+bridge.register("ap_continue", function(args)
+  return runner.continue(bridge.string_arg(args, "command_id"))
+end)
+
+bridge.register("ap_cancel", function(args)
+  return runner.cancel(bridge.string_arg(args, "command_id"))
+end)
+
 ------------------------------------------------------------------------------ test harness only
 
 -- Only when the dev-only autopilot-devtools mod is active (the in-game test server; never a
 -- player's run, and the companion flags any extra mod in a run's setup). It lets the server-only
 -- harness, which has no connected player, drive the same Take over / key-press paths a player
--- would: autopilot-devtools wraps it in RCON-only dev_* commands.
+-- would: autopilot-devtools wraps it in RCON-only dev_* commands. take_over's `character` (the
+-- harness's player-less test character) is what the runner drives when the run's player has no
+-- character; storage.test_character is never set otherwise.
 if script.active_mods["autopilot-devtools"] then
   remote.add_interface("claude-autopilot-test", {
     -- remote.call returns one value, so the results come back as a table.
-    take_over = function(player_index, objective)
+    take_over = function(player_index, objective, character)
+      if character ~= nil then storage.test_character = character end
       local ok, res = run.request(player_index, objective)
       return ok and {ok = true, run_id = res} or {ok = false, error = res}
     end,
     press_input = function(player_index) on_take_back_input(player_index) end,
+    -- the GUI's Take back button (also works in `requested`, as the button does)
+    take_back_button = function() return {ok = run.request_take_back()} end,
   })
 end

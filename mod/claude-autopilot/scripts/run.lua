@@ -6,11 +6,22 @@
 --                                     current command is interrupted, then the game unpauses.
 --   finish(reason)                    the companion ends the run (ap_end): any -> idle; the
 --                                     current command is interrupted, then the game unpauses.
+--   note_poll()                       the companion polled (ap_poll).
+--   check_take_back_timeout()         on_tick: a take_back that no companion has polled for
+--                                     TAKE_BACK_TIMEOUT_TICKS ends itself (reason
+--                                     take_back_no_companion). Without it, Take over with no
+--                                     companion running, then Take back, would never get back
+--                                     to idle. The game runs in take_back, so ticks advance.
+--
+-- The idle record keeps last_ended = {run_id, reason, tick} of the run that ended last; ap_poll
+-- reports it, so a companion that missed the end can tell why its run is gone.
 --
 -- Kept in storage.run. Run ids are "run-<tick>-<player_index>"; they can repeat across maps
 -- started from the same seed, so the companion adds a timestamp to its run directory name.
 
 local run = {}
+
+run.TAKE_BACK_TIMEOUT_TICKS = 300
 
 local interrupt = nil -- function(reason): stop the current command and clear what it set
 local changed = nil   -- function(): the state changed (refresh the GUI)
@@ -87,10 +98,24 @@ function run.finish(reason)
   local r = data()
   if r.state == "idle" then return false end
   if interrupt then interrupt("run_ended") end
-  storage.run = {state = "idle", last = {run_id = r.run_id, reason = reason, tick = game.tick}}
+  storage.run = {state = "idle",
+                 last_ended = {run_id = r.run_id, reason = reason, tick = game.tick}}
   game.tick_paused = false
   notify()
   return true
+end
+
+function run.note_poll()
+  data().last_poll_tick = game.tick
+end
+
+function run.check_take_back_timeout()
+  local r = data()
+  if r.state ~= "take_back" then return end
+  local since = math.max(r.take_back_tick or 0, r.last_poll_tick or 0)
+  if game.tick - since >= run.TAKE_BACK_TIMEOUT_TICKS then
+    run.finish("take_back_no_companion")
+  end
 end
 
 return run

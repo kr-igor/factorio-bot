@@ -24,7 +24,9 @@ What each poll leads to:
   ap_end "take_back" (the player already asked). Either way a `run_end` goes to that run's
   directory if one is found. Later, a `running` run that is not ours is ended as "orphaned".
 - Our run vanishing from the mod (`idle`, or another run id; e.g. a save was loaded): kill
-  Claude, `run_end` "run_lost".
+  Claude, `run_end` "run_lost". If the idle poll's `last_ended` names our run, the mod ended it
+  itself and that is the reason recorded instead (e.g. "take_back_no_companion": in take_back
+  with no ap_poll for 300 ticks, the mod finishes the run on its own).
 - RCON down: logged once per outage (and once when it comes back); polling continues at the
   poll interval, and the RCON client's backoff decides when a reconnect is really tried. An
   ap_end that could not be sent is retried on each poll.
@@ -228,6 +230,13 @@ class Daemon:
                 await self._end_run(a, "take_back")
                 return
             if state not in (protocol.RUNNING, protocol.TAKE_BACK) or run_id != a.run_id:
+                last = reply.get("last_ended")
+                if (state == protocol.IDLE and isinstance(last, dict)
+                        and last.get("run_id") == a.run_id and last.get("reason")):
+                    log.warning("run %s was ended by the game: %s", a.run.dir_name,
+                                last["reason"])
+                    await self._end_run(a, str(last["reason"]), send_end=False)
+                    return
                 log.warning("run %s is gone from the game (state %s, run %s); ending it",
                             a.run.dir_name, state, run_id)
                 await self._end_run(a, "run_lost", send_end=False)

@@ -20,9 +20,15 @@ def make_player(lua_mod, *, character=True, cursor=None, contents=(), queue=None
     else:
         p.cursor_stack = lua.table_from({"valid_for_read": True, **cursor})
     p.crafting_queue = lua.table_from([lua.table_from(q) for q in queue]) if queue else None
-    p.character = lua.table_from({"valid": True, "health": 180.0,
-                                  "position": lua.table_from({"x": 1.5, "y": -2.25})}) \
-        if character else None
+    p.character = None
+    if character:
+        # with a player attached, the LuaControl fields read the same on the character
+        c = lua.table_from({"valid": True, "health": 180.0,
+                            "position": lua.table_from({"x": 1.5, "y": -2.25})})
+        for k in ("get_main_inventory", "cursor_stack", "crafting_queue", "build_distance",
+                  "reach_distance", "resource_reach_distance"):
+            c[k] = p[k]
+        p.character = c
     return p
 
 
@@ -56,3 +62,34 @@ def test_setup(lua_mod, observe):
     assert s["seed"] == 1234567 and s["game_version"] == "2.1.25" and s["mod_version"] == "0.1.0"
     assert s["map_settings"]["width"] == 0
     assert set(s["active_mods"]) >= {"base", "claude-autopilot"}
+
+
+# --- scan (needs the fake world) ---
+
+def test_scan_lists_entities_nearest_first(rt):
+    rt.add_tree(5, 0)
+    rt.add_tree(2, 0, name="tree-02")
+    rt.add_entity(name="iron-ore", type="resource", x=1.5, y=1.5, amount=300, half=0.5)
+    rt.add_entity(name="wooden-chest", type="container", x=-3, y=0, unit_number=9)
+    rt.add_tree(70, 0)
+    s = rt.invoke("ap_scan", {"radius": 10})
+    ents = s["entities"]
+    assert [e["name"] for e in ents] == ["tree-02", "iron-ore", "wooden-chest", "tree-01"]
+    assert ents[1] == {"name": "iron-ore", "type": "resource",
+                       "position": {"x": 1.5, "y": 1.5}, "amount": 300}
+    assert ents[2]["unit_number"] == 9 and "unit_number" not in ents[0]
+    assert s["total"] == 4 and "truncated" not in s
+    assert isinstance(s["tick"], int)
+
+
+def test_scan_radius_is_clamped_to_64(rt):
+    rt.add_tree(70, 0)
+    assert rt.invoke("ap_scan", {"radius": 100})["entities"] in ([], {})
+    assert len(rt.invoke("ap_scan", {})["entities"]) == 0  # default 32
+    for bad in (0, -1, "5"):
+        assert rt.invoke("ap_scan", {"radius": bad})["error"] == "bad_args"
+
+
+def test_observe_self_over_rcon(rt):
+    s = rt.invoke("ap_observe_self")
+    assert s["position"] == {"x": 0, "y": 0} and s["alive"] is True

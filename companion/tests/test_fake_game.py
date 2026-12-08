@@ -92,3 +92,19 @@ async def test_setup_reports_mods(fake_game, client):
 async def test_replies_leave_out_nulls_like_table_to_json(fake_game, client):
     p = await call(client, "poll", {})
     assert p == {"ok": True, "state": "idle", "paused": False, "tick": fake_game.tick}
+
+
+async def test_last_ended_after_end_and_take_back_timeout(fake_game, client):
+    await _running(fake_game, client)
+    rid = fake_game.run_id
+    await call(client, "end", {"run_id": rid, "reason": "claude_finished"})
+    p = await call(client, "poll", {})
+    assert p["last_ended"]["run_id"] == rid and p["last_ended"]["reason"] == "claude_finished"
+    fake_game.press_take_over("again")
+    assert "last_ended" not in await call(client, "poll", {})
+    rid = fake_game.run_id
+    fake_game.press_take_back()
+    fake_game.take_back_times_out()
+    p = await call(client, "poll", {})
+    assert p["state"] == "idle" and p["last_ended"]["reason"] == "take_back_no_companion"
+    assert p["last_ended"]["run_id"] == rid

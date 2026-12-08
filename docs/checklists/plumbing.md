@@ -111,4 +111,75 @@ Observed:
 
 ## Part two — action runner (Task 6)
 
-Added with the action runner.
+The test server already checks `walk_to` and `mine` on a player-less test character
+(`companion/tests_ingame/test_ingame_actions.py`): walking ~20 tiles at 0.15 tiles/tick and
+pausing on the end tick, `no_path` into a lake, `stuck` about 61 ticks after walking into a wall,
+mining a tree at hand speed (+wood, that tree gone), `out_of_reach` changing nothing, `bad_args`
+for a missing target, yield / continue / supersede / cancel, a take-back key mid-walk, and
+`ap_end` mid-command. The mod drives the **character entity** (`walking_state`, `mining_state`,
+`selected`, `update_selected_entity`), not the LuaPlayer. What only you can check: that this
+still wins with you attached to that character, and your real keys and mouse.
+
+Setup: as in part one (mod installed and enabled, a hosted Freeplay game, no companion). Stand
+on open ground near a few trees, ideally a clump whose crowns overlap. Before each item: Take over
+(any objective), `ap_poll` for the run id, `ap_start` it. After each item: `ap_end` it (reason
+`x`). **Don't touch W/A/S/D, the mouse buttons or Space during a command unless the item says
+so:** they take back.
+
+Commands (from the repo root): `python3 spike/probe.py <command> '<json>'`. To see where you
+are and what is around: `ap_observe_self '{}'` and `ap_scan '{"radius":20}'` (trees are listed
+with `name` and `position`, nearest first; they have no `unit_number`).
+
+### 8. Walk with you attached
+
+Steps: pick a point ~20 tiles away on open ground from `ap_observe_self` (e.g. x + 20). Then
+`ap_act '{"command_id":"w1","kind":"walk_to","args":{"x":<x>,"y":<y>}}'`, and every second or so
+`ap_status '{"command_id":"w1"}'` until it isn't `running`. Keep your hands off the keyboard;
+move the mouse around freely.
+
+Expected: the game unpauses and your character walks there smoothly at normal walking speed
+(about 3 seconds for 20 tiles), in a straight line or along gentle turns, then stops and the game
+pauses by itself. The status is `finished` with `report.ticks` about 135 and `report.position`
+within 1 tile of the point. Moving the mouse changes nothing. (This is the check that the mod's
+per-tick walking state on the character beats the game resetting it from your idle keys.)
+
+Observed:
+
+### 9. W mid-walk takes back
+
+Steps: as item 8 but to a point ~40 tiles away; about a second after `ap_act`, press **W** once.
+Then `ap_status '{"command_id":"w1"}'` and `ap_poll '{}'`.
+
+Expected: the character stops at once (it doesn't keep walking east), the game keeps running,
+and you have control. The status is `interrupted` with reason `take_back`; the poll shows
+`"state":"take_back"`, `"paused":false`.
+
+Observed:
+
+### 10. Mine a tree next to other trees, with the mouse on a different tree
+
+Steps: walk close to a clump of trees (with your own keys before Take over, or with item 8).
+`ap_scan '{"radius":8}'`; pick a tree that has another tree within about 1 tile (overlapping
+crowns), and note its `name` and `position`. Take over, start, then
+`ap_act '{"command_id":"m1","kind":"mine","args":{"x":<x>,"y":<y>,"name":"<name>"}}'`.
+While it runs, hover the mouse over the **neighbouring** tree (don't click). Then `ap_status`
+and `ap_scan '{"radius":8}'`.
+
+Expected: the mining bar and sound play for about 1 to 2 seconds (hand-mining speed, not
+instant) and **the tree you named** falls; its neighbour stays (it is still in the scan, the
+named one isn't). The status is `finished` with `report.gained` `{"wood":4}` (2 for dead trees)
+and the wood appears in your inventory. If the status is `blocked` / `cannot_select` instead,
+write down which tree and whether the mouse was over it: the mod couldn't select exactly that
+tree against your cursor.
+
+Observed:
+
+### 11. Mine a tree out of reach
+
+Steps: `ap_scan '{"radius":30}'`, pick a tree more than 12 tiles away and `ap_act` a `mine` on
+it as in item 10. Then `ap_status`.
+
+Expected: nothing happens on screen, the game stays paused; the status is `blocked` with reason
+`out_of_reach` and `report.ticks` 0.
+
+Observed:

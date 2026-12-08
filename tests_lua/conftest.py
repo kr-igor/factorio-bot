@@ -15,6 +15,7 @@ and add fakes for ``game``, ``commands``, ``rcon``, ``helpers`` and the world.
 """
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -108,7 +109,8 @@ def require_mod(lua):
 # Event ids control.lua may subscribe to. Strings keep failures readable; a name missing here makes
 # control.lua index a nil id, which the fake script.on_event rejects.
 FAKE_EVENTS = ["on_tick", "on_gui_click", "on_player_created", "on_player_joined_game",
-               "on_player_removed"]
+               "on_player_removed", "on_script_path_request_finished", "on_entity_damaged",
+               "on_entity_died", "on_player_died"]
 
 FAKE_GAME_API = r"""
 fake = { commands = {}, events = {}, rcon_out = {}, logs = {}, interfaces = {} }
@@ -306,3 +308,320 @@ def lupa_typeof(lua, v) -> str | None:
 @pytest.fixture
 def lua_mod(lua):
     return LuaMod(lua)
+
+
+# ---------------------------------------------------------------- a fake world for the runner (rt)
+
+# A surface, a character and trees/rocks/resources, with a physics step that does what the
+# assumption check found on 2.1.25:
+#   * walking_state / mining_state only act on the tick after they were written (they must be
+#     re-asserted every tick; the fake keeps the last written value readable);
+#   * the character moves 0.15 tiles per tick in the asserted direction (unless frozen);
+#   * mining progresses only while `selected` is exactly the entity being mined, in reach;
+#     MINING_TICKS ticks per entity; progress carries over while the same entity stays selected;
+#   * update_selected_entity(position) picks the FIRST-added entity whose selection box contains
+#     the position (so an overlapping neighbour can win); assigning `selected` works unless
+#     world.select_mode is "position" (assignment ignored) or "none" (nothing selectable).
+FAKE_WORLD = r"""
+world = { entities = {}, next_unit = 500, path_requests = {}, next_path_id = 1, frozen = false,
+          select_mode = "assign", mining_ticks = 30, player_input = nil, positions = {} }
+
+local function copy(t)
+  if type(t) ~= "table" then return t end
+  local o = {}
+  for k, v in pairs(t) do o[k] = copy(v) end
+  return o
+end
+
+local function dist(a, b)
+  local dx, dy = (b.x - a.x), (b.y - a.y)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+local function in_box(box, p)
+  return p.x >= box.left_top.x and p.x <= box.right_bottom.x and
+         p.y >= box.left_top.y and p.y <= box.right_bottom.y
+end
+
+local PRODUCTS = { tree = { { type = "item", name = "wood", amount = 4 } },
+                   ["simple-entity"] = { { type = "item", name = "stone", amount = 20 } } }
+
+function world.add_entity(spec)
+  local e = { valid = true, name = spec.name, type = spec.type,
+              position = { x = spec.x, y = spec.y }, amount = spec.amount }
+  local half = spec.half or 0.9
+  e.selection_box = { left_top = { x = spec.x - half, y = spec.y - half },
+                      right_bottom = { x = spec.x + half, y = spec.y + half } }
+  if spec.unit_number then e.unit_number = spec.unit_number end
+  local products = PRODUCTS[spec.type] or { { type = "item", name = spec.name, amount = 1 } }
+  e.prototype = { mineable_properties = { minable = true, products = products } }
+  e.destroy = function() e.valid = false end
+  world.entities[#world.entities + 1] = e
+  return e
+end
+
+local function new_inventory()
+  local inv = { items = {} }
+  inv.get_item_count = function(name) return inv.items[name] or 0 end
+  inv.insert = function(s) inv.items[s.name] = (inv.items[s.name] or 0) + s.count end
+  inv.get_contents = function()
+    local out = {}
+    for n, c in pairs(inv.items) do out[#out + 1] = { name = n, count = c, quality = "normal" } end
+    return out
+  end
+  return inv
+end
+
+-- dirs: defines.direction value (16 directions) -> unit vector
+local function dir_vector(d)
+  local a = d * (2 * math.pi / 16)
+  return math.sin(a), -math.cos(a)
+end
+
+function world.new_character(x, y)
+  local raw = { valid = true, name = "character", type = "character", unit_number = 1,
+                position = { x = x, y = y }, health = 250, reach_distance = 10,
+                resource_reach_distance = 2.7, build_distance = 10, mining_progress = 0,
+                cursor_stack = { valid_for_read = false },
+                force = "player", surface = world.surface,
+                prototype = { collision_box = { left_top = { x = -0.2, y = -0.2 },
+                                                right_bottom = { x = 0.2, y = 0.2 } },
+                              collision_mask = { layers = { player = true } } },
+                _ws = { walking = false, direction = 0 }, _ms = { mining = false },
+                _wfresh = false, _mfresh = false, _sel = nil, _mining_entity = nil,
+                writes = { walking = 0, mining = 0 } }
+  local inv = new_inventory()
+  raw.inventory = inv
+  raw.get_main_inventory = function() return inv end
+  raw.get_item_count = function(name) return inv.get_item_count(name) end
+  raw.can_reach_entity = function(e) return dist(raw.position, e.position) <= raw.reach_distance end
+  raw.update_selected_entity = function(p)
+    raw._sel = nil
+    if world.select_mode == "none" then return end
+    for _, e in ipairs(world.entities) do
+      if e.valid and in_box(e.selection_box, p) then raw._sel = e return end
+    end
+  end
+  raw.clear_selected_entity = function() raw._sel = nil end
+  local c = setmetatable(raw, {
+    __index = function(t, k)
+      if k == "walking_state" then return copy(rawget(t, "_ws")) end
+      if k == "mining_state" then return copy(rawget(t, "_ms")) end
+      if k == "selected" then
+        local s = rawget(t, "_sel")
+        if s and s.valid then return s end
+        return nil
+      end
+      return nil
+    end,
+    __newindex = function(t, k, v)
+      if k == "walking_state" then
+        assert(type(v) == "table" and v.walking ~= nil and v.direction ~= nil,
+               "walking_state needs walking and direction")
+        rawset(t, "_ws", copy(v)); rawset(t, "_wfresh", true)
+        t.writes.walking = t.writes.walking + 1
+      elseif k == "mining_state" then
+        assert(type(v) == "table" and v.mining ~= nil, "mining_state needs mining")
+        if v.mining then assert(v.position, "mining_state needs a position") end
+        rawset(t, "_ms", copy(v)); rawset(t, "_mfresh", true)
+        t.writes.mining = t.writes.mining + 1
+      elseif k == "selected" then
+        if world.select_mode == "assign" and v and v.valid then rawset(t, "_sel", v)
+        elseif v == nil then rawset(t, "_sel", nil) end
+      else
+        rawset(t, k, v)
+      end
+    end,
+  })
+  world.character = c
+  return c
+end
+
+-- One game tick after on_tick: the engine reads the states the mod asserted.
+function world.step()
+  local c = world.character
+  if c == nil or not c.valid then return end
+  local ws, ms = rawget(c, "_ws"), rawget(c, "_ms")
+  if rawget(c, "_wfresh") and ws.walking and not world.frozen then
+    local vx, vy = dir_vector(ws.direction)
+    c.position = { x = c.position.x + 0.15 * vx, y = c.position.y + 0.15 * vy }
+  end
+  if rawget(c, "_mfresh") and ms.mining then
+    local target = c.selected
+    if target and target.valid and c.can_reach_entity(target) and not world.refuse_mining then
+      if rawget(c, "_mining_entity") ~= target then
+        rawset(c, "_mining_entity", target); c.mining_progress = 0
+      end
+      c.mining_progress = c.mining_progress + 1 / world.mining_ticks
+      if c.mining_progress >= 1 - 1e-9 then
+        c.mining_progress = 0
+        for _, p in ipairs(target.prototype.mineable_properties.products) do
+          c.inventory.insert({ name = p.name, count = p.amount })
+        end
+        if target.type == "resource" then
+          target.amount = target.amount - 1
+          if target.amount <= 0 then target.valid = false end
+        else
+          target.valid = false
+        end
+      end
+    end
+  end
+  rawset(c, "_wfresh", false); rawset(c, "_mfresh", false)
+  world.positions[#world.positions + 1] = { x = c.position.x, y = c.position.y }
+end
+
+world.surface = {
+  name = "nauvis", valid = true,
+  request_path = function(params)
+    local id = world.next_path_id
+    world.next_path_id = id + 1
+    world.path_requests[#world.path_requests + 1] = { id = id, params = params }
+    return id
+  end,
+  find_entities_filtered = function(f)
+    local out = {}
+    for _, e in ipairs(world.entities) do
+      if e.valid and (f.name == nil or e.name == f.name) then
+        local ok = true
+        if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
+        if f.area then ok = in_box({ left_top = { x = f.area[1][1], y = f.area[1][2] },
+                                     right_bottom = { x = f.area[2][1], y = f.area[2][2] } },
+                                   e.position) end
+        if ok then out[#out + 1] = e end
+      end
+    end
+    if f.position and f.radius and world.character and world.character.valid and
+       (f.name == nil or f.name == "character") and
+       dist(world.character.position, f.position) <= f.radius then
+      out[#out + 1] = world.character
+    end
+    return out
+  end,
+}
+"""
+
+
+class RT:
+    """The mod with a running run, player 1 attached to a fake character at (0, 0)."""
+
+    def __init__(self, *, devtools: bool = False, attach: bool = True):
+        lua = new_runtime()
+        mods = None
+        if devtools:
+            mods = {"base": "2.1.25", "claude-autopilot": "0.1.0", "autopilot-devtools": "0.1.0"}
+        self.m = LuaMod(lua, active_mods=mods)
+        self.lua = lua
+        lua.execute(FAKE_WORLD)
+        g = lua.globals()
+        self.world = g.world
+        self.game = self.m.game
+        self.game.surfaces.nauvis = self.world.surface
+        self.game.get_entity_by_unit_number = lua.eval("""function(n)
+          for _, e in ipairs(world.entities) do
+            if e.valid and e.unit_number == n then return e end
+          end
+          return nil
+        end""")
+        self.character = self.world.new_character(0, 0)
+        self.player = self.m.player(1)
+        self.run_mod = self.m.run
+        self.runner = g.require("scripts.runner")
+        if attach:
+            self.player.character = self.character
+            self.player.position = self.character.position
+            self.run_id = self._start(1)
+
+    def _start(self, player_index):
+        self.run_mod.request(player_index, "chop a tree")
+        rid = self.m.invoke("ap_poll", "{}")["run_id"]
+        assert self.m.invoke("ap_start", json.dumps({"run_id": rid}))["ok"] is True
+        return rid
+
+    # -- protocol --
+
+    def invoke(self, name, args=None):
+        return self.m.invoke(name, json.dumps(args if args is not None else {}))
+
+    def act(self, command_id, kind, args):
+        return self.invoke("ap_act", {"command_id": command_id, "kind": kind, "args": args})
+
+    def status(self, command_id):
+        return self.invoke("ap_status", {"command_id": command_id})
+
+    def poll(self):
+        return self.invoke("ap_poll")
+
+    # -- time --
+
+    def run_ticks(self, n):
+        """Advance up to n ticks; stops early when the game is paused (no tick happens)."""
+        done = 0
+        for _ in range(n):
+            if self.game.tick_paused:
+                break
+            self.game.tick += 1
+            if self.world.player_input is not None:  # the player's own keys, before the mod
+                self.character.walking_state = self.world.player_input
+            self.m.fire("on_tick")
+            self.world.step()
+            done += 1
+        return done
+
+    # -- world --
+
+    def path_found(self, points, request=-1):
+        reqs = self.world.path_requests
+        req = reqs[len(reqs) if request == -1 else request]
+        path = [{"position": {"x": x, "y": y}, "needs_destroy_to_reach": False}
+                for x, y in points]
+        self.m.fire("on_script_path_request_finished", id=req.id, path=path,
+                    try_again_later=False)
+
+    def path_failed(self, try_again_later=False):
+        reqs = self.world.path_requests
+        self.m.fire("on_script_path_request_finished", id=reqs[len(reqs)].id,
+                    try_again_later=try_again_later)
+
+    def path_requests(self):
+        reqs = self.world.path_requests
+        return [reqs[i] for i in range(1, len(reqs) + 1)]
+
+    def player_input_overwrites_walking_each_tick(self, direction="north"):
+        d = self.lua.globals().defines.direction[direction]
+        self.world.player_input = to_lua(self.lua, {"walking": True, "direction": d})
+
+    def positions(self):
+        p = self.world.positions
+        return [(p[i].x, p[i].y) for i in range(1, len(p) + 1)]
+
+    def character_moved_every_tick(self, step=0.15):
+        pts = [(0.0, 0.0)] + self.positions()
+        return len(pts) > 1 and all(
+            abs(math.hypot(b[0] - a[0], b[1] - a[1]) - step) < 1e-6
+            for a, b in zip(pts, pts[1:]))
+
+    def freeze_character(self):
+        self.world.frozen = True
+
+    def add_tree(self, x, y, name="tree-01", half=0.9):
+        return self.world.add_entity(to_lua(self.lua, {"name": name, "type": "tree", "x": x,
+                                                       "y": y, "half": half}))
+
+    def add_entity(self, **spec):
+        return self.world.add_entity(to_lua(self.lua, spec))
+
+    def wood(self):
+        return self.character.inventory.get_item_count("wood")
+
+    def kill_character(self):
+        self.character.valid = False
+        self.m.fire("on_player_died", player_index=1)
+
+    def damage_character(self):
+        self.m.fire("on_entity_damaged", entity=self.character, final_damage_amount=10)
+
+
+@pytest.fixture
+def rt():
+    return RT()

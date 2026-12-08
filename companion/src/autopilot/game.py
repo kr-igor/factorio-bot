@@ -18,6 +18,15 @@ from autopilot.rcon import RconUnavailable
 YIELD_ON_CANCEL_TIMEOUT_S = 2.0
 
 
+def _lists(reply: dict, *keys: str) -> dict:
+    """Factorio's helpers.table_to_json writes an empty Lua table as {} (checked on 2.1.25), so
+    an empty list arrives as an empty object: turn it back into []."""
+    for k in keys:
+        if reply.get(k) == {}:
+            reply[k] = []
+    return reply
+
+
 def error_result(reason: str, detail: str = "") -> dict[str, Any]:
     return {"status": "error", "reason": reason, "detail": detail}
 
@@ -54,10 +63,10 @@ class GameClient:
         return await self._call(protocol.SETUP, {})
 
     async def observe_self(self) -> dict:
-        return await self._call(protocol.OBSERVE_SELF, {})
+        return _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")
 
     async def scan(self, radius: int) -> dict:
-        return await self._call(protocol.SCAN, {"radius": radius})
+        return _lists(await self._call(protocol.SCAN, {"radius": radius}), "entities")
 
     async def act(self, kind: str, args: dict) -> str:
         """Start a command; returns its command id (GameError if the mod refuses it)."""
