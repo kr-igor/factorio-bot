@@ -169,10 +169,14 @@ def ensure_running():
 # ---------------------------------------------------------------------------
 
 def item1():
-    say("RCON while paused. Nothing for you to do but watch the game freeze and resume.")
+    say("RCON while paused. The game will be paused for 5 seconds. Switch to the game now and,")
+    say("once it pauses, try to walk with WASD: the character should not move, and nothing")
+    say("(trees, smoke, water) should animate. The pause starts 3 seconds after you press Enter.")
     pause()
+    wait(3)
     rcon("spike_pause")
     a = rcon("spike_tick")
+    wait(5)
     b = rcon("spike_tick")
     rcon("spike_unpause")
     wait(1)
@@ -182,7 +186,7 @@ def item1():
              "(advanced: %s)" % (a.get("tick"), b.get("tick"), a.get("tick") == b.get("tick"),
                                  a.get("tick_paused"), b.get("tick_paused"), c.get("tick"),
                                  c.get("tick", 0) > b.get("tick", 0)))
-    ask("Did the game visibly freeze while paused and resume after? (y/n, or describe)")
+    ask("During the 5-second pause: did the game freeze, could you walk, did it show any pause indicator? Did it resume after?")
 
 
 def item2():
