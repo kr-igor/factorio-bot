@@ -33,6 +33,7 @@ WALK_TO, MINE, CRAFT, PLACE, PICKUP = "walk_to", "mine", "craft", "place", "pick
 INSERT, TAKE = "insert", "take"
 CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"
+BUILD_PLAN = "build_plan"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
 BAD_REPLY = "bad_reply"

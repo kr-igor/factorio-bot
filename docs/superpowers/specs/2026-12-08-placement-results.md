@@ -316,3 +316,24 @@ meantime, that tick uses the fallback. The fallback still builds at start (`tick
   pipe connects; an entrance's closed side next to a plain pipe does not.
 - A 25-tile line from an offshore pump's outlet: 3 pairs (11 + 11 + 3), one fluid segment, and
   water (100) in the far end after 300 ticks.
+
+## build_plan and the burner-iron block (Task 8, measured on the test server, 2026-12-08)
+
+In-game suite `companion/tests_ingame/test_ingame_build_plan.py`, read with devtools' `dev_at`
+(`drop_position` of a mining drill):
+
+- **Burner mining drill drop position** (2x2, position on a tile corner), relative to the drill's
+  centre: north (-0.35, -1.30), east (+1.30, -0.35), south (+0.35, +1.30), west (-1.30, +0.35).
+  The point always lies inside the 2x2 whose centre is 2 tiles from the drill's centre on the side
+  it faces. So a stone furnace (2x2) at drill + (0, -2) north, (+2, 0) east, (0, +2) south,
+  (-2, 0) west takes the ore directly. (`LuaEntity.drop_target` read nil right after the build
+  with the furnace in place; the drop position is what decides.)
+- **The block from one command:** a free 4x4 iron-ore area with left-top tile corner (x0, y0)
+  (seed 424242: (21, 18) or (20, 19) around the nearest patch): drills facing north at
+  (x0 + 1, y0 + 3) and (x0 + 3, y0 + 3), furnaces at (x0 + 1, y0 + 1) and (x0 + 3, y0 + 1). Built
+  from 14 tiles away: one walk (14.4 tiles) to a stance beside the nearest furnace, then all four
+  from there (the order furnace, drill, drill, furnace by nearest neighbour), 102 ticks in all.
+  5 coal into each drill and furnace by `insert`, then 900 ticks: 2 iron plates in each furnace.
+- **A plan running into a lake** (wooden chests along a shore line, 5 dry then 3 water tiles):
+  the 5 dry ones built, then blocked `cannot_place` at the first water tile, which is
+  `report.failed` (index 6); entries 6..8 in `remaining`; their chests still in the inventory.

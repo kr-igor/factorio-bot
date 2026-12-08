@@ -38,7 +38,8 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "pickup", "insert", "take",
+ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "build_plan", "pickup",
+                "insert", "take",
                 "configure", "set_research", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research")
 NOTE_TOOLS = ("notes_read", "notes_write")
@@ -52,6 +53,9 @@ TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
+MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included
+PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
+PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -155,6 +159,64 @@ def _position(args: dict, key: str) -> dict[str, float]:
     return {"x": p["x"], "y": p["y"]}
 
 
+def _line_args(args: dict) -> dict[str, Any]:
+    """A straight line's {item, from, to, direction?, underground?} (place_line, build_plan)."""
+    item = args.get("item")
+    if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+        raise ArgError("bad_args", f"item must be an item name like \"transport-belt\" "
+                       f"(lowercase, dashes), got {item!r}")
+    start, end = _position(args, "from"), _position(args, "to")
+    # (the mod snaps to the grid and decides; points a tile or more apart on both axes are
+    # diagonal whatever the entity's size)
+    if abs(start["x"] - end["x"]) >= 1 and abs(start["y"] - end["y"]) >= 1:
+        raise ArgError("bad_args", "the line must be straight: from and to must share x or "
+                       "y (an L-shaped line is two lines)")
+    game_args: dict[str, Any] = {"item": item, "from": start, "to": end}
+    if _given(args, "direction"):
+        direction = args["direction"]
+        if direction not in DIRECTIONS:
+            raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                           f"got {direction!r}")
+        game_args["direction"] = direction
+    if _given(args, "underground"):
+        if not isinstance(args["underground"], bool):
+            raise ArgError("bad_args", f"underground must be true or false, got "
+                           f"{args['underground']!r}")
+        game_args["underground"] = args["underground"]
+    return game_args
+
+
+def _plan_entity(i: int, e: Any) -> dict[str, Any]:
+    """build_plan's entities[i] (1-based, as the mod names them)."""
+    where = f"entities[{i}]"
+    if not isinstance(e, dict):
+        raise ArgError("bad_args", f"{where} must be an object {{name, x, y, direction?}}, "
+                       f"got {e!r}")
+    extra = sorted(set(e) - set(PLAN_ENTITY_KEYS))
+    if extra:
+        raise ArgError("bad_args", f"{where}: unknown key(s) {', '.join(extra)}; an entity "
+                       f"takes {', '.join(PLAN_ENTITY_KEYS)}")
+    name = e.get("name")
+    if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+        raise ArgError("bad_args", f"{where}: name must be an entity name like "
+                       f"\"burner-mining-drill\" (lowercase, dashes), got {name!r}")
+    out: dict[str, Any] = {"name": name}
+    for k in ("x", "y"):
+        if not _is_number(e.get(k)):
+            raise ArgError("bad_args", f"{where}: {k} must be a finite number, got {e.get(k)!r}")
+        out[k] = e[k]
+    if _given(e, "direction"):
+        if e["direction"] not in DIRECTIONS:
+            raise ArgError("bad_args", f"{where}: direction must be one of "
+                           f"{', '.join(DIRECTIONS)}, got {e['direction']!r}")
+        out["direction"] = e["direction"]
+    if _given(e, "item"):
+        if not isinstance(e["item"], str) or not PROTOTYPE_NAME_RE.match(e["item"]):
+            raise ArgError("bad_args", f"{where}: item must be an item name, got {e['item']!r}")
+        out["item"] = e["item"]
+    return out
+
+
 def _item(args: dict, key: str, *, required: bool) -> str | None:
     if not _given(args, key):
         if required:
@@ -189,7 +251,8 @@ class FactorioServer(MCPServer):
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
-            "place": self._place, "place_line": self._place_line, "pickup": self._pickup,
+            "place": self._place, "place_line": self._place_line,
+            "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research,
@@ -340,33 +403,58 @@ class FactorioServer(MCPServer):
             protocol.PLACE, game_args, **self._wait_kwargs()))
 
     async def _place_line(self, args: dict) -> dict:
-        item = args.get("item")
-        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
-            raise ArgError("bad_args", f"item must be an item name like \"transport-belt\" "
-                           f"(lowercase, dashes), got {item!r}")
-        start, end = _position(args, "from"), _position(args, "to")
-        # (the mod snaps to the grid and decides; points a tile or more apart on both axes are
-        # diagonal whatever the entity's size)
-        if abs(start["x"] - end["x"]) >= 1 and abs(start["y"] - end["y"]) >= 1:
-            raise ArgError("bad_args", "the line must be straight: from and to must share x or "
-                           "y (an L-shaped line is two place_line calls)")
-        game_args: dict[str, Any] = {"item": item, "from": start, "to": end}
-        if _given(args, "direction"):
-            direction = args["direction"]
-            if direction not in DIRECTIONS:
-                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
-                               f"got {direction!r}")
-            game_args["direction"] = direction
-        if _given(args, "underground"):
-            if not isinstance(args["underground"], bool):
-                raise ArgError("bad_args", f"underground must be true or false, got "
-                               f"{args['underground']!r}")
-            game_args["underground"] = args["underground"]
+        game_args = _line_args(args)
         result = self._action_result(await self.game.run_command(
             protocol.PLACE_LINE, game_args, **self._wait_kwargs()))
         report = result.get("report")
         if isinstance(report, dict):
             _lists(report, "placed", "remaining", "walks", "segments")
+        return result
+
+    async def _build_plan(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        entities = args.get("entities")
+        lines = args.get("lines")
+        if entities is not None:
+            if not isinstance(entities, list):
+                raise ArgError("bad_args", f"entities must be a list of {{name, x, y, "
+                               f"direction?}} objects, got {entities!r}")
+            game_args["entities"] = [_plan_entity(i, e) for i, e in enumerate(entities, 1)]
+        if lines is not None:
+            if not isinstance(lines, list):
+                raise ArgError("bad_args", f"lines must be a list of {{item, from, to}} objects, "
+                               f"got {lines!r}")
+            out = []
+            for j, line in enumerate(lines, 1):
+                if not isinstance(line, dict):
+                    raise ArgError("bad_args", f"lines[{j}] must be an object {{item, from, to}}")
+                extra = sorted(set(line) - set(PLAN_LINE_KEYS))
+                if extra:
+                    raise ArgError("bad_args", f"lines[{j}]: unknown key(s) {', '.join(extra)}")
+                try:
+                    out.append(_line_args(line))
+                except ArgError as e:
+                    raise ArgError(e.reason, f"lines[{j}]: {e.detail}") from None
+            game_args["lines"] = out
+        if not game_args.get("entities") and not game_args.get("lines"):
+            raise ArgError("bad_args", "give entities (a list of {name, x, y, direction?}) "
+                           "and / or lines")
+        if len(game_args.get("entities", [])) > MAX_PLAN_ENTITIES:
+            raise ArgError("bad_args", f"at most {MAX_PLAN_ENTITIES} entities per plan, got "
+                           f"{len(game_args['entities'])}: split it")
+        if _given(args, "partial"):
+            if not isinstance(args["partial"], bool):
+                raise ArgError("bad_args", f"partial must be true or false, got "
+                               f"{args['partial']!r}")
+            game_args["partial"] = args["partial"]
+        result = self._action_result(await self.game.run_command(
+            protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "built", "remaining", "order", "walks", "lines")
+            for line in report.get("lines") or []:
+                if isinstance(line, dict):
+                    _lists(line, "segments")
         return result
 
     async def _pickup(self, args: dict) -> dict:
@@ -653,6 +741,44 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("place_line", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def build_plan(
+        why: Why,
+        entities: Annotated[list[dict[str, Any]] | None, Field(
+            description="The buildings: [{\"name\": entity name, \"x\": ..., \"y\": ..., "
+                        "\"direction\"?: north|east|south|west, \"item\"?: the item that "
+                        "places it (default: the usual one)}], at most 300. Positions as for "
+                        "place (the building's centre; snapped to the grid).")] = None,
+        lines: Annotated[list[dict[str, Any]] | None, Field(
+            description="Straight lines laid as part of the plan, each as place_line takes it: "
+                        "[{\"item\", \"from\": {x, y}, \"to\": {x, y}, \"direction\"?, "
+                        "\"underground\"?}]; pipes go underground as in place_line.")] = None,
+        partial: Annotated[bool | None, Field(
+            description="Default false: if you lack items for the whole plan nothing is built. "
+                        "true: build what your items cover (in list order) and report the "
+                        "rest.")] = None,
+    ) -> str:
+        """Build a whole layout by hand with one command: a list of buildings (and optional
+        straight lines of belts, pipes, poles or walls). Use it for any group of 2+ buildings
+        placed together, e.g. a smelting block: burner mining drills on ore, each facing a stone
+        furnace right in front of its output, so the drill drops ore straight into the furnace.
+        First everything is checked: each entry (bad_args names it, entities[i] / lines[j]
+        1-based), the plan must not overlap itself (bad_args names both entries), and you must
+        hold every item (report.need / have; short -> blocked / no_item with
+        report.missing_items {item: how many more} and NOTHING built, unless partial: true).
+        Then the buildings are placed one per game tick, nearest first from where you stand
+        (report.order), each with the same checks as place; your character WALKS (at walking
+        speed) to beside the next one when it is out of build reach; the game runs meanwhile.
+        It stops at the first building it cannot place and never skips one: blocked with
+        cannot_place (water, a tree, rock or building in the way, a drill not on ore),
+        out_of_reach (no path near it) or no_item; report.built lists what was built ({index or
+        line + tile, name, position, direction, unit_number}), report.remaining what was not,
+        report.failed the entry and why. interrupted (take_back, damaged, ...) keeps what was
+        built (same report); yielded: call continue_command. Buildings come empty: fuel and
+        fill them with insert afterwards."""
+        args = {"why": why, "entities": entities, "lines": lines, "partial": partial}
+        return dumps(await server.dispatch("build_plan", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
     async def pickup(
         why: Why,
         unit_number: Annotated[int | None, Field(
@@ -809,7 +935,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         positions of resources, what worked, what to do next."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, research, walk_to, mine, craft, place, place_line, pickup,
+    return [observe_self, scan, research, walk_to, mine, craft, place, place_line, build_plan,
+            pickup,
             insert, take,
             configure, set_research, continue_command, cancel,
             notes_read, notes_write]

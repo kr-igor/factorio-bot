@@ -1,0 +1,542 @@
+-- build_plan {entities = [{name, x, y, direction?, item?}], lines? = [{item, from, to,
+-- direction?, underground?}], partial? = false}: build a whole layout by hand, one entity per
+-- game tick, walking between them as needed.
+--
+-- Entries. Every entity entry is checked first: `name` an entity some item places, `item` (default:
+-- the first item that places it) an item that places `name`, x / y numbers, direction north / east
+-- / south / west. A bad entry -> bad_args naming it ("entities[3]: ...", 1-based like Lua and the
+-- report) and nothing changes. `lines` are straight lines laid with place_line's own planner
+-- (place_line.expand): belts along the line, poles at wire-reach spacing, pipes UNDERGROUND (the
+-- player's rule: pipe-to-ground pairs, plain pipe only where a pair can't work, exactly as
+-- place_line plans them). Lines are expanded into entries up front, before anything is built, so
+-- the item check, the overlap check and the ordering see every entity of the plan; a line's end
+-- beside a fluid holder the plan itself builds (an offshore pump, a boiler, another pipe line)
+-- stays a plain pipe as it would beside a built one. Line entries are named "lines[2] tile 4"
+-- (tile = their place in that line's expanded list). At most MAX_ENTRIES (300) entries in all,
+-- after expansion (each line also at most place_line's 200 positions).
+--
+-- Overlap: the entries' snapped collision boxes cover tiles (honesty.snap); two entries on one
+-- tile -> bad_args naming both. (Only the plan against itself: what is already in the world is
+-- place's check, made per entity when it is built.)
+--
+-- Items: need = one item-to-place per entry, per item, against the character's main inventory.
+-- Short of any -> blocked / no_item at once (ticks 0) with missing_items {item = short}, need,
+-- have, and nothing built; unless partial = true: then entries are given the items in plan order
+-- (entities first, then lines) while they last, those are built, and the command ends blocked /
+-- no_item with the unaffordable entries in `remaining` (nothing affordable: blocked at once).
+--
+-- Order: greedy nearest neighbour from the character's position (each next entry is the unbuilt
+-- one nearest the previous; ties keep plan order), so walking is short. report.order lists it.
+--
+-- Building: as place_line, from the next tick, one entry per game tick at most, each with
+-- place.lua itself (place.start, then place.tick in the same tick when place waits for a running
+-- tick: the player path's build_from_cursor refuses while paused) so every honesty check of
+-- place runs for every entity. When the next entry is out of build reach (honesty.reach_build)
+-- or under the character (honesty.in_the_way), the character walks first: walk.lua as a sub-step
+-- (pathfinder, walking_state every tick, walking speed, no teleport) to a stance SIDE_GAP tiles
+-- beside the entity's edge. The four sides are tried in order of preference: a stance off the
+-- plan's own footprint first (standing on a later entry's tiles means walking again), then the
+-- shortest detour character -> stance -> the next entry in order. A walk that fails (no_path /
+-- stuck) tries the next side; all four failing, or still out of reach after a finished walk ->
+-- blocked / out_of_reach. The first entity that can't be built stops the command (blocked with
+-- place's reason: cannot_place, no_item, out_of_reach, and its detail); nothing is skipped.
+--
+-- Interrupts: damaged (walking), and the runner's take_back / died / run_ended / cancelled /
+-- superseded. yield / continue resume where it stopped. stop() stops the walking; what was built
+-- stays and is reported.
+--
+-- Report: {total, built = [{index | line + tile, name, position, direction, unit_number}],
+-- remaining = [{index | line + tile, name, x, y, direction?}] (not built: in build order, then
+-- the unaffordable), order = [{index | line + tile}], failed? = {index | line + tile, name,
+-- position, reason, detail}, detail?, need / have ({item = n}), missing_items? ({item = short}),
+-- lines = [{item, entity, total, spacing?, segments?}], walked (tiles), walks = [{to,
+-- distance_walked, status, reason?}], path = {player = n, fallback = n}, picked_up?,
+-- left_on_ground?, ticks}.
+
+local honesty = require("scripts.honesty")
+local targets = require("scripts.target")
+local walk = require("scripts.actions.walk")
+local place = require("scripts.actions.place")
+local place_line = require("scripts.actions.place_line")
+
+local build_plan = {interrupt_on = {"damaged"}}
+
+local MAX_ENTRIES = 300
+local SIDE_GAP = 1.5
+local WALK_TOLERANCE = 1
+local SIDES = {{x = 0, y = -1}, {x = 1, y = 0}, {x = 0, y = 1}, {x = -1, y = 0}}
+
+local DIRECTIONS = {"north", "east", "south", "west"}
+
+local function lookup(kind, name)
+  local ok, p = pcall(function() return prototypes[kind][name] end)
+  if ok then return p end
+  return nil
+end
+
+local function round(v)
+  return math.floor(v * 100 + 0.5) / 100
+end
+
+local function is_direction(d)
+  for _, n in ipairs(DIRECTIONS) do
+    if n == d then return true end
+  end
+  return false
+end
+
+local function label(e)
+  if e.line then return string.format("lines[%d] tile %d", e.line, e.tile) end
+  return string.format("entities[%d]", e.index)
+end
+
+local function ref(e)
+  return {index = e.index, line = e.line, tile = e.tile}
+end
+
+-- Items that place `proto`, in the prototype's order.
+local function placing_items(proto)
+  local ok, list = pcall(function() return proto.items_to_place_this end)
+  local out = {}
+  for _, it in pairs(ok and list or {}) do out[#out + 1] = it.name end
+  return out
+end
+
+local function holds_fluid(proto)
+  local ok, fbs = pcall(function() return proto.fluidbox_prototypes end)
+  return ok and fbs ~= nil and #fbs > 0
+end
+
+-- The tiles an entity's snapped collision box covers: list of "x,y" keys.
+local function footprint(box)
+  local out = {}
+  local eps = 0.01
+  for x = math.floor(box.left_top.x + eps), math.ceil(box.right_bottom.x - eps) - 1 do
+    for y = math.floor(box.left_top.y + eps), math.ceil(box.right_bottom.y - eps) - 1 do
+      out[#out + 1] = x .. "," .. y
+    end
+  end
+  return out
+end
+
+local function tile_key(p)
+  return math.floor(p.x) .. "," .. math.floor(p.y)
+end
+
+-- One entity entry -> {index, name, item, x, y, direction}; or nil, why.
+local function parse_entity(i, e)
+  local where = string.format("entities[%d]: ", i)
+  if type(e) ~= "table" then return nil, where .. "must be an object {name, x, y, direction?}" end
+  if type(e.name) ~= "string" or e.name == "" then
+    return nil, where .. "name (an entity name, e.g. burner-mining-drill) is required"
+  end
+  local proto = lookup("entity", e.name)
+  if proto == nil then return nil, where .. "unknown entity " .. e.name end
+  local items = placing_items(proto)
+  local item = e.item
+  if item ~= nil then
+    if type(item) ~= "string" or lookup("item", item) == nil then
+      return nil, where .. "unknown item " .. tostring(item)
+    end
+    local ok = false
+    for _, n in ipairs(items) do if n == item then ok = true end end
+    if not ok then return nil, where .. item .. " does not place " .. e.name end
+  else
+    item = items[1]
+    if item == nil then return nil, where .. e.name .. " is not built from an item" end
+  end
+  if not (targets.finite(e.x) and targets.finite(e.y)) then
+    return nil, where .. "x and y (numbers) are required"
+  end
+  if e.direction ~= nil and not is_direction(e.direction) then
+    return nil, where .. "direction must be north, east, south or west, got " ..
+                tostring(e.direction)
+  end
+  return {index = i, name = e.name, item = item, x = e.x, y = e.y, direction = e.direction}
+end
+
+local function list_of(v, what)
+  if v == nil then return {} end
+  if type(v) ~= "table" then return nil, what .. " must be a list" end
+  local n = #v
+  for k, _ in pairs(v) do
+    if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+      return nil, what .. " must be a list"
+    end
+  end
+  return v
+end
+
+-- Snap each entry (position as the game will build it) and attach its box and tiles.
+local function snap_entry(e)
+  local dir = defines.direction[e.direction or "north"]
+  local pos, box = honesty.snap(e.name, {x = e.x, y = e.y}, dir)
+  if pos == nil then return false end
+  e.x, e.y, e.box, e.tiles = pos.x, pos.y, box, footprint(box)
+  return true
+end
+
+-- args -> slot fields {entries, lines}; or nil, why (bad_args).
+local function parse(ctx, args)
+  if args.partial ~= nil and type(args.partial) ~= "boolean" then
+    return nil, "partial must be true or false"
+  end
+  local ents, why = list_of(args.entities, "entities")
+  if ents == nil then return nil, why end
+  local lines
+  lines, why = list_of(args.lines, "lines")
+  if lines == nil then return nil, why end
+  if #ents == 0 and #lines == 0 then
+    return nil, "entities (a list of {name, x, y, direction?}) or lines is required"
+  end
+  if #ents > MAX_ENTRIES then
+    return nil, string.format("too many entities (%d): at most %d per plan", #ents, MAX_ENTRIES)
+  end
+  local entries = {}
+  local fluid_tiles = {} -- tile -> true: a planned entity holds fluid there
+  for i = 1, #ents do
+    local e, err = parse_entity(i, ents[i])
+    if e == nil then return nil, err end
+    if not snap_entry(e) then return nil, label(e) .. ": unknown entity " .. e.name end
+    if holds_fluid(lookup("entity", e.name)) then
+      for _, t in ipairs(e.tiles) do fluid_tiles[t] = true end
+    end
+    entries[#entries + 1] = e
+  end
+  -- every pipe line's tiles, before its underground plan: another line's end beside them stays
+  -- a plain pipe (an L of two pipe lines connects at the corner)
+  local line_tiles = {}
+  for j = 1, #lines do
+    local l = lines[j]
+    if type(l) ~= "table" then return nil, string.format("lines[%d]: must be an object", j) end
+    local raw, err = place_line.line_tiles(l)
+    if raw == nil then return nil, string.format("lines[%d]: %s", j, err) end
+    if raw.type == "pipe" then
+      for _, p in ipairs(raw.positions) do line_tiles[tile_key(p)] = j end
+    end
+  end
+  local summaries = {}
+  for j = 1, #lines do
+    local function beside(q)
+      local k = tile_key(q)
+      if fluid_tiles[k] then return true end
+      local owner = line_tiles[k]
+      return owner ~= nil and owner ~= j
+    end
+    local ex, err = place_line.expand(ctx.character, lines[j], beside)
+    if ex == nil then return nil, string.format("lines[%d]: %s", j, err) end
+    summaries[j] = {item = ex.item, entity = ex.entity, total = #ex.entries,
+                    spacing = ex.spacing, segments = ex.segments}
+    for k, p in ipairs(ex.entries) do
+      local e = {line = j, tile = k, name = p.name, item = p.item, x = p.x, y = p.y,
+                 direction = p.direction}
+      if not snap_entry(e) then return nil, label(e) .. ": unknown entity " .. e.name end
+      entries[#entries + 1] = e
+    end
+    if #entries > MAX_ENTRIES then
+      return nil, string.format("the plan has more than %d entities with its lines: split it",
+                                MAX_ENTRIES)
+    end
+  end
+  -- the plan must not overlap itself
+  local owner = {}
+  for _, e in ipairs(entries) do
+    for _, t in ipairs(e.tiles) do
+      local o = owner[t]
+      if o ~= nil and o ~= e then
+        return nil, string.format("%s (%s) and %s (%s) overlap on tile %s", label(o), o.name,
+                                  label(e), e.name, t)
+      end
+      owner[t] = e
+    end
+  end
+  return {entries = entries, lines = summaries, footprint = owner,
+          partial = args.partial == true}
+end
+
+-- Greedy nearest neighbour from `from` over `list`; ties keep plan order.
+local function nearest_order(list, from)
+  local left, out = {}, {}
+  for i, e in ipairs(list) do left[i] = e end
+  local p = {x = from.x, y = from.y}
+  while #left > 0 do
+    local best, best_d = 1, nil
+    for i, e in ipairs(left) do
+      local dx, dy = e.x - p.x, e.y - p.y
+      local d = dx * dx + dy * dy
+      if best_d == nil or d < best_d - 1e-9 then best, best_d = i, d end
+    end
+    local e = table.remove(left, best)
+    out[#out + 1] = e
+    p = {x = e.x, y = e.y}
+  end
+  return out
+end
+
+local function sub(ctx, slot)
+  return {player = ctx.player, character = ctx.character, slot = slot, note = ctx.note}
+end
+
+local function brief_position(e)
+  return {x = e.x, y = e.y}
+end
+
+local function remaining(slot)
+  local out = {}
+  local function add(e)
+    out[#out + 1] = {index = e.index, line = e.line, tile = e.tile, name = e.name, x = e.x,
+                     y = e.y, direction = e.direction}
+  end
+  for i = slot.next or 1, #(slot.order or {}) do add(slot.order[i]) end
+  for _, e in ipairs(slot.unaffordable or {}) do add(e) end
+  return out
+end
+
+local function blocked(ctx, reason, detail)
+  local slot = ctx.slot
+  local e = slot.order[slot.next]
+  if e then
+    slot.failed = {index = e.index, line = e.line, tile = e.tile, name = e.name,
+                   position = brief_position(e), reason = reason, detail = detail}
+  else
+    slot.failed = {reason = reason, detail = detail}
+  end
+  return {status = "blocked", reason = reason}
+end
+
+local function needs_walk(ctx, e)
+  local c = ctx.character
+  local dir = defines.direction[e.direction or "north"]
+  local ok = honesty.reach_build(c, e.name, e, dir)
+  return not ok or honesty.in_the_way(c, e.name, e, dir)
+end
+
+local function close_walk(ctx, status, reason)
+  local slot = ctx.slot
+  local w = slot.walk
+  if w == nil then return end
+  local wctx = sub(ctx, w.slot)
+  local dist = 0
+  local ok, rep = pcall(walk.report, wctx)
+  if ok and rep then dist = rep.distance_walked or 0 end
+  walk.stop(wctx)
+  slot.walked = slot.walked + dist
+  slot.walks[#slot.walks + 1] = {to = w.to, distance_walked = round(dist), status = status,
+                                 reason = reason}
+  slot.walk = nil
+end
+
+-- The stances beside entry e, best first: off the plan's footprint, then the shortest detour
+-- character -> stance -> the next entry in order.
+local function stances(ctx, e)
+  local slot, c = ctx.slot, ctx.character
+  local nxt = slot.order[slot.next + 1] or e
+  local box = e.box
+  local hw = (box.right_bottom.x - box.left_top.x) / 2
+  local hh = (box.right_bottom.y - box.left_top.y) / 2
+  -- the box is the collision box (a little inside the tiles): measure from the tile edge
+  hw, hh = math.ceil(hw * 2 - 0.02) / 2, math.ceil(hh * 2 - 0.02) / 2
+  local out = {}
+  for _, s in ipairs(SIDES) do
+    local gx = e.x + s.x * (hw + SIDE_GAP)
+    local gy = e.y + s.y * (hh + SIDE_GAP)
+    local goal = {x = gx, y = gy}
+    local on_plan = slot.footprint[tile_key(goal)] ~= nil
+    local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+    out[#out + 1] = {goal = goal, on_plan = on_plan,
+                     cost = dist(c.position, goal) + dist(goal, nxt)}
+  end
+  table.sort(out, function(a, b)
+    if a.on_plan ~= b.on_plan then return not a.on_plan end
+    return a.cost < b.cost
+  end)
+  return out
+end
+
+local step -- forward
+
+local function start_walk(ctx, cand)
+  local slot = ctx.slot
+  local e = slot.order[slot.next]
+  local list = slot.stances
+  local goal = list[cand].goal
+  local wslot = {}
+  slot.walk = {slot = wslot, to = goal, cand = cand}
+  ctx.note("plan_walk", {to = goal, entry = ref(e)})
+  local res = walk.start(sub(ctx, wslot), {x = goal.x, y = goal.y, tolerance = WALK_TOLERANCE})
+  if res and res.error then
+    close_walk(ctx, "blocked", res.error)
+    return blocked(ctx, "internal_error", tostring(res.detail))
+  end
+  if res and res.status then
+    close_walk(ctx, res.status, res.reason)
+    if res.status ~= "finished" then
+      if cand < #list then return start_walk(ctx, cand + 1) end
+      return blocked(ctx, "out_of_reach", "could not walk near " .. label(e) .. ": " ..
+                     tostring(res.reason))
+    end
+    return step(ctx)
+  end
+  return nil
+end
+
+local function walk_ended(ctx, res)
+  local slot = ctx.slot
+  local w = slot.walk
+  close_walk(ctx, res.status, res.reason)
+  if res.status == "finished" then return step(ctx) end
+  if w.cand < #slot.stances then return start_walk(ctx, w.cand + 1) end
+  local e = slot.order[slot.next]
+  return blocked(ctx, "out_of_reach", string.format("could not walk within build reach of %s "
+                 .. "(%s at %s, %s) from any side (last walk: %s)", label(e), e.name, e.x, e.y,
+                 tostring(res.reason)))
+end
+
+local function finished(ctx)
+  local slot = ctx.slot
+  if #slot.unaffordable > 0 then
+    local short = {}
+    for it, n in pairs(slot.missing_items) do
+      short[#short + 1] = string.format("%d %s", n, it)
+    end
+    table.sort(short)
+    slot.failed = {reason = "no_item", detail = string.format("partial: built %d of %d; %d "
+                   .. "entries left for want of %s (in remaining)", #slot.built,
+                   #slot.built + #slot.unaffordable, #slot.unaffordable,
+                   table.concat(short, ", "))}
+    return {status = "blocked", reason = "no_item"}
+  end
+  return {status = "finished"}
+end
+
+-- Build the next entry, or start walking to it, or finish.
+step = function(ctx)
+  local slot = ctx.slot
+  local i = slot.next
+  if i > #slot.order then return finished(ctx) end
+  local e = slot.order[i]
+  if needs_walk(ctx, e) then
+    if slot.walked_for == i then
+      local dir = defines.direction[e.direction or "north"]
+      local _, d = honesty.reach_build(ctx.character, e.name, e, dir)
+      return blocked(ctx, "out_of_reach", string.format("%s (%s at %s, %s) is still %s tiles "
+                     .. "away after walking (or the character is on it); build reach is %s",
+                     label(e), e.name, e.x, e.y, d and round(d) or "?",
+                     ctx.character.build_distance))
+    end
+    slot.walked_for = i
+    slot.stances = stances(ctx, e)
+    return start_walk(ctx, 1)
+  end
+  local pctx = sub(ctx, {})
+  local res = place.start(pctx, {item = e.item, entity = e.name, x = e.x, y = e.y,
+                                 direction = e.direction})
+  if res and res.error then
+    return blocked(ctx, res.error == "bad_args" and "cannot_place" or "internal_error",
+                   tostring(res.detail))
+  end
+  if res == nil then res = place.tick(pctx) end
+  local rep = pctx.slot.report or {}
+  if rep.path then slot.path[rep.path] = (slot.path[rep.path] or 0) + 1 end
+  for _, field in ipairs({"picked_up", "left_on_ground"}) do
+    for name, n in pairs(rep[field] or {}) do
+      slot[field] = slot[field] or {}
+      slot[field][name] = (slot[field][name] or 0) + n
+    end
+  end
+  if res.status ~= "finished" then return blocked(ctx, res.reason, rep.detail) end
+  local b = rep.entity
+  slot.built[#slot.built + 1] = {index = e.index, line = e.line, tile = e.tile, name = b.name,
+                                 position = b.position, direction = b.direction,
+                                 unit_number = b.unit_number}
+  slot.next = i + 1
+  if slot.next > #slot.order then return finished(ctx) end
+  return nil -- one entity per tick: the next tick builds the next
+end
+
+function build_plan.start(ctx, args)
+  local plan, why = parse(ctx, args)
+  if plan == nil then return {error = "bad_args", detail = why} end
+  local slot = ctx.slot
+  slot.lines, slot.footprint, slot.total = plan.lines, plan.footprint, #plan.entries
+  slot.next, slot.built, slot.walks, slot.walked = 1, {}, {}, 0
+  slot.path = {player = 0, fallback = 0}
+  -- items, given out in plan order
+  local need, have, left = {}, {}, {}
+  for _, e in ipairs(plan.entries) do need[e.item] = (need[e.item] or 0) + 1 end
+  for it, _ in pairs(need) do
+    have[it] = honesty.item_count(ctx.character, it)
+    left[it] = have[it]
+  end
+  local affordable, unaffordable, missing = {}, {}, {}
+  for _, e in ipairs(plan.entries) do
+    if left[e.item] > 0 then
+      left[e.item] = left[e.item] - 1
+      affordable[#affordable + 1] = e
+    else
+      unaffordable[#unaffordable + 1] = e
+      missing[e.item] = (missing[e.item] or 0) + 1
+    end
+  end
+  slot.need, slot.have = need, have
+  if #unaffordable > 0 then slot.missing_items = missing end
+  if #unaffordable > 0 and not plan.partial then
+    slot.order, slot.unaffordable = nearest_order(plan.entries, ctx.character.position), {}
+    local short = {}
+    for it, n in pairs(missing) do
+      short[#short + 1] = string.format("%d more %s (needs %d, you hold %d)", n, it, need[it],
+                                        have[it])
+    end
+    table.sort(short)
+    slot.failed = {reason = "no_item", detail = "the plan needs " .. table.concat(short, ", ")
+                   .. ": craft or fetch them first (or partial: true); nothing was built"}
+    return {status = "blocked", reason = "no_item"}
+  end
+  slot.order = nearest_order(affordable, ctx.character.position)
+  slot.unaffordable = unaffordable
+  if #slot.order == 0 then return finished(ctx) end
+  return nil -- builds from the next tick, while the game runs
+end
+
+function build_plan.tick(ctx)
+  local slot = ctx.slot
+  if slot.walk then
+    local res = walk.tick(sub(ctx, slot.walk.slot))
+    if res == nil then return nil end
+    return walk_ended(ctx, res)
+  end
+  return step(ctx)
+end
+
+function build_plan.on_event(ctx, name, ev)
+  local slot = ctx.slot
+  if slot.walk == nil then return nil end
+  local res = walk.on_event(sub(ctx, slot.walk.slot), name, ev)
+  if res == nil then return nil end
+  return walk_ended(ctx, res)
+end
+
+function build_plan.report(ctx)
+  local slot = ctx.slot
+  if slot.order == nil then return {} end
+  local walked = slot.walked or 0
+  if slot.walk then
+    local ok, rep = pcall(walk.report, sub(ctx, slot.walk.slot))
+    if ok and rep then walked = walked + (rep.distance_walked or 0) end
+  end
+  local order = {}
+  for _, e in ipairs(slot.order) do order[#order + 1] = ref(e) end
+  local r = {total = slot.total, built = slot.built, remaining = remaining(slot), order = order,
+             failed = slot.failed, need = slot.need, have = slot.have,
+             missing_items = slot.missing_items, lines = slot.lines, walked = round(walked),
+             walks = slot.walks, path = slot.path, picked_up = slot.picked_up,
+             left_on_ground = slot.left_on_ground}
+  if slot.failed then r.detail = slot.failed.detail end
+  return r
+end
+
+function build_plan.stop(ctx)
+  if ctx.slot.walk then close_walk(ctx, "interrupted", nil) end
+end
+
+return build_plan

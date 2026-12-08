@@ -12,7 +12,7 @@ from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
-             "pickup",
+             "build_plan", "pickup",
              "insert", "take", "configure", "set_research",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
@@ -499,6 +499,114 @@ async def test_place_line_yields_at_the_cap_and_continues(tools, fake_game, sett
     r = await tools.call("continue_command", {"why": "keep laying the belt"})
     assert r["status"] == "yielded"
     assert any(e["event"] == "continued" for e in r["events"])
+
+
+# ------------------------------------------------------------------ build_plan
+
+BLOCK = [{"name": "burner-mining-drill", "x": 20, "y": 20, "direction": "north"},
+         {"name": "stone-furnace", "x": 20, "y": 18}]
+
+
+async def test_build_plan_schema(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    schema = listed["build_plan"].input_schema
+    assert set(schema["required"]) == {"why"}
+    assert set(schema["properties"]) == {"why", "entities", "lines", "partial"}
+    assert schema["additionalProperties"] is False
+    d = listed["build_plan"].description
+    assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
+    assert "furnace" in d and "partial" in d
+
+
+@pytest.mark.parametrize("args, says", [
+    ({"entities": BLOCK}, "why"),                                          # no why
+    ({"why": "w"}, "entities"),
+    ({"why": "w", "entities": []}, "entities"),
+    ({"why": "w", "entities": "drill"}, "entities"),
+    ({"why": "w", "entities": [BLOCK[0], "furnace"]}, "entities[2]"),
+    ({"why": "w", "entities": [{"name": "stone-furnace", "x": 1}]}, "entities[1]: y"),
+    ({"why": "w", "entities": [{"name": "stone-furnace", "x": "1", "y": 2}]}, "entities[1]: x"),
+    ({"why": "w", "entities": [{"name": "Stone Furnace", "x": 1, "y": 2}]}, "entities[1]: name"),
+    ({"why": "w", "entities": [{**BLOCK[0], "direction": "up"}]}, "direction"),
+    ({"why": "w", "entities": [{**BLOCK[1], "count": 2}]}, "unknown key"),
+    ({"why": "w", "entities": [{**BLOCK[1], "item": 5}]}, "item"),
+    ({"why": "w", "entities": [BLOCK[1]] * 301}, "300"),
+    ({"why": "w", "entities": BLOCK, "partial": "yes"}, "partial"),
+    ({"why": "w", "lines": [{"item": "pipe", "from": {"x": 0, "y": 0},
+                             "to": {"x": 4, "y": 4}}]}, "lines[1]: the line must be straight"),
+    ({"why": "w", "lines": [{"item": "pipe", "from": {"x": 0, "y": 0}}]}, "lines[1]: to"),
+    ({"why": "w", "lines": [{"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 4, "y": 0},
+                             "speed": 2}]}, "lines[1]: unknown key"),
+    ({"why": "w", "lines": "pipe"}, "lines"),
+    ({"why": "w", "entities": BLOCK, "radius": 3}, "unknown argument"),
+])
+async def test_build_plan_bad_args_never_reach_the_game(tools, fake_game, run, args, says):
+    received = len(fake_game.received)
+    r = await tools.call("build_plan", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert says in r["detail"], r
+    assert fake_game.acts == [] and len(fake_game.received) == received
+    assert _tool_calls(run)[-1]["tool"] == "build_plan"
+
+
+async def test_build_plan_finishes_lists_normalised_and_recorded(tools, fake_game, run):
+    fake_game.inventory.update({"burner-mining-drill": 1, "stone-furnace": 1})
+    fake_game.set_outcome("build_plan", "finished", None, ticks=2)
+    r = await tools.call("build_plan", {"entities": BLOCK, "why": "iron smelting block"})
+    assert r["status"] == "finished", r
+    rep = r["report"]
+    assert [(b["index"], b["name"]) for b in rep["built"]] == [(1, "burner-mining-drill"),
+                                                                (2, "stone-furnace")]
+    assert rep["remaining"] == [] and rep["walks"] == [] and rep["lines"] == []
+    assert fake_game.acts == [("build_plan", {"entities": BLOCK})]
+    assert fake_game.inventory["burner-mining-drill"] == fake_game.inventory["stone-furnace"] == 0
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "build_plan" and e["why"] == "iron smelting block"
+    assert e["tick_after"] is not None
+
+
+async def test_build_plan_lines_and_partial_pass_through(tools, fake_game):
+    fake_game.set_outcome("build_plan", "finished", None, ticks=3, report={
+        "built": {}, "remaining": {}, "order": {}, "walks": {},
+        "lines": [{"item": "pipe", "total": 2, "segments": {}}], "ticks": 3})
+    line = {"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 9, "y": 0}}
+    r = await tools.call("build_plan", {"lines": [line], "partial": True, "why": "water"})
+    assert r["status"] == "finished", r
+    assert r["report"]["lines"][0]["segments"] == [] and r["report"]["built"] == []
+    assert fake_game.acts[-1] == ("build_plan", {"lines": [line], "partial": True})
+
+
+async def test_build_plan_blocked_reports_built_remaining_failed(tools, fake_game):
+    fake_game.set_outcome("build_plan", "blocked", "cannot_place", ticks=4, report={
+        "built": [{"index": 2, "name": "stone-furnace", "position": {"x": 20, "y": 18},
+                   "direction": "north", "unit_number": 7}],
+        "remaining": [{"index": 1, "name": "burner-mining-drill", "x": 20, "y": 20}],
+        "order": [{"index": 2}, {"index": 1}], "walks": {}, "walked": 0,
+        "failed": {"index": 1, "name": "burner-mining-drill", "reason": "cannot_place",
+                   "detail": "water"}, "detail": "water", "ticks": 4})
+    r = await tools.call("build_plan", {"entities": BLOCK, "why": "w"})
+    assert (r["status"], r["reason"]) == ("blocked", "cannot_place")
+    rep = r["report"]
+    assert rep["remaining"][0]["index"] == 1 and rep["failed"]["index"] == 1
+    assert rep["walks"] == []
+
+
+async def test_build_plan_no_item_reports_missing_items(tools, fake_game):
+    fake_game.set_outcome("build_plan", "blocked", "no_item", ticks=0, report={
+        "built": {}, "remaining": [{"index": 1}, {"index": 2}], "order": [], "walks": {},
+        "missing_items": {"burner-mining-drill": 1}, "ticks": 0})
+    r = await tools.call("build_plan", {"entities": BLOCK, "why": "w"})
+    assert r["reason"] == "no_item" and r["report"]["missing_items"] == {"burner-mining-drill": 1}
+    assert r["report"]["built"] == []
+
+
+async def test_build_plan_yields_at_the_cap_and_continues(tools, fake_game, settings):
+    settings.action_cap_s = 0.2
+    fake_game.set_outcome("build_plan", "running", None, ticks=None)
+    r = await tools.call("build_plan", {"entities": BLOCK, "why": "a big block"})
+    assert r["status"] == "yielded" and fake_game.paused
+    r = await tools.call("continue_command", {"why": "keep building"})
+    assert r["status"] == "yielded"
 
 
 # ------------------------------------------------------------------ pickup

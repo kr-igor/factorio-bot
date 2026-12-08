@@ -307,10 +307,12 @@ end
 
 -- Something beside tile `pos` (off the line) that holds fluid: an underground pipe's open side
 -- can't face it.
-local function fluid_beside(c, slot, pos)
+-- `beside(q)` (optional, build_plan): something PLANNED (not built yet) holds fluid at q.
+local function fluid_beside(c, slot, pos, beside)
   local perp = perpendicular(slot)
   for _, s in ipairs({-1, 1}) do
     local q = {x = pos.x + perp.x * s, y = pos.y + perp.y * s}
+    if beside and beside(q) then return true end
     for _, e in pairs(c.surface.find_entities_filtered{
         area = {{q.x - 0.4, q.y - 0.4}, {q.x + 0.4, q.y + 0.4}}}) do
       local ok, fbs = pcall(function() return e.prototype.fluidbox_prototypes end)
@@ -337,8 +339,9 @@ local function plan_underground(ctx)
       end
     end
   end
-  local kinds, segs = place_line.plan_pipes(#pos, free, ug.span, fluid_beside(c, slot, pos[1]),
-                                            fluid_beside(c, slot, pos[#pos]), cut)
+  local kinds, segs = place_line.plan_pipes(#pos, free, ug.span,
+                                            fluid_beside(c, slot, pos[1], ctx.beside),
+                                            fluid_beside(c, slot, pos[#pos], ctx.beside), cut)
   local out = {}
   for i, p in ipairs(pos) do
     local k = kinds[i]
@@ -628,6 +631,29 @@ end
 -- Stops the walking; what was built stays (it is in the report).
 function place_line.stop(ctx)
   if ctx.slot.walk then close_walk(ctx, "interrupted", nil) end
+end
+
+-- For build_plan (lines laid as part of a plan): the line's tiles before any underground plan,
+-- {positions = [{x, y}], type, name, item, direction}; or nil, why (bad_args). Pure.
+function place_line.line_tiles(args)
+  return parse(args)
+end
+
+-- For build_plan: the entities a line is built from, exactly as place_line would build them
+-- (underground pipe pairs included): {entries = [{item, name, x, y, direction?}], item, entity,
+-- spacing?, segments?}; or nil, why (bad_args). `beside(q)` -> true when something the plan will
+-- build holds fluid at q (a line's end beside it stays a plain pipe). Reads the world only.
+function place_line.expand(character, args, beside)
+  local plan, why = parse(args)
+  if plan == nil then return nil, why end
+  if plan.ug then plan_underground({character = character, slot = plan, beside = beside}) end
+  local out = {}
+  for _, p in ipairs(plan.positions) do
+    out[#out + 1] = {item = p.item or plan.item, name = p.name or plan.name, x = p.x, y = p.y,
+                     direction = p.direction or plan.direction}
+  end
+  return {entries = out, item = plan.item, entity = plan.name, spacing = plan.spacing,
+          segments = plan.segments, type = plan.type}
 end
 
 return place_line

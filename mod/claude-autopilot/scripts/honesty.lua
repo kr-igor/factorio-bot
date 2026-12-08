@@ -89,6 +89,12 @@
 --     then place.lua's start / tick for that one tile (item 4, or the player path), at most one
 --     tile per game tick. Every check is place's (can_place), made again for each tile. Its
 --     underground-pipe plan only reads (ground_allows below, find_entities_filtered).
+-- 14. actions/build_plan.lua writes nothing itself, exactly as place_line (item 13): walk.lua's
+--     steps to a stance beside the next entity when it is out of build reach or under the
+--     character, then place.lua's start / tick for that one entity (item 4, or the player path),
+--     at most one entity per game tick, every check place's (can_place), made per entity. Its
+--     lines are planned by place_line's own planner (reads only); its item check reads the
+--     character's main inventory (item_count) before anything is built.
 --  (Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

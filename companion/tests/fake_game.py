@@ -39,7 +39,7 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research", "place_line")
+         "set_research", "place_line", "build_plan")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -517,6 +517,30 @@ class FakeGame:
             rep.setdefault("walks", {})
             rep.setdefault("walked", 0)
             rep.setdefault("path", {"player": 0, "fallback": n})
+        elif kind == "build_plan" and isinstance(args.get("entities"), list):
+            # every entity in list order (no snapping, no ordering, lines ignored); the items are
+            # the entities' names. Empty lists come back as {} as from the real game.
+            built = []
+            for i, e in enumerate(args["entities"], 1):
+                unit = max([x.get("unit_number", 0) for x in self.entities] + [100]) + 1
+                pos = {"x": e.get("x"), "y": e.get("y")}
+                direction = e.get("direction", "north")
+                self.entities.append({"unit_number": unit, "name": e.get("name"),
+                                      "type": "building", "position": pos,
+                                      "direction": direction})
+                item = e.get("item") or e.get("name")
+                self.inventory[item] = self.inventory.get(item, 0) - 1
+                built.append({"index": i, "name": e.get("name"), "position": pos,
+                              "direction": direction, "unit_number": unit})
+            rep = cmd["report"]
+            rep.setdefault("total", len(built))
+            rep.setdefault("built", built)
+            rep.setdefault("order", [{"index": b["index"]} for b in built])
+            rep.setdefault("remaining", {})
+            rep.setdefault("walks", {})
+            rep.setdefault("lines", {})
+            rep.setdefault("walked", 0)
+            rep.setdefault("path", {"player": 0, "fallback": len(built)})
         elif kind == "pickup" and "unit_number" in args:
             for e in self.entities:
                 if e.get("unit_number") == args["unit_number"]:

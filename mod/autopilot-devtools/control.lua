@@ -205,7 +205,7 @@ local function clear_strip(surface, p, length)
   return surface.count_tiles_filtered{area = area, collision_mask = "water_tile"} == 0
 end
 
--- {what = "trees"|"water"|"open"|"shore_line", radius?=128, n?=5, length?=25}, around the test
+-- {what = "trees"|"water"|"open"|"shore_line"|"ore_area", radius?=128, n?=5, length?=25}, around the test
 -- character.
 --   trees: nearest trees with products and mining_time;
 --   water: nearest water tile with water all around it (radius 3), and the nearest dry spot to it;
@@ -289,6 +289,26 @@ handlers.dev_find = function(args)
       end
     end
     return {ok = false, error = "no_shore_line"}
+  elseif args.what == "ore_area" then
+    -- {name = "iron-ore", w, h, margin? = 2}: the nearest w x h tile rectangle wholly on ore
+    -- `name` with nothing but resources (and the character) on it or within `margin` tiles, and
+    -- no water there. Returns left_top (a tile corner) and the tile count.
+    local name, w, h = args.name or "iron-ore", tonumber(args.w) or 4, tonumber(args.h) or 4
+    local margin = tonumber(args.margin) or 2
+    local ores = by_distance(s.find_entities_filtered{position = p, radius = r, name = name}, p)
+    for n, o in ipairs(ores) do
+      if n > 3000 then break end
+      local x0, y0 = math.floor(o.position.x), math.floor(o.position.y)
+      local ok = s.count_entities_filtered{area = {{x0 + 0.1, y0 + 0.1}, {x0 + w - 0.1, y0 + h - 0.1}},
+                                           name = name} == w * h
+      if ok then
+        local area = {{x0 - margin, y0 - margin}, {x0 + w + margin, y0 + h + margin}}
+        ok = s.count_entities_filtered{area = area, type = {"resource", "character"}, invert = true} == 0
+             and s.count_tiles_filtered{area = area, collision_mask = "water_tile"} == 0
+      end
+      if ok then return {left_top = {x = x0, y = y0}, w = w, h = h} end
+    end
+    return {ok = false, error = "no_ore_area"}
   elseif args.what == "open" then
     local length = tonumber(args.length) or 25
     for ring = 0, 8 do
@@ -303,7 +323,7 @@ handlers.dev_find = function(args)
     end
     return {ok = false, error = "no_open_ground"}
   end
-  return {ok = false, error = "bad_args", detail = "what must be trees, water, open or shore_line"}
+  return {ok = false, error = "bad_args", detail = "what must be trees, water, open, shore_line or ore_area"}
 end
 
 -- {name, positions = [{x, y}, ...]}: create obstacle entities (force player). Returns unit_numbers.
@@ -699,7 +719,9 @@ handlers.dev_at = function(args)
                                        direction = DIR_NAMES[e.direction] or e.direction,
                                        unit_number = e.unit_number,
                                        stack = e.type == "item-entity" and e.stack.name or nil,
-                                       copper = copper}
+                                       copper = copper,
+                                       drop_position = e.type == "mining-drill" and
+                                                       pos_of(e.drop_position) or nil}
   end
   return out
 end

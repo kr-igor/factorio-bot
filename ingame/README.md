@@ -73,7 +73,9 @@ one JSON line each:
 - `dev_find {what=trees|water|open|shore_line, radius?, n?, length?, dry?, wet?}` → nearest trees
   (with wood and mining_time), a water tile deep in a lake plus the nearest dry spot, a start with a
   clear strip `length` tiles east, or a straight line `from` → `to` of `dry` free dry tiles then
-  `wet` water tiles (`first_water`: the first water tile)
+  `wet` water tiles (`first_water`: the first water tile); `what=ore_area {name?=iron-ore, w?=4,
+  h?=4, margin?=2}` → `left_top` (a tile corner) of the nearest w x h rectangle wholly on that ore
+  with nothing but resources on it or within `margin` tiles, and no water
 - `dev_place {name, positions}` / `dev_remove {unit_numbers}` → place / remove obstacles (walls)
 - `dev_try_place {name, x, y, direction?, item?, create?, consume?, require_checks?, opts?}` →
   placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
@@ -87,7 +89,7 @@ one JSON line each:
   `pickup`)
 - `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
   entities at a spot; electric poles list `copper`, the poles their wire reaches; fluid holders
-  `fluid` and `segment`), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
+  `fluid` and `segment`; mining drills `drop_position`), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
   (shore spots where an offshore pump passes the manual check, per direction),
   `dev_pump_line {length?}` (an offshore-pump spot whose outlet leads onto `length` free tiles in a
   line: `pump {x, y, direction}`, `from` = the outlet tile, `to`; probes with a temporary pump)
