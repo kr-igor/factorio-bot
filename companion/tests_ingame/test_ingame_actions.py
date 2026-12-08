@@ -174,6 +174,11 @@ def test_walk_into_a_wall_is_stuck_within_61_ticks(h):
 
 # ------------------------------------------------------------------ mine
 
+def same_spot(a, b, tol=0.01):
+    """scan rounds positions to 0.01 tiles."""
+    return abs(a["x"] - b["x"]) <= tol and abs(a["y"] - b["y"]) <= tol
+
+
 def nearest_tree(h):
     teleport(h, 0, 0)
     trees = h.rcon("dev_find", {"what": "trees", "n": 1})
@@ -186,9 +191,8 @@ def test_mine_a_tree_in_reach(h):
     teleport(h, tree["position"]["x"] - 2, tree["position"]["y"])
     start_run(h)
     scan = h.rcon("ap_scan", {"radius": 6})
-    target = next(e for e in scan["entities"]
-                  if e["position"] == tree["position"] and e["type"] == "tree")
-    assert target["type"] == "tree" and "unit_number" not in target  # trees have none
+    target = next(t for t in scan["trees"]["nearest"] if same_spot(t["position"], tree["position"]))
+    assert "unit_number" not in target  # trees have none (scan lists trees by name / position)
     wood0 = h.rcon("ap_observe_self", {})["inventory"].get("wood", 0)
     act(h, "m1", "mine", {**target["position"], "name": target["name"]})
     s = wait_end(h, "m1")
@@ -200,9 +204,14 @@ def test_mine_a_tree_in_reach(h):
     # hand-mining speed: mining_time / mining_speed seconds, not instant
     expected = tree["mining_time"] / mining_speed * 60
     assert expected <= s["report"]["ticks"] <= expected + 4
-    left = h.rcon("ap_scan", {"radius": 6})["entities"]
-    # that exact tree is gone (a living tree leaves a stump, a corpse entity, at its position)
-    assert all(e["position"] != tree["position"] for e in left if e["type"] == "tree")
+    left = h.rcon("ap_scan", {"radius": 6})
+    # that exact tree is gone; a living tree leaves a stump (a corpse entity) at its position,
+    # which scan lists only when asked for with types
+    assert not any(same_spot(t["position"], tree["position"]) for t in left["trees"]["nearest"])
+    assert all(e["type"] != "corpse" for e in left["entities"])
+    stumps = h.rcon("ap_scan", {"radius": 6, "types": ["corpse"]})["entities"]
+    print("stumps", stumps)
+    assert any(same_spot(e["position"], tree["position"], 1.0) for e in stumps), stumps
     assert_paused_at(h, s)
     assert state(h)["mining_state"]["mining"] is False
 
@@ -221,8 +230,8 @@ def test_mine_out_of_reach_changes_nothing(h):
     after = h.rcon("ap_observe_self", {})
     assert after["inventory"] == before["inventory"] and after["position"] == before["position"]
     teleport(h, tree["position"]["x"] - 2, tree["position"]["y"])
-    near = h.rcon("ap_scan", {"radius": 6})["entities"]
-    assert any(e["position"] == tree["position"] and e["type"] == "tree" for e in near)  # standing
+    near = h.rcon("ap_scan", {"radius": 6})["trees"]["nearest"]
+    assert any(same_spot(t["position"], tree["position"]) for t in near)  # still standing
 
 
 def test_observe_self_mine_reach_matches_mine(h):

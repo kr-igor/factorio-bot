@@ -35,6 +35,8 @@ FAKE_DEFINES = """
 defines = {
   direction = {},
   shooting = { not_shooting = 0, shooting_enemies = 1, shooting_selected = 2 },
+  build_check_type = { script = 0, manual = 1, manual_ghost = 2, script_ghost = 3,
+                       blueprint_ghost = 4, ghost_revive = 5 },
   events = {},
 }
 """
@@ -360,10 +362,29 @@ function world.add_entity(spec)
   return e
 end
 
+-- capacity: the most items (of all names together) it holds; nil = unlimited.
 local function new_inventory()
-  local inv = { items = {} }
+  local inv = { items = {}, capacity = nil }
   inv.get_item_count = function(name) return inv.items[name] or 0 end
-  inv.insert = function(s) inv.items[s.name] = (inv.items[s.name] or 0) + s.count end
+  inv.total = function()
+    local n = 0
+    for _, c in pairs(inv.items) do n = n + c end
+    return n
+  end
+  inv.insert = function(s)
+    local n = s.count or 1
+    if inv.capacity then n = math.max(0, math.min(n, inv.capacity - inv.total())) end
+    if n > 0 then inv.items[s.name] = (inv.items[s.name] or 0) + n end
+    return n
+  end
+  inv.remove = function(s)
+    local n = math.min(s.count or 1, inv.items[s.name] or 0)
+    if n > 0 then
+      inv.items[s.name] = inv.items[s.name] - n
+      if inv.items[s.name] == 0 then inv.items[s.name] = nil end
+    end
+    return n
+  end
   inv.get_contents = function()
     local out = {}
     for n, c in pairs(inv.items) do out[#out + 1] = { name = n, count = c, quality = "normal" } end
@@ -481,8 +502,13 @@ world.surface = {
   end,
   find_entities_filtered = function(f)
     local out = {}
+    local types = nil
+    if f.type then
+      types = {}
+      for _, t in ipairs(type(f.type) == "table" and f.type or { f.type }) do types[t] = true end
+    end
     for _, e in ipairs(world.entities) do
-      if e.valid and (f.name == nil or e.name == f.name) then
+      if e.valid and (f.name == nil or e.name == f.name) and (types == nil or types[e.type]) then
         local ok = true
         if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
         if f.area then ok = in_box({ left_top = { x = f.area[1][1], y = f.area[1][2] },
@@ -492,13 +518,53 @@ world.surface = {
       end
     end
     if f.position and f.radius and world.character and world.character.valid and
-       (f.name == nil or f.name == "character") and
+       (f.name == nil or f.name == "character") and (types == nil or types.character) and
        dist(world.character.position, f.position) <= f.radius then
       out[#out + 1] = world.character
     end
     return out
   end,
+  -- Refuses when the snapped collision box would overlap a valid entity's selection box, or when
+  -- world.cannot_place is set. Every call is kept in world.place_checks.
+  can_place_entity = function(spec)
+    world.place_checks[#world.place_checks + 1] = copy(spec)
+    if world.cannot_place then return false end
+    local proto = prototypes.entity[spec.name]
+    local cb = proto.collision_box
+    local lt = { x = spec.position.x + cb.left_top.x, y = spec.position.y + cb.left_top.y }
+    local rb = { x = spec.position.x + cb.right_bottom.x, y = spec.position.y + cb.right_bottom.y }
+    for _, e in ipairs(world.entities) do
+      local b = e.selection_box
+      if e.valid and b.left_top.x < rb.x and b.right_bottom.x > lt.x and
+         b.left_top.y < rb.y and b.right_bottom.y > lt.y then
+        return false
+      end
+    end
+    return true
+  end,
 }
+world.place_checks = {}
+
+-- Entity prototypes for snapping, placement and scan's type validation (sizes as on 2.1.25).
+local function proto(type_, w, h, lt, rb)
+  return { type = type_, tile_width = w, tile_height = h,
+           collision_box = { left_top = { x = lt[1], y = lt[2] },
+                             right_bottom = { x = rb[1], y = rb[2] } } }
+end
+prototypes = { entity = {
+  ["stone-furnace"] = proto("furnace", 2, 2, { -0.7, -0.7 }, { 0.7, 0.7 }),
+  ["burner-mining-drill"] = proto("mining-drill", 2, 2, { -0.7, -0.7 }, { 0.7, 0.7 }),
+  ["transport-belt"] = proto("transport-belt", 1, 1, { -0.4, -0.4 }, { 0.4, 0.4 }),
+  ["wooden-chest"] = proto("container", 1, 1, { -0.35, -0.35 }, { 0.35, 0.35 }),
+  ["boiler"] = proto("boiler", 3, 2, { -1.29, -0.79 }, { 1.29, 0.79 }),
+  ["offshore-pump"] = proto("offshore-pump", 1, 1, { -0.6, -1.05 }, { 0.6, 0.3 }),
+  ["tree-01"] = proto("tree", 1, 1, { -0.4, -0.4 }, { 0.4, 0.4 }),
+  ["big-rock"] = proto("simple-entity", 2, 2, { -0.75, -0.75 }, { 0.75, 0.75 }),
+  ["iron-ore"] = proto("resource", 1, 1, { -0.1, -0.1 }, { 0.1, 0.1 }),
+  ["tree-07-stump"] = proto("corpse", 1, 1, { 0, 0 }, { 0, 0 }),
+  ["item-on-ground"] = proto("item-entity", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
+  ["character"] = proto("character", 1, 1, { -0.2, -0.2 }, { 0.2, 0.2 }),
+} }
 """
 
 

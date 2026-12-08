@@ -117,11 +117,46 @@ async def test_scan_bad_radius(tools, fake_game, radius):
     assert len(fake_game.received) == received
 
 
+@pytest.mark.parametrize("types", [[], "furnace", [1], ["Furnace"], [""], ["a b"],
+                                   ["furnace"] * 33, {"t": "furnace"}])
+async def test_scan_bad_types(tools, fake_game, types):
+    received = len(fake_game.received)
+    r = await tools.call("scan", {"radius": 5, "types": types})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert len(fake_game.received) == received  # rejected before any RCON
+
+
+async def test_scan_types_reach_the_game(tools, fake_game):
+    r = await tools.call("scan", {"radius": 20, "types": ["container", "tree"]})
+    assert r["status"] == "ok" and r["types"] == ["container", "tree"]
+    assert [e["name"] for e in r["entities"]] == ["wooden-chest"]
+    assert r["trees"]["count"] == 1 and "rocks" not in r and "resources" not in r
+    assert '"types": ["container", "tree"]' in fake_game.received[-1] or \
+        '"types":["container","tree"]' in fake_game.received[-1]
+
+
+async def test_scan_patches_trees_and_counts(tools, fake_game):
+    fake_game.entities += [
+        {"name": "iron-ore", "type": "resource", "position": {"x": 1.5, "y": 1.5}, "amount": 300},
+        {"name": "iron-ore", "type": "resource", "position": {"x": 2.5, "y": 1.5}, "amount": 200},
+        {"name": "tree-07-stump", "type": "corpse", "position": {"x": 1, "y": 0}},
+    ]
+    r = await tools.call("scan", {"radius": 20})
+    assert [(p["name"], p["tiles"], p["amount"]) for p in r["resources"]] == [
+        ("iron-ore", 2, 500)]
+    assert all(e["type"] != "corpse" for e in r["entities"])
+    assert r["entity_counts"] == {"container": 1}
+
+
 async def test_empty_lists_from_the_game_become_lists(tools, fake_game):
     # The real mod's helpers.table_to_json writes an empty Lua table as {}.
-    fake_game.raw_reply_override = '{"ok":true,"entities":{},"total":0,"radius":5,"tick":7}'
+    fake_game.raw_reply_override = ('{"ok":true,"entities":{},"entity_counts":{},"resources":{},'
+                                    '"trees":{"count":0,"nearest":{}},'
+                                    '"rocks":{"count":0,"nearest":{}},"radius":5,"tick":7}')
     r = await tools.call("scan", {"radius": 5})
-    assert r["status"] == "ok" and r["entities"] == []
+    assert r["status"] == "ok" and r["entities"] == [] and r["resources"] == []
+    assert r["trees"]["nearest"] == [] and r["rocks"]["nearest"] == []
+    assert r["entity_counts"] == {}
 
 
 async def test_mine_entity_that_no_longer_exists(tools, fake_game, run):
@@ -318,9 +353,12 @@ async def test_observations_are_recorded_with_null_why(tools, fake_game, run):
     me = await tools.call("observe_self")
     assert me["status"] == "ok" and me["position"] == {"x": 0.0, "y": 0.0}
     found = await tools.call("scan", {"radius": 8})
-    assert [e["unit_number"] for e in found["entities"]] == [101]
+    assert [e["unit_number"] for e in found["entities"]] == [103]
+    assert found["trees"] == {"count": 1, "nearest": [
+        {"name": "tree-01", "position": {"x": 6, "y": 2}, "distance": 6.3}]}
+    assert found["rocks"]["count"] == 0
     found = await tools.call("scan")
-    assert len(found["entities"]) == 2
+    assert found["rocks"]["count"] == 1
     calls = _tool_calls(run)
     assert [e["tool"] for e in calls] == ["observe_self", "scan", "scan"]
     assert all(e["why"] is None for e in calls)

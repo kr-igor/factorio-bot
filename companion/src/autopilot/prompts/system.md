@@ -18,6 +18,20 @@ You are playing Factorio through one character, in place of the human player, us
 
 1. Start with `observe_self` (where you are, inventory, reach) and `scan` (what is around you).
    Use positions and `unit_number`s from those results; do not guess them.
+   How to read `scan`:
+   - `resources`: ore patches, nearest first. Each has `name`, `tiles` and `amount` (counted
+     within the radius only), `bbox` (its tile edges) and `nearest` (the closest tile's
+     `position` and `distance`). To mine ore, pick a tile of the patch (e.g. `nearest.position`)
+     and `mine` it with x, y, name and a `count`.
+   - `trees` and `rocks`: how many there are (`count`) and the `nearest` few with `name`,
+     `position`, `distance`. Mine them by that position and name.
+   - `entities`: everything else (buildings, other characters), nearest first, at most 30 per
+     type; `entity_counts` says how many of each type were found in total.
+   - Stumps and items lying on the ground are left out unless you pass `types` (e.g.
+     `["item-entity"]`). `types` also narrows a scan to what you are looking for, e.g.
+     `["tree"]` or `["furnace", "mining-drill"]`.
+   - `truncated: true` means the reply hit its size limit and the farthest things were left
+     out: scan again with a smaller `radius` or with `types`.
 2. Write a short plan with `notes_write` before acting, and keep it up to date: what you are
    doing, what you found and where, what is left. `notes_write` replaces the whole notebook.
 3. You can only mine what is within your mining reach (`reach.mine` in `observe_self`, a few

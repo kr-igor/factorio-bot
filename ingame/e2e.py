@@ -149,6 +149,11 @@ def summarise_call(e: dict) -> dict:
             s[k] = rep[k]
     if e.get("tool") == "scan" and isinstance(r.get("entities"), list):
         s["entities"] = len(r["entities"])
+        for k in ("trees", "rocks"):
+            if isinstance(r.get(k), dict):
+                s[k] = r[k].get("count")
+        if isinstance(r.get("resources"), list):
+            s["resource_patches"] = len(r["resources"])
     return {k: v for k, v in s.items() if v is not None}
 
 

@@ -421,6 +421,22 @@ handlers.dev_find_offshore = function(args)
   return {positions = out}
 end
 
+-- {name, x, y, direction?, item?}: claude-autopilot's honesty.can_place on the test character
+-- (through its test interface), next to the game's own character.can_place_entity at the same
+-- spot, for comparison. Changes nothing.
+handlers.dev_can_place = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  local c = need_test_character()
+  local dir = DIRS[args.direction or "north"]
+  if dir == nil or not prototypes.entity[args.name] then return {ok = false, error = "bad_args"} end
+  local res = remote.call(AUTOPILOT, "can_place", args.item or args.name, args.name, args.x, args.y,
+                          dir)
+  return {result = res.error or "ok", detail = res.detail, position = res.position,
+          character_can_place = c.can_place_entity{name = args.name,
+                                                   position = {x = args.x, y = args.y},
+                                                   direction = dir}}
+end
+
 -- {items = {name = count, ...}, clear? = false}: set up the test character's main inventory.
 handlers.dev_give = function(args)
   local c = need_test_character()

@@ -76,26 +76,139 @@ def test_setup(lua_mod, observe):
 
 # --- scan (needs the fake world) ---
 
-def test_scan_lists_entities_nearest_first(rt):
+def test_scan_groups_resources_trees_rocks_and_lists_entities(rt):
     rt.add_tree(5, 0)
     rt.add_tree(2, 0, name="tree-02")
+    rt.add_entity(name="big-rock", type="simple-entity", x=0, y=4)
     rt.add_entity(name="iron-ore", type="resource", x=1.5, y=1.5, amount=300, half=0.5)
     rt.add_entity(name="wooden-chest", type="container", x=-3, y=0, unit_number=9)
+    rt.add_entity(name="stone-furnace", type="furnace", x=6, y=6, unit_number=10)
     rt.add_tree(70, 0)
     s = rt.invoke("ap_scan", {"radius": 10})
-    ents = s["entities"]
-    assert [e["name"] for e in ents] == ["tree-02", "iron-ore", "wooden-chest", "tree-01"]
-    assert ents[1] == {"name": "iron-ore", "type": "resource",
-                       "position": {"x": 1.5, "y": 1.5}, "amount": 300}
-    assert ents[2]["unit_number"] == 9 and "unit_number" not in ents[0]
-    assert s["total"] == 4 and "truncated" not in s
-    assert isinstance(s["tick"], int)
+    assert s["entities"] == [
+        {"unit_number": 9, "name": "wooden-chest", "type": "container",
+         "position": {"x": -3, "y": 0}, "distance": 3},
+        {"unit_number": 10, "name": "stone-furnace", "type": "furnace",
+         "position": {"x": 6, "y": 6}, "distance": 8.5}]
+    assert s["entity_counts"] == {"container": 1, "furnace": 1}
+    assert s["trees"] == {"count": 2, "nearest": [
+        {"name": "tree-02", "position": {"x": 2, "y": 0}, "distance": 2},
+        {"name": "tree-01", "position": {"x": 5, "y": 0}, "distance": 5}]}
+    assert s["rocks"] == {"count": 1, "nearest": [
+        {"name": "big-rock", "position": {"x": 0, "y": 4}, "distance": 4}]}
+    assert s["resources"] == [{"name": "iron-ore", "tiles": 1, "amount": 300,
+                               "bbox": {"left_top": {"x": 1, "y": 1},
+                                        "right_bottom": {"x": 2, "y": 2}},
+                               "nearest": {"position": {"x": 1.5, "y": 1.5}, "distance": 2.1}}]
+    assert s["position"] == {"x": 0, "y": 0} and s["radius"] == 10
+    assert "truncated" not in s and isinstance(s["tick"], int)
+
+
+def ore(rt, name, tiles, amount=100):
+    for x, y in tiles:
+        rt.add_entity(name=name, type="resource", x=x + 0.5, y=y + 0.5, amount=amount, half=0.5)
+
+
+def test_scan_resource_patches_are_connected_tiles_of_one_name(rt):
+    # a 3x2 iron block and one diagonal neighbour (same patch), a separate iron tile further out,
+    # and copper touching the iron block (a different resource: its own patch)
+    ore(rt, "iron-ore", [(2, 2), (3, 2), (4, 2), (2, 3), (3, 3), (4, 3), (5, 4)])
+    ore(rt, "iron-ore", [(9, 9)], amount=50)
+    ore(rt, "copper-ore", [(5, 2), (5, 3)])
+    s = rt.invoke("ap_scan", {"radius": 20})
+    patches = s["resources"]
+    assert [(p["name"], p["tiles"], p["amount"]) for p in patches] == [
+        ("iron-ore", 7, 700), ("copper-ore", 2, 200), ("iron-ore", 1, 50)]
+    assert patches[0]["bbox"] == {"left_top": {"x": 2, "y": 2}, "right_bottom": {"x": 6, "y": 5}}
+    assert patches[0]["nearest"] == {"position": {"x": 2.5, "y": 2.5}, "distance": 3.5}
+    assert s["entities"] in ([], {}) and s["trees"]["count"] == 0
+
+
+def test_scan_near_an_ore_patch_still_shows_the_trees_beyond_it(rt):
+    # The plumbing checklist's finding: 200 ore tiles hid everything else.
+    ore(rt, "iron-ore", [(x, y) for x in range(-10, 10) for y in range(-10, 10)])  # 400 tiles
+    rt.add_tree(15, 0)
+    rt.add_entity(name="big-rock", type="simple-entity", x=-14, y=0)
+    s = rt.invoke("ap_scan", {"radius": 20})
+    assert len(s["resources"]) == 1 and s["resources"][0]["tiles"] == 400
+    assert s["trees"]["nearest"][0]["position"] == {"x": 15, "y": 0}
+    assert s["rocks"]["count"] == 1
+    assert "truncated" not in s
+
+
+def test_scan_caps_each_type_and_counts_all(rt):
+    for i in range(40):
+        rt.add_entity(name="wooden-chest", type="container", x=1 + i * 0.5, y=3, unit_number=100 + i)
+    rt.add_entity(name="stone-furnace", type="furnace", x=30, y=0, unit_number=99)
+    for i in range(15):
+        rt.add_tree(-2 - i, 0)
+    s = rt.invoke("ap_scan", {"radius": 40})
+    chests = [e for e in s["entities"] if e["type"] == "container"]
+    assert len(chests) == 30 and [e["unit_number"] for e in chests] == list(range(100, 130))
+    assert s["entities"][-1]["name"] == "stone-furnace"  # its own cap: not crowded out
+    assert s["entity_counts"] == {"container": 40, "furnace": 1}
+    assert s["trees"]["count"] == 15 and len(s["trees"]["nearest"]) == 10
+    assert [t["position"]["x"] for t in s["trees"]["nearest"]] == [-2 - i for i in range(10)]
+
+
+def test_scan_leaves_out_stumps_and_items_on_ground_unless_asked(rt):
+    rt.add_entity(name="tree-07-stump", type="corpse", x=2, y=0)
+    rt.add_entity(name="item-on-ground", type="item-entity", x=3, y=0)
+    rt.add_entity(name="wooden-chest", type="container", x=4, y=0, unit_number=7)
+    s = rt.invoke("ap_scan", {"radius": 10})
+    assert [e["name"] for e in s["entities"]] == ["wooden-chest"]
+    assert s["entity_counts"] == {"container": 1}
+    s = rt.invoke("ap_scan", {"radius": 10, "types": ["corpse", "item-entity"]})
+    assert [e["name"] for e in s["entities"]] == ["tree-07-stump", "item-on-ground"]
+    assert s["types"] == ["corpse", "item-entity"]
+    # only what was asked: no resources / trees / rocks keys
+    assert "resources" not in s and "trees" not in s and "rocks" not in s
+
+
+def test_scan_types_filter(rt):
+    rt.add_tree(2, 0)
+    rt.add_entity(name="wooden-chest", type="container", x=4, y=0, unit_number=7)
+    rt.add_entity(name="stone-furnace", type="furnace", x=5, y=0, unit_number=8)
+    s = rt.invoke("ap_scan", {"radius": 10, "types": ["furnace", "tree"]})
+    assert [e["name"] for e in s["entities"]] == ["stone-furnace"]
+    assert s["trees"]["count"] == 1 and "rocks" not in s and "resources" not in s
+
+
+@pytest.mark.parametrize("types", [[], "furnace", {"a": "furnace"}, [1], [""],
+                                   ["no-such-type"], ["furnace"] * 33])
+def test_scan_bad_types(rt, types):
+    out = rt.invoke("ap_scan", {"radius": 10, "types": types})
+    assert out["ok"] is False and out["error"] == "bad_args", out
+
+
+def test_scan_stays_under_8_kb_and_says_truncated(rt):
+    # 25 types x 30 entities each (~750 listed) would be ~70 KB
+    protos = rt.lua.globals().prototypes.entity
+    for t in range(25):
+        name = f"thing-{t}"
+        protos[name] = rt.lua.table_from({"type": f"type-{t}"})
+        for i in range(30):
+            rt.add_entity(name=name, type=f"type-{t}", x=1 + i, y=t, unit_number=1000 + t * 100 + i)
+    for i in range(30):
+        rt.add_tree(-1 - i, -1)
+    s = rt.m.invoke("ap_scan", '{"radius": 64}')
+    import json
+    size = len(json.dumps(s, separators=(",", ":")))
+    assert size <= 8192, size
+    assert s["truncated"] is True
+    # the farthest went first: what is listed is nearer than anything dropped
+    listed = [e["distance"] for e in s["entities"]] + \
+             [t["distance"] for t in s["trees"]["nearest"]]
+    assert len(s["entities"]) > 50 and max(listed) < 30
+    assert s["entity_counts"]["type-0"] == 30 and s["trees"]["count"] == 30
 
 
 def test_scan_radius_is_clamped_to_64(rt):
     rt.add_tree(70, 0)
-    assert rt.invoke("ap_scan", {"radius": 100})["entities"] in ([], {})
-    assert len(rt.invoke("ap_scan", {})["entities"]) == 0  # default 32
+    assert rt.invoke("ap_scan", {"radius": 100})["trees"]["count"] == 0
+    rt.add_tree(60, 0)
+    assert rt.invoke("ap_scan", {"radius": 100})["trees"]["count"] == 1
+    assert rt.invoke("ap_scan", {})["trees"]["count"] == 0  # default 32
     for bad in (0, -1, "5"):
         assert rt.invoke("ap_scan", {"radius": bad})["error"] == "bad_args"
 

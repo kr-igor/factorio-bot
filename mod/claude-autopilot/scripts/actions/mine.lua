@@ -4,7 +4,7 @@
 -- by position and name, as scan reports them; the nearest entity of that name within 0.5 tiles
 -- of (x, y) is the target. Buildings are not minable in this stage (bad_args).
 --
--- Every tick, while the target stays in reach (can_reach_entity, checked before anything is set:
+-- Every tick, while the target stays in reach (honesty.reach_mine, checked before anything is set:
 -- out of reach ends `blocked`/`out_of_reach` and changes nothing):
 --   * select exactly the target: assign `selected`, else try update_selected_entity at the
 --     target's position and at points inside its selection box. update_selected_entity can pick
@@ -21,6 +21,7 @@
 -- Report: {gained = {item = count}, target = {name, position}, ticks}.
 
 local geom = require("scripts.geom")
+local honesty = require("scripts.honesty")
 
 local mine = {interrupt_on = {"damaged"}}
 
@@ -99,24 +100,6 @@ local function total(t)
   return n
 end
 
--- Distance from p to the nearest point of box.
-local function box_distance(p, box)
-  local lt, rb = box.left_top, box.right_bottom
-  local dx = math.max(lt.x - p.x, 0, p.x - rb.x)
-  local dy = math.max(lt.y - p.y, 0, p.y - rb.y)
-  return math.sqrt(dx * dx + dy * dy)
-end
-
--- The game's own reach check; for resource tiles also the (shorter) resource reach.
-local function in_reach(c, target)
-  if not c.can_reach_entity(target) then return false end
-  if target.type == "resource" then
-    local box = target.bounding_box or target.selection_box
-    return box_distance(c.position, box) <= c.resource_reach_distance
-  end
-  return true
-end
-
 function mine.start(ctx, args)
   local target, why = find_target(ctx, args)
   if target == nil then return {error = "bad_args", detail = why} end
@@ -140,7 +123,7 @@ function mine.start(ctx, args)
   local products = product_names(target)
   slot.product = products[1]
   slot.before = counts(ctx.character, products)
-  if not in_reach(ctx.character, target) then
+  if not honesty.reach_mine(ctx.character, target) then
     return {status = "blocked", reason = "out_of_reach"}
   end
 end
@@ -182,7 +165,7 @@ function mine.tick(ctx)
     if total(got) > 0 then return {status = "finished"} end
     return {status = "interrupted", reason = "target_gone"}
   end
-  if not in_reach(c, target) then return {status = "blocked", reason = "out_of_reach"} end
+  if not honesty.reach_mine(c, target) then return {status = "blocked", reason = "out_of_reach"} end
   if not select_target(c, target) then return {status = "blocked", reason = "cannot_select"} end
   slot.mining = true
   c.mining_state = {mining = true, position = target.position}

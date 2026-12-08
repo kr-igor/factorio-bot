@@ -90,31 +90,205 @@ function observe.self(player, character)
 end
 
 observe.MAX_RADIUS = 64
-observe.MAX_ENTITIES = 200
+observe.PER_TYPE_CAP = 30   -- non-resource entities listed per type
+observe.NEAREST_N = 10      -- trees / rocks listed (the rest only counted)
+observe.MAX_PATCHES = 20    -- resource patches listed
+observe.MAX_BYTES = 8000    -- the JSON reply stays under ~8 KB
+observe.MAX_TYPES = 32      -- entries in a scan's `types` filter
+-- Left out unless `types` asks for them: stumps and other corpses, items lying on the ground.
+observe.HIDDEN_TYPES = {corpse = true, ["item-entity"] = true}
 
--- Entities within `radius` tiles of `centre` (a LuaEntity: the character), nearest first, the
--- centre itself left out. radius is clamped to MAX_RADIUS; at most MAX_ENTITIES are listed
--- (`truncated` = true and `total` say when more were found).
-function observe.scan(centre, radius)
-  if radius > observe.MAX_RADIUS then radius = observe.MAX_RADIUS end
-  local p = centre.position
-  local found = {}
-  for _, e in pairs(centre.surface.find_entities_filtered{position = p, radius = radius}) do
-    if e.valid and e ~= centre then
-      found[#found + 1] = {e = e, d = geom.distance(p, e.position)}
+local function r2(v) return math.floor(v * 100 + 0.5) / 100 end
+local function r1(v) return math.floor(v * 10 + 0.5) / 10 end
+local function pos_of(p) return {x = r2(p.x), y = r2(p.y)} end
+
+local known_types = nil
+
+-- The entity types the game knows (for validating `types`); nil when it can't tell.
+function observe.known_entity_types()
+  if known_types == nil then
+    local ok, protos = pcall(function() return prototypes.entity end)
+    if not ok or protos == nil then return nil end
+    known_types = {}
+    for _, p in pairs(protos) do known_types[p.type] = true end
+  end
+  return known_types
+end
+
+-- Resource tiles -> patches: tiles of one resource name connected through edges or corners.
+local function patches_of(tiles_by_name, dist)
+  local patches = {}
+  for name, tiles in pairs(tiles_by_name) do
+    local seen = {}
+    for key, t in pairs(tiles) do
+      if not seen[key] then
+        seen[key] = true
+        local patch = {name = name, tiles = 0, amount = 0, minx = t.tx, miny = t.ty,
+                       maxx = t.tx, maxy = t.ty, nearest_d = nil, nearest = nil}
+        local stack = {t}
+        while #stack > 0 do
+          local cur = table.remove(stack)
+          patch.tiles = patch.tiles + 1
+          patch.amount = patch.amount + (cur.amount or 0)
+          if cur.tx < patch.minx then patch.minx = cur.tx end
+          if cur.ty < patch.miny then patch.miny = cur.ty end
+          if cur.tx > patch.maxx then patch.maxx = cur.tx end
+          if cur.ty > patch.maxy then patch.maxy = cur.ty end
+          if patch.nearest_d == nil or cur.d < patch.nearest_d then
+            patch.nearest_d, patch.nearest = cur.d, cur.position
+          end
+          for dx = -1, 1 do
+            for dy = -1, 1 do
+              local k = (cur.tx + dx) .. "," .. (cur.ty + dy)
+              local n = tiles[k]
+              if n and not seen[k] then
+                seen[k] = true
+                stack[#stack + 1] = n
+              end
+            end
+          end
+        end
+        patches[#patches + 1] = patch
+      end
     end
   end
+  table.sort(patches, function(a, b) return a.nearest_d < b.nearest_d end)
+  local out = {}
+  for _, p in ipairs(patches) do
+    out[#out + 1] = {
+      name = p.name, tiles = p.tiles, amount = p.amount,
+      bbox = {left_top = {x = p.minx, y = p.miny},
+              right_bottom = {x = p.maxx + 1, y = p.maxy + 1}},
+      nearest = {position = pos_of(p.nearest), distance = r1(p.nearest_d)},
+    }
+    dist[out[#out]] = p.nearest_d
+  end
+  return out
+end
+
+local function nearest_list(found, n, dist)
   table.sort(found, function(a, b) return a.d < b.d end)
   local out = {}
-  for i = 1, math.min(#found, observe.MAX_ENTITIES) do
+  for i = 1, math.min(#found, n) do
     local e = found[i].e
-    local item = {unit_number = e.unit_number, name = e.name, type = e.type,
-                  position = {x = e.position.x, y = e.position.y}}
-    if e.type == "resource" then item.amount = e.amount end
-    out[#out + 1] = item
+    out[#out + 1] = {name = e.name, position = pos_of(e.position), distance = r1(found[i].d)}
+    dist[out[#out]] = found[i].d
   end
-  return {entities = out, total = #found, truncated = #found > observe.MAX_ENTITIES or nil,
-          radius = radius, tick = game.tick}
+  return {count = #found, nearest = out}
+end
+
+local function json_size(t)
+  return #helpers.table_to_json(t)
+end
+
+-- Drop the farthest items across the scan's lists until the JSON fits in MAX_BYTES.
+-- dist: list item -> its unrounded distance (the farthest goes first).
+local function fit(out, dist)
+  local size = json_size(out)
+  if size <= observe.MAX_BYTES then return end
+  out.truncated = true
+  local lists = {}
+  for _, l in ipairs({out.entities, out.resources, out.trees and out.trees.nearest,
+                      out.rocks and out.rocks.nearest}) do
+    if l then lists[#lists + 1] = l end
+  end
+  size = json_size(out)
+  while size > observe.MAX_BYTES do
+    local items = 0
+    for _, l in ipairs(lists) do items = items + #l end
+    if items == 0 then return end
+    local per_item = size / items
+    local n = math.max(1, math.ceil((size - observe.MAX_BYTES) / per_item))
+    for _ = 1, n do
+      local far, far_d = nil, -1
+      for _, l in ipairs(lists) do
+        local last = l[#l]
+        if last and dist[last] > far_d then far, far_d = l, dist[last] end
+      end
+      if far == nil then break end
+      far[#far] = nil
+    end
+    size = json_size(out)
+  end
+end
+
+-- What is within `radius` tiles of `centre` (a LuaEntity: the character), the centre left out.
+-- `types` (optional list of entity types) limits the scan to those types, and is the way to ask
+-- for corpses (stumps) and items on the ground, which are otherwise left out.
+--   resources: patches {name, tiles, amount, bbox (tile edges), nearest {position, distance}},
+--              nearest first (only the part of a patch within the radius is counted);
+--   entities:  everything else, nearest first, at most PER_TYPE_CAP per type
+--              ({unit_number?, name, type, position, distance}); entity_counts has the total
+--              found per type, so a capped type shows how many there are;
+--   trees / rocks (simple-entity): {count, nearest = up to NEAREST_N {name, position, distance}}.
+-- radius is clamped to MAX_RADIUS. The JSON stays under MAX_BYTES: the farthest items are dropped
+-- and `truncated` = true says so.
+function observe.scan(centre, radius, types)
+  if radius > observe.MAX_RADIUS then radius = observe.MAX_RADIUS end
+  local p = centre.position
+  local filter = {position = p, radius = radius}
+  local wanted = nil
+  if types then
+    filter.type = types
+    wanted = {}
+    for _, t in ipairs(types) do wanted[t] = true end
+  end
+  local tiles_by_name, trees, rocks, by_type, counts = {}, {}, {}, {}, {}
+  local dist = {}
+  for _, e in pairs(centre.surface.find_entities_filtered(filter)) do
+    if e.valid and e ~= centre then
+      local t = e.type
+      local d = geom.distance(p, e.position)
+      if t == "resource" then
+        local tiles = tiles_by_name[e.name]
+        if tiles == nil then tiles = {}; tiles_by_name[e.name] = tiles end
+        local tx, ty = math.floor(e.position.x), math.floor(e.position.y)
+        tiles[tx .. "," .. ty] = {tx = tx, ty = ty, amount = e.amount, d = d,
+                                  position = {x = e.position.x, y = e.position.y}}
+      elseif t == "tree" then
+        trees[#trees + 1] = {e = e, d = d}
+      elseif t == "simple-entity" then
+        rocks[#rocks + 1] = {e = e, d = d}
+      elseif wanted or not observe.HIDDEN_TYPES[t] then
+        local l = by_type[t]
+        if l == nil then l = {}; by_type[t] = l end
+        l[#l + 1] = {e = e, d = d}
+        counts[t] = (counts[t] or 0) + 1
+      end
+    end
+  end
+
+  local entities = {}
+  for _, l in pairs(by_type) do
+    table.sort(l, function(a, b) return a.d < b.d end)
+    for i = 1, math.min(#l, observe.PER_TYPE_CAP) do entities[#entities + 1] = l[i] end
+  end
+  table.sort(entities, function(a, b) return a.d < b.d end)
+  for i, f in ipairs(entities) do
+    local e = f.e
+    entities[i] = {unit_number = e.unit_number, name = e.name, type = e.type,
+                   position = pos_of(e.position), distance = r1(f.d)}
+    dist[entities[i]] = f.d
+  end
+
+  local out = {radius = radius, tick = game.tick, position = pos_of(p),
+               entities = entities, entity_counts = counts}
+  if wanted == nil or wanted.resource then
+    local patches = patches_of(tiles_by_name, dist)
+    if #patches > observe.MAX_PATCHES then
+      out.resource_patches_total = #patches
+      for i = #patches, observe.MAX_PATCHES + 1, -1 do patches[i] = nil end
+    end
+    out.resources = patches
+  end
+  if wanted == nil or wanted.tree then out.trees = nearest_list(trees, observe.NEAREST_N, dist) end
+  if wanted == nil or wanted["simple-entity"] then
+    out.rocks = nearest_list(rocks, observe.NEAREST_N, dist)
+  end
+  if types then out.types = types end
+
+  fit(out, dist)
+  return out
 end
 
 return observe

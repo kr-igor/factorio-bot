@@ -78,6 +78,9 @@ one JSON line each:
   placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
   reach distances, item count; then (optionally) `remove_item` + `create_entity` with the build
   events seen (`docs/superpowers/specs/2026-12-08-placement-results.md`)
+- `dev_can_place {name, x, y, direction?, item?}` → claude-autopilot's `honesty.can_place` on the
+  test character (`result`: ok / no_item / out_of_reach / cannot_place, `detail`, snapped `position`)
+  next to the game's `character.can_place_entity` at the same spot; changes nothing
 - `dev_give {items, clear?}` (test character's inventory), `dev_at {x, y, radius?}` (tile and
   entities at a spot), `dev_spill {name, x, y}` (an item on the ground), `dev_find_offshore {x, y}`
   (shore spots where an offshore pump passes the manual check, per direction)

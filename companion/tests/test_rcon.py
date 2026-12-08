@@ -84,11 +84,11 @@ async def test_protocol_error_maps_to_game_error(fake_game, client):
 async def test_multi_packet_reply_is_reassembled(fake_game, client):
     fake_game.max_packet_body = 64  # force the scan reply over many packets
     fake_game.entities = [
-        {"unit_number": i, "name": "tree-01", "type": "tree", "position": {"x": i, "y": 0}}
-        for i in range(1, 40)
+        {"unit_number": i, "name": "wooden-chest", "type": "container", "position": {"x": i, "y": 0}}
+        for i in range(1, 31)
     ]
     reply = await call(client, "scan", {"radius": 64})
-    assert [e["unit_number"] for e in reply["entities"]] == list(range(1, 40))
+    assert [e["unit_number"] for e in reply["entities"]] == list(range(1, 31))
     # The connection is still in step: the next command gets its own reply.
     assert (await call(client, "poll", {}))["state"] == "idle"
 

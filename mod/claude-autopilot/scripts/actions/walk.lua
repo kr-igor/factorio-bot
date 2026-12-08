@@ -11,6 +11,9 @@
 -- blocked stuck (distance to the current waypoint not reduced by 0.1 tiles in 60 ticks: the
 -- character walks into something with walking still set, item 2b).
 -- Report: {position, distance_walked, ticks}.
+--
+-- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
+-- The walking_state it writes is item 1 of the audit list in scripts/honesty.lua.
 
 local geom = require("scripts.geom")
 

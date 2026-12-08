@@ -92,9 +92,13 @@ class FakeGame:
         self.alive = True
         self.inventory: dict[str, int] = {"wood": 0, "iron-plate": 8, "burner-mining-drill": 1}
         self.entities: list[dict] = [
+            # (real trees and rocks have no unit_number; scan leaves it out for them, and the
+            # fake's mine finds them by it)
             {"unit_number": 101, "name": "tree-01", "type": "tree", "position": {"x": 6, "y": 2}},
             {"unit_number": 102, "name": "big-rock", "type": "simple-entity",
              "position": {"x": -10, "y": 4}},
+            {"unit_number": 103, "name": "wooden-chest", "type": "container",
+             "position": {"x": 3, "y": -4}},
         ]
         self.active_mods = {"base": "2.0.77", "space-age": "2.0.77", "quality": "2.0.77",
                             "elevated-rails": "2.0.77", "claude-autopilot": "0.1.0"}
@@ -335,16 +339,56 @@ class FakeGame:
                 "reach": {"build": 10, "mine": 2.7, "resource": 2.7}, "tick": self.tick}
 
     def _cmd_scan(self, args: dict) -> dict:
+        """The mod's scan shape: resources as patches (simplified here: all tiles of one name are
+        one patch), trees / rocks counted with the nearest 10, other entities nearest first with
+        30 per type, corpses and items on the ground only when `types` asks for them."""
         radius = args.get("radius", 32)
         if not _num(radius) or radius <= 0 or radius > 64:
             raise _BadArgs("radius must be a number in (0, 64]")
+        types = args.get("types")
+        if types is not None and (not isinstance(types, list) or not 1 <= len(types) <= 32
+                                  or not all(isinstance(t, str) and t for t in types)):
+            raise _BadArgs("types must be a list of 1 to 32 entity types")
         px, py = self.position["x"], self.position["y"]
 
         def dist(e: dict) -> float:
             return math.hypot(e["position"]["x"] - px, e["position"]["y"] - py)
 
         found = sorted((e for e in self.entities if dist(e) <= radius), key=dist)
-        return {"entities": [dict(e) for e in found], "tick": self.tick}
+        if types is not None:
+            found = [e for e in found if e["type"] in types]
+        patches: dict[str, dict] = {}
+        trees, rocks, entities = [], [], []
+        counts: dict[str, int] = {}
+        for e in found:
+            d = round(dist(e), 1)
+            brief = {"name": e["name"], "position": dict(e["position"]), "distance": d}
+            if e["type"] == "resource":
+                p = patches.setdefault(e["name"], {
+                    "name": e["name"], "tiles": 0, "amount": 0,
+                    "nearest": {"position": dict(e["position"]), "distance": d}})
+                p["tiles"] += 1
+                p["amount"] += e.get("amount", 0)
+            elif e["type"] == "tree":
+                trees.append(brief)
+            elif e["type"] == "simple-entity":
+                rocks.append(brief)
+            elif types is not None or e["type"] not in ("corpse", "item-entity"):
+                counts[e["type"]] = counts.get(e["type"], 0) + 1
+                if counts[e["type"]] <= 30:
+                    entities.append({k: v for k, v in e.items() if k != "amount"}
+                                    | {"distance": d})
+        reply: dict[str, Any] = {"radius": radius, "position": dict(self.position),
+                                 "entities": entities, "entity_counts": counts, "tick": self.tick}
+        if types is None or "resource" in types:
+            reply["resources"] = list(patches.values())
+        if types is None or "tree" in types:
+            reply["trees"] = {"count": len(trees), "nearest": trees[:10]}
+        if types is None or "simple-entity" in types:
+            reply["rocks"] = {"count": len(rocks), "nearest": rocks[:10]}
+        if types is not None:
+            reply["types"] = types
+        return reply
 
     def _cmd_act(self, args: dict) -> dict:
         cid = self._str_arg(args, "command_id")

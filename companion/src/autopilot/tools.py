@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
@@ -36,6 +37,8 @@ ACTION_TOOLS = ("walk_to", "mine", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
+MAX_SCAN_TYPES = 32
+ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -184,7 +187,16 @@ class FactorioServer(MCPServer):
         if not _is_int(radius) or not 1 <= radius <= MAX_SCAN_RADIUS:
             raise ArgError("bad_args", f"radius must be an integer from 1 to {MAX_SCAN_RADIUS}, "
                            f"got {radius!r}")
-        return self._ok(await self.game.scan(radius))
+        types = args.get("types")
+        if types is not None:
+            if not isinstance(types, list) or not 1 <= len(types) <= MAX_SCAN_TYPES:
+                raise ArgError("bad_args", f"types must be a list of 1 to {MAX_SCAN_TYPES} entity "
+                               f"types, e.g. [\"furnace\", \"container\"], got {types!r}")
+            for t in types:
+                if not isinstance(t, str) or not ENTITY_TYPE_RE.match(t):
+                    raise ArgError("bad_args", f"types must be entity type names like "
+                                   f"\"mining-drill\" (lowercase, dashes), got {t!r}")
+        return self._ok(await self.game.scan(radius, types))
 
     async def _walk_to(self, args: dict) -> dict:
         x, y = _number(args, "x"), _number(args, "y")
@@ -259,11 +271,29 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         distances (build, mine, resource) and the game tick. The game stays paused."""
         return dumps(await server.dispatch("observe_self", {}))
 
-    async def scan(radius: Annotated[int, Field(description="Tiles, 1 to 64.")] = 32) -> str:
-        """Entities around your character within `radius` tiles (trees and rocks included),
-        nearest first: unit_number (when it has one), name, type, position, amount (resources).
-        The game stays paused."""
-        return dumps(await server.dispatch("scan", {"radius": radius}))
+    async def scan(
+        radius: Annotated[int, Field(description="Tiles, 1 to 64.")] = 32,
+        types: Annotated[list[str] | None, Field(
+            description="Only these entity types, e.g. [\"furnace\", \"mining-drill\"] "
+                        "(\"resource\", \"tree\", \"simple-entity\" for rocks; \"corpse\" and "
+                        "\"item-entity\" (items on the ground) appear only when asked for).")]
+        = None,
+    ) -> str:
+        """What is around your character within `radius` tiles. The game stays paused.
+        - resources: ore patches, nearest first: {name, tiles, amount (total), bbox (tile edges
+          left_top / right_bottom), nearest {position, distance}} - only the part within the
+          radius is counted. Mine a resource at any tile of the patch (x, y and name).
+        - trees / rocks: {count, nearest: up to 10 {name, position, distance}}; mine them by
+          position and name.
+        - entities: everything else (buildings, characters, ...), nearest first, at most 30 per
+          type: {unit_number (when it has one), name, type, position, distance};
+          entity_counts gives the total found per type.
+        - truncated: true when the reply hit its size limit and the farthest items were left
+          out: use a smaller radius or `types`."""
+        args: dict[str, Any] = {"radius": radius}
+        if types is not None:
+            args["types"] = types
+        return dumps(await server.dispatch("scan", args))
 
     async def walk_to(x: Coord, y: Coord, why: Why) -> str:
         """Walk your character to (x, y) at normal walking speed, along a path the game finds.

@@ -5,6 +5,7 @@ local run = require("scripts.run")
 local gui = require("scripts.gui")
 local observe = require("scripts.observe")
 local runner = require("scripts.runner")
+local honesty = require("scripts.honesty")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -123,9 +124,26 @@ bridge.register("ap_scan", function(args)
   if type(radius) ~= "number" or radius ~= radius or radius <= 0 then
     bridge.fail("bad_args", "radius must be a positive number (at most 64)")
   end
+  local types = args.types
+  if types ~= nil then
+    if type(types) ~= "table" or #types == 0 or #types > observe.MAX_TYPES then
+      bridge.fail("bad_args", "types must be a list of 1 to " .. observe.MAX_TYPES ..
+                  " entity types, e.g. [\"furnace\", \"container\"]")
+    end
+    local n = 0
+    for _ in pairs(types) do n = n + 1 end
+    if n ~= #types then bridge.fail("bad_args", "types must be a list, not an object") end
+    local known = observe.known_entity_types()
+    for _, t in ipairs(types) do
+      if type(t) ~= "string" or t == "" then
+        bridge.fail("bad_args", "types must be entity type names (strings)")
+      end
+      if known and not known[t] then bridge.fail("bad_args", "unknown entity type " .. t) end
+    end
+  end
   local _, character = observed()
   if character == nil then bridge.fail("no_character", "the run's player has no character") end
-  return observe.scan(character, radius)
+  return observe.scan(character, radius, types)
 end)
 
 local function args_table(args)
@@ -175,5 +193,11 @@ if script.active_mods["autopilot-devtools"] then
     press_input = function(player_index) on_take_back_input(player_index) end,
     -- the GUI's Take back button (also works in `requested`, as the button does)
     take_back_button = function() return {ok = run.request_take_back()} end,
+    -- honesty.can_place on the test character, so in-game tests can compare it with the game.
+    can_place = function(item, name, x, y, direction)
+      local err, pos = honesty.can_place(storage.test_character, item, name, {x = x, y = y},
+                                         direction)
+      return {error = err and err.error, detail = err and err.detail, position = pos}
+    end,
   })
 end

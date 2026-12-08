@@ -65,8 +65,17 @@ class GameClient:
     async def observe_self(self) -> dict:
         return _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")
 
-    async def scan(self, radius: int) -> dict:
-        return _lists(await self._call(protocol.SCAN, {"radius": radius}), "entities")
+    async def scan(self, radius: int, types: list[str] | None = None) -> dict:
+        args: dict[str, Any] = {"radius": radius}
+        if types is not None:
+            args["types"] = types
+        reply = _lists(await self._call(protocol.SCAN, args), "entities", "resources")
+        if reply.get("entity_counts") == []:
+            reply["entity_counts"] = {}
+        for k in ("trees", "rocks"):
+            if isinstance(reply.get(k), dict):
+                _lists(reply[k], "nearest")
+        return reply
 
     async def act(self, kind: str, args: dict) -> str:
         """Start a command; returns its command id (GameError if the mod refuses it)."""
