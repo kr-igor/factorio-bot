@@ -31,15 +31,19 @@ ln -sfn "$REPO/spike/autopilot-spike" "$LINK"
 echo "Linked spike mod -> $LINK"
 
 [[ -f "$BACKUP" ]] || cp "$LIST" "$BACKUP"
-python3 - "$LIST" <<'EOF'
-import json, sys
-path = sys.argv[1]
+GAME_DATA="$HOME/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/data"
+python3 - "$LIST" "$GAME_DATA" <<'EOF'
+import json, os, sys
+path, game_data = sys.argv[1:]
 data = json.load(open(path))
-keep = {"base", "space-age", "quality", "elevated-rails", "autopilot-spike"}
+# Every mod shipped with the game (base, space-age, quality, elevated-rails, recycler in 2.1, ...)
+builtin = {d for d in os.listdir(game_data)
+           if d != "core" and os.path.isfile(os.path.join(game_data, d, "info.json"))}
+keep = builtin | {"autopilot-spike"}
 mods = data.setdefault("mods", [])
 names = {m["name"] for m in mods}
-if "autopilot-spike" not in names:
-    mods.append({"name": "autopilot-spike", "enabled": True})
+for name in sorted(keep - names):
+    mods.append({"name": name, "enabled": True})
 for m in mods:
     m["enabled"] = m["name"] in keep
 json.dump(data, open(path, "w"), indent=2)

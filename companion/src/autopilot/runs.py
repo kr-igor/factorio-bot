@@ -22,7 +22,7 @@ from autopilot.timeline import Timeline
 
 log = logging.getLogger(__name__)
 
-TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails"})
+TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails", "recycler"})  # built-in in 2.1
 OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
 _MAX_SUFFIX = 100
