@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Companion for the claude-autopilot Factorio mod: RCON bridge, MCP game tools, run lifecycle"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp",
+    "mcp>=2.3,<2.4",  # tools.py overrides MCPServer.call_tool; recheck on upgrade
     "lupa",
 ]
 
