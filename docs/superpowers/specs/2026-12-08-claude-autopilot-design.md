@@ -57,6 +57,8 @@ Why it exists:
   Claude chooses the goal breakdown, sites, what to build and whether to use a tool's output.
 - **Claude escaping the game.** Claude must have no way to touch the save, the mod's code, the
   filesystem or a shell during a run. Its only levers are the game tools.
+- **The mod's commands as a back door.** The mod's commands are registered as chat commands, so
+  any player could type them. They must refuse anything not coming from RCON.
 
 ## Constraints
 
@@ -143,9 +145,10 @@ Why it exists:
 
 1. The player starts the companion program, then hosts the save with RCON on.
 2. In game, the player types one or more objectives and presses **Take over**.
-3. The mod records the request; the companion sees it on its next poll, pauses the game,
-   and spawns Claude Code with the objective, a system prompt describing the rules and tools,
-   and the MCP config. A run directory is created for the timeline and notebook.
+3. The mod pauses the game on the same tick and records the request; the companion sees it
+   on its next poll and spawns Claude Code with the objective, a system prompt describing the rules and tools,
+   and the MCP config. A run directory is created for the timeline and notebook, and the run's
+   setup is recorded (see Timeline and score).
 4. Claude observes, plans, and issues commands (the turn loop below).
 5. The run ends when Claude declares the objective met (the companion verifies it where it can
    — e.g. production rate from production statistics), when Claude gives up, or when the player
@@ -157,37 +160,62 @@ Why it exists:
 
 - The game is paused (`game.tick_paused`) whenever Claude is thinking.
 - Observation tools run while paused and return immediately.
-- An action tool call: the companion sends the command, unpauses the game, and blocks the tool
-  call until the mod reports the command finished, blocked, interrupted, or timed out. The game
-  is paused again before the tool call returns its report.
+- An action tool call: the companion sends the command, the mod unpauses the game, and the tool
+  call blocks until the mod reports the command finished, blocked, interrupted, or timed out.
+  **The mod pauses the game itself, on the tick the command ends**; the companion's polling is
+  too slow to do it without extra ticks slipping by.
+- A tool call never blocks longer than a fixed real-time cap (a couple of minutes, kept under
+  Claude Code's MCP tool timeout, which is also raised). If a command is still running at the
+  cap, the mod pauses the game, and the call returns "still running" with progress so far;
+  Claude then calls `continue` to resume it, or gives a different command. Long `wait`s and the
+  objective check work the same way.
 - A report always says what the command achieved and what changed meanwhile that Claude would
   want to know (attacks, machines out of input, research finished, alerts).
-- Interrupts: the character taking damage, the player pressing Take back, a target entity
-  disappearing, inventory full, path blocked. Each stops the command and returns.
+- Interrupts: the character taking damage, the character dying, a building being attacked,
+  the player pressing Take back, a target entity disappearing, inventory full, path blocked.
+  Each command declares which interrupts stop it: a fight is not stopped by the first hit, for
+  example, but stops when health falls below a threshold Claude chose when giving the command.
+  Take back and death always stop every command.
 - A `wait` action lets game time pass (e.g. for research or a buffer to fill) until a condition
   or a time limit.
 
 ### Who's in control while Claude plays
 
-The player becomes a spectator whose camera follows the character, so their keys don't fight
-Claude's commands. Pressing Take back restores normal control immediately. How exactly this is
-done in the 2.0 API is left to the builder (see Open for the builder), but the requirements are:
-the character stays in the world with its inventory; player input cannot move it; player-only
-actions the action runner needs (e.g. building from the cursor, placing blueprints) still work
-honestly.
+The player stays attached to their character. That is what the real player paths need:
+placing from the cursor, and the character's walking, mining and shooting states all require it.
+The player watches through their normal view.
+
+- **The mod re-asserts the character's walking, mining and shooting states every tick** while a
+  command runs, because the game rewrites them from the attached player's real input each tick.
+- **The player's own input counts as Take back.** The mod listens for the movement, build, mine
+  and shoot keys through custom inputs linked to those game controls. Build events can't be used
+  for this, because they also fire for the mod's own building.
+- Pressing Take back (or any of those keys) cancels the current command cleanly, clears the
+  states the mod set, unpauses, and hands control back.
+- Placing with `create_entity` after removing the item and running the placement check is a
+  fallback, used only where no player-path API exists; each such place is listed in the honesty
+  module.
 
 ## Mod: what Claude can see
 
 Structured text (JSON), never screenshots. Starting set:
 
-- **Self:** position, health, inventory, cursor, crafting queue, reach distances, current
-  command, research state and queue.
+- **Self:** position, health, armour and equipment, gun and ammo, inventory, cursor, crafting
+  queue, reach distances, current command, research state and queue, alive or dead (and where
+  the corpse is).
+- **Since last report:** a list of events since Claude last looked: attacks on the character or
+  buildings, buildings destroyed, deaths, enemy expansion, research finished, alerts (no fuel,
+  no ammo, output full, power shortage), robots finished or failed building ghosts.
 - **Area scan:** entities and resources in a rectangle, compressed (runs of belts summarised,
   resource tiles as patches with amounts). Includes machine status: working, no input, output
   full, no power.
 - **Map overview:** charted resource patches, water, cliffs, enemy bases, the extent of the
   built factory.
-- **Entity detail:** one entity's recipe, inventories, circuit settings, status.
+- **Entity detail:** one entity's recipe, inventories, fuel, circuit settings, status.
+- **Power and pollution:** each electric network's production against demand and its
+  accumulators; the pollution cloud and whether it reaches enemy bases.
+- **Ghosts and robots:** outstanding ghosts, what is missing to build them, robot counts per
+  network.
 - **Production stats:** rates per item over a time window, from the force's statistics.
 - **Game data:** recipes, machines, items, technologies, planet properties, read from
   prototypes at runtime so Space Age and any other loaded mods are covered without hard-coding.
@@ -197,14 +225,24 @@ Structured text (JSON), never screenshots. Starting set:
 Every action tool takes a required `why` string, which goes to the timeline.
 
 - `walk_to(position)` — path from the game's pathfinder; driven with the character's walking
-  state at walking speed, tick by tick.
+  state at walking speed, tick by tick. Path requests are asynchronous and only finish while the
+  game runs, so the path is requested as part of the command, with the game running. The path is
+  built for units, and the character walks in eight directions, so the mod steers between
+  waypoints and detects being stuck (no progress for a short time), then reports it.
 - `mine(target, count?)` — resource tiles, trees, rocks, or picking up buildings; uses the
   character's mining state at the real mining speed; requires reach.
 - `craft(recipe, count)` — the real hand-crafting queue.
 - `place(item, position, direction)` — from the character's inventory, within reach, subject to
   the game's own placement check.
-- `place_ghosts(blueprint|entities, position)` — ghosts for construction robots, within the
-  range the player could place them (including the map view where the game allows it).
+- `place_line(item, from, to)` — belts, pipes, poles or walls in a line, the way a player
+  drags them, from inventory and within reach as the character walks along it.
+- `build_plan(plan)` — places a whole entity list (from a planning tool, or written by Claude) by
+  hand: walks within reach of each part, places from inventory in a sensible order, and stops on
+  a missing item or a blocked tile, reporting what was built and what is left. It is a sequence
+  of ordinary `walk_to` and `place` steps, and it is what makes hand-building a block take one
+  command instead of hundreds.
+- `place_ghosts(blueprint|entities, position)` — ghosts for construction robots. In 2.0 a player
+  in remote view can place ghosts anywhere on the charted map, so that is the rule.
 - `insert/take(entity, item, count)` — moving items between the character and an entity, within
   reach.
 - `configure(entity, …)` — recipe, filters, circuit conditions, limits, rotate.
@@ -212,19 +250,25 @@ Every action tool takes a required `why` string, which goes to the timeline.
 - `equip(item, slot)` — armour, guns, ammo and armour equipment, from the inventory, the way a
   player moves them into those slots.
 - `shoot(target | position)` — the character's own gun, at its real range, rate of fire and ammo
-  use, driven through the character's shooting state; needs a gun and ammo equipped. A long
+  use, driven through the character's shooting state; needs a gun and ammo equipped. The "shoot
+  enemies" state aims with the game's own targeting, exactly as it does for a player holding the
+  fire key, so the mod still picks no targets. A long
   form ("keep shooting enemies in range until none remain or ammo runs out") so a fight is one
   command, not one per shot.
 - Defences use the ordinary actions: turrets and walls with `place`/`place_ghosts`, ammo with
   `insert`.
 - `wait(condition | duration)`.
+- `continue()` — resumes a command that hit the real-time cap.
+- `loot_corpse()` — after dying and respawning, walk to the corpse and take its items back, as a
+  player would. Respawning itself is the game's own timer.
 - `cancel()`.
 
 **The honesty rule.** The action runner may only produce effects a player's input could produce,
 at the speed it would produce them. Every action checks reach, inventory and placement the way
 the game does for a player. This rule lives in one module of the mod so it can be read and
 audited in one place, and it has tests that try to break it (placing out of reach, placing
-without the item, mining faster than possible, crafting instantly).
+without the item, mining faster than possible, crafting instantly, shooting beyond range or
+without ammo, a player typing the mod's commands in chat).
 
 ## Companion program
 
@@ -234,8 +278,11 @@ OR-Tools / numerical libraries for the layout work.
 - RCON client; polls the mod for takeover/takeback requests a few times per second.
 - MCP server on localhost exposing the observation and action tools above, plus the planning
   tools and the notebook.
-- Spawns `claude -p` with an MCP config pointing at it and with every non-game tool disallowed;
-  kills it on Take back.
+- Spawns `claude -p` and kills it on Take back. Claude Code is isolated from everything but the
+  game: an empty working directory; its own config directory, so nothing from the player's own
+  Claude setup (instructions, hooks, skills, plugins, other MCP servers) loads; a strict MCP
+  config with only the companion's server; every built-in tool disabled (including subagents,
+  skills, web search, shell and file tools); and an allow-list of the game tools only.
 - **Notebook:** `notes_read` / `notes_write` MCP tools backed by a file in the run directory, so
   Claude can keep its plan, landmarks, and what it has built across a long session without file
   system access.
@@ -261,15 +308,21 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
 
 ## Timeline and score
 
+- **Run setup**, recorded at the start of every run: the seed and map settings read from the
+  live game by the mod (not trusted from what the player meant to start), game and mod versions,
+  Claude model id, Claude Code version, and a hash of the system prompt and tool definitions.
+  Two runs are only compared if their setup matches. Claude doesn't play the same way twice, so
+  a comparison means several runs per setup.
 - **Timeline:** a JSON Lines file per run. One entry per tool call: wall-clock time, game tick,
-  tool, arguments, `why`, result. Plus run start (objective, map seed, settings), Claude's
+  tool, arguments, `why`, result. Plus run start (objective and the setup above), Claude's
   notebook snapshots at intervals, and run end. Claude Code's own session transcript is saved
   next to it.
 - **Score** at the end of a run:
   - objective reached or not;
   - game time to reach it;
-  - footprint: tiles of the bounding area of buildings built for the objective, per unit of
-    output rate;
+  - footprint: tiles covered by every building Claude placed during the run, per unit of the
+    objective's output rate;
+  - deaths, and buildings lost to enemies;
   - raw resources spent on buildings;
   - number of actions and Claude turns.
   The score is for comparing runs, so its exact formula can change; the raw numbers are always
@@ -277,15 +330,23 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
 
 ## Milestones
 
+0. **Check the risky assumptions** in a throwaway mod on a client-hosted game with RCON:
+   do RCON commands run while the game is paused; do the walking and mining states the mod sets
+   hold against the attached player's input; does building from the cursor enforce reach; do
+   custom inputs linked to the movement keys fire; does headless Claude Code really load nothing
+   from the player's own setup. The answers may change parts of this design; if they do, the
+   design is updated before building on it.
 1. **Plumbing.** Mod + companion + Claude Code wired up; Take over / Take back; pause loop;
    self-state observation; `walk_to` and `mine`. Claude can walk to a tree and chop it, and the
    timeline shows it.
-2. **Hand play.** All hand actions and observations; the honesty rule's tests. Claude can
-   reach "automate iron plate smelting with burner drills".
-3. **Combat and defence.** `equip`, `shoot`, attack reports, turret ammo; honesty tests for
-   combat. Claude can clear a small nest near its base and keep a turret line supplied.
-4. **Planning tools.** Calculator, router, validator, then the layout generator. Claude can
-   reach "red science at N/min" with a compact build.
+2. **Hand play.** All hand actions, including `place_line` and `build_plan`, and observations;
+   the honesty rule's tests. Claude can reach "automate iron plate smelting with burner
+   drills".
+3. **Combat and defence.** `equip`, `shoot`, attack reports, death and corpse recovery,
+   turret ammo; honesty tests for combat. Claude can clear a small nest near its base and keep a turret line supplied.
+4. **Planning tools.** Calculator, router, validator, then the layout generator; their plans
+   are built by hand with `build_plan`. Claude can reach "red science at N/min" with a compact
+   build.
 5. **Robots and blueprints.** Ghost placement and construction robots.
 6. **Scores and comparison.** Score at run end; a simple way to compare two runs.
 7. Later: other planets, space platforms and vehicles.
@@ -329,21 +390,19 @@ Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts
   then Take over with the same objective continues the same run and notebook; a new objective
   starts a new run. An optional per-run budget (turns or wall-clock time) is a setting, off by
   default.
+- **Death.** Dying ends the current command and pauses the game; the report says where the
+  corpse is. It does not fail the run, but deaths are counted in the score.
 - **Vehicles** (car, tank, trains as transport the player rides) are left for later; nothing in
   defending a base requires them. Trains as part of the factory's logistics are just buildings
   and are allowed.
-- **Fidelity beats spectating.** The player stays attached to the character, so the mod can use
-  the real player build path (placing from the cursor, blueprints). The player watches, and any
-  manual movement or build input counts as Take back. Placing with `create_entity` after
-  removing the item and running the placement check is the fallback, used only where no
-  player-path API exists, and each such place is listed in the honesty module.
+- **Fidelity beats spectating.** The player stays attached to the character, and their own
+  input counts as Take back (see "Who's in control while Claude plays").
 
 ## Open for the builder
 
-- The exact 2.0 API calls for each action, and how to put the player in a spectating state
-  while the mod drives the character with player-only actions still available honestly.
-- Whether RCON commands are processed while `game.tick_paused` is set, and if not, a
-  workaround (e.g. single-step ticks).
+- The exact 2.0 API calls for each action. Notes: 2.0 uses `storage` (not `global`),
+  `helpers.table_to_json` / `helpers.write_file`, and replies to RCON with `rcon.print`.
+- Workarounds for whatever the assumption check in the first milestone turns up.
 - How observation output is compressed to keep Claude's context small.
 - The layout generator's algorithm.
 - The exact system prompt for Claude.
