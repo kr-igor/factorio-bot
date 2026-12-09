@@ -1146,13 +1146,19 @@ async def test_cancelled_call_yields_the_command(game, fake_game, live_run):
     fake_game.set_walk_outcome("running", None, ticks=None)
     task = asyncio.create_task(game.run_command("walk_to", {"x": 1, "y": 0}, cap_s=60,
                                                 poll_interval_s=0.02))
-    await asyncio.sleep(0.1)
+    async def until(cond, timeout_s=5.0):  # waits on state, not a fixed sleep (flaky under load)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while not cond():
+            assert loop.time() < deadline, "condition not reached"
+            await asyncio.sleep(0.01)
+
+    await until(lambda: len(fake_game.commands) == 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.1)
     (cmd,) = fake_game.commands.values()
-    assert cmd["status"] == "yielded" and fake_game.paused
+    await until(lambda: cmd["status"] == "yielded" and fake_game.paused)
 
 
 # ------------------------------------------------------------------ observations and notes
