@@ -76,8 +76,16 @@ one JSON line each:
   the test character's chunk whenever it enters another one (and on `dev_teleport`), as a
   client's character charts its surroundings (0 stops); `clear` forgets every mark first. The
   in-game tests' session and `e2e.py` chart 200 tiles around spawn with `follow = 2`; `dev_scene`
-  charts its own slot. `dev_charted {x1, y1, x2, y2}?` → what the game itself has charted
-  (`chunks`, `charted`, `requested`), without the marks.
+  charts its own slot. Map generation: the game generates the map around a player's character,
+  not around the player-less test character (past the ~224 tiles generated at map creation every
+  chunk stayed ungenerated and `walk_to` there was refused `no_path`; measured 2026-12-09). So
+  `dev_chart` generates every chunk it charts first (Claude's map never shows land that does not
+  exist yet), and `follow` also asks the game to generate `follow + 3` chunks around the
+  character whenever it enters another chunk. `dev_charted {x1, y1, x2, y2}?` → what the game
+  itself has charted (`chunks`, `charted`, `requested`), without the marks; with a box also
+  `box_chunks`, `generated`, `on_map` (Claude's map, marks included), `on_map_not_generated`.
+  The harness's ports can be moved with `AUTOPILOT_INGAME_RCON_PORT` / `AUTOPILOT_INGAME_GAME_PORT`
+  (with its own `AUTOPILOT_INGAME_DIR`) to run a second test server beside the default one.
 - `dev_state` → the test character's position, walking/mining state, `mining_progress`,
   `selected`, wood count
 - `dev_find {what=trees|water|open|shore_line, radius?, n?, length?, dry?, wet?}` → nearest trees

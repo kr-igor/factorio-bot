@@ -104,3 +104,63 @@ def test_pollution_hides_an_uncharted_spawner(h):
     assert r["spawners"]["count"] == 0 and r["polluted_chunks"] == 0 and r["total"] == 0
     assert r["chunks"] == 0 and r["uncharted_chunks"] > 0
     assert sp["spawner"]["name"] not in json.dumps(r)
+
+
+CHUNK = 32
+
+
+def chunk_box(x, y, r):
+    """The tile box of the (2r+1)^2 chunks around the chunk holding (x, y)."""
+    cx, cy = int(x // CHUNK), int(y // CHUNK)
+    return {"x1": (cx - r) * CHUNK, "y1": (cy - r) * CHUNK,
+            "x2": (cx + r + 1) * CHUNK, "y2": (cy + r + 1) * CHUNK}
+
+
+def test_session_chart_area_is_generated(h):
+    """dev_chart's ~200 tiles around spawn: every chunk on Claude's map is generated land."""
+    c = ok(h, "dev_charted", {"x1": -CHART_RADIUS, "y1": -CHART_RADIUS,
+                              "x2": CHART_RADIUS, "y2": CHART_RADIUS})
+    print("spawn area:", c)
+    assert c["box_chunks"] == c["generated"] == c["on_map"]
+    assert c["on_map_not_generated"] == 0
+
+
+@pytest.mark.parametrize("direction", [(1, 0), (0, -1)], ids=["east", "north"])
+def test_walks_far_from_spawn_through_generated_charted_land(h, direction):
+    """The player-less test character has no map generated around it (a player's character
+    does): past the land generated at map creation, walk_to was refused no_path. dev_chart's
+    follow generates the land ahead of it and charts only generated chunks, so walking in ~60-tile
+    steps to ~450 tiles from spawn finishes every step, through generated, charted chunks."""
+    dx, dy = direction
+    teleport(h, 0, 0)
+    start_run(h)
+    x, y = 0.0, 0.0
+    steps = 0
+    while abs(x) + abs(y) < 450:
+        tx, ty = x + 60 * dx, y + 60 * dy
+        cid = f"far{steps}"
+        act(h, cid, "walk_to", {"x": tx, "y": ty, "why": "walk far from spawn"})
+        s = wait_end(h, cid, 120)
+        assert s["status"] == "finished", (steps, (tx, ty), s)
+        at = s["report"]["position"]
+        assert abs(at["x"] - tx) + abs(at["y"] - ty) < 4, (at, (tx, ty))
+        x, y = at["x"], at["y"]
+        steps += 1
+        # the charted square around the character: generated, on the map
+        c = ok(h, "dev_charted", chunk_box(x, y, FOLLOW_CHUNKS))
+        assert c["box_chunks"] == c["generated"] == c["on_map"], (at, c)
+        assert c["on_map_not_generated"] == 0
+    print("walked", steps, "steps to", (x, y))
+    # the whole corridor from spawn: generated and charted, nothing charted that is not generated
+    lo_x, hi_x = min(0, x), max(0, x)
+    lo_y, hi_y = min(0, y), max(0, y)
+    w = FOLLOW_CHUNKS * CHUNK
+    c = ok(h, "dev_charted", {"x1": lo_x - w, "y1": lo_y - w, "x2": hi_x + w, "y2": hi_y + w})
+    print("corridor:", c)
+    assert c["generated"] == c["box_chunks"] and c["on_map_not_generated"] == 0
+    assert c["on_map"] == c["box_chunks"]
+    # and the land beyond the charted square is being generated ahead of the walk
+    ahead = ok(h, "dev_charted", chunk_box(x + dx * CHUNK * (FOLLOW_CHUNKS + 2),
+                                            y + dy * CHUNK * (FOLLOW_CHUNKS + 2), 0))
+    assert ahead["box_chunks"] == 1 and ahead["on_map"] == 0
+    teleport(h, 0, 0)

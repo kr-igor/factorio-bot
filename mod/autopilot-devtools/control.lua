@@ -1589,20 +1589,49 @@ end
 -- (force.chart, which a server with a player would do) and marks the same chunks in
 -- claude-autopilot's test interface (honesty.test_chart_mark), which is what the server's
 -- observations then see. Set-up only, never in a player's game.
+-- Map generation: the map is generated as a player's character moves (the land around it), but
+-- not around the player-less test character: past the land generated at map creation (about 224
+-- tiles around spawn on the test map) every chunk stays ungenerated, and walk_to there is refused
+-- no_path (measured on 2.1.25, 2026-12-09). So charting here never marks a chunk that is not
+-- generated (it generates it first), and following the character also asks for generation
+-- FOLLOW_GENERATE_AHEAD chunks beyond the charted square, as a player's character would.
 
 local CHUNK = 32
+-- chunks generated beyond the followed (charted) square, asynchronously, so the walk stays inside
+-- generated land however the character turns
+local FOLLOW_GENERATE_AHEAD = 3
+
+-- Generate (blocking) every chunk of [cx1..cx2] x [cy1..cy2] that is not generated yet; returns
+-- how many were requested.
+local function generate_chunks(surface, cx1, cy1, cx2, cy2)
+  local n = 0
+  for cx = cx1, cx2 do
+    for cy = cy1, cy2 do
+      if not surface.is_chunk_generated({cx, cy}) then
+        surface.request_to_generate_chunks({cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2}, 0)
+        n = n + 1
+      end
+    end
+  end
+  if n > 0 then surface.force_generate_chunk_requests() end
+  return n
+end
 
 chart_box = function(surface, x1, y1, x2, y2)
   local force = game.forces["player"]
-  pcall(function() force.chart(surface, {{x1, y1}, {x2, y2}}) end)
-  if not autopilot_interface() then return nil end
   local cx1, cy1 = math.floor(x1 / CHUNK), math.floor(y1 / CHUNK)
   local cx2, cy2 = math.ceil(x2 / CHUNK) - 1, math.ceil(y2 / CHUNK) - 1
+  -- Claude's map never shows land that does not exist yet
+  generate_chunks(surface, cx1, cy1, cx2, cy2)
+  pcall(function() force.chart(surface, {{x1, y1}, {x2, y2}}) end)
+  if not autopilot_interface() then return nil end
   return remote.call(AUTOPILOT, "chart", surface, cx1, cy1, cx2, cy2, false).marked
 end
 
 -- Chart `chunks` chunks around the test character's chunk (a client's character charts its
--- surroundings as it goes); only when its chunk changed, unless `force_now`.
+-- surroundings as it goes) and ask the game to generate FOLLOW_GENERATE_AHEAD chunks further
+-- (a player's character has the map generated around it); only when its chunk changed, unless
+-- `force_now`.
 follow_chart = function(force_now)
   local r = storage.dev_chart_follow
   local c = test_character()
@@ -1613,6 +1642,7 @@ follow_chart = function(force_now)
   storage.dev_chart_last = key
   chart_box(c.surface, (cx - r) * CHUNK, (cy - r) * CHUNK, (cx + r + 1) * CHUNK,
             (cy + r + 1) * CHUNK)
+  c.surface.request_to_generate_chunks(c.position, r + FOLLOW_GENERATE_AHEAD)
 end
 
 -- {x1, y1, x2, y2} (tiles) | {radius, x? = 0, y? = 0} (a square of that half-side): chart that
@@ -1659,7 +1689,8 @@ end
 
 -- {x1, y1, x2, y2}? (tiles; default every generated chunk): what the GAME has charted for the
 -- player force, without the marks above: {chunks (generated), charted, requested}. For the
--- measurement that the test server charts nothing by itself.
+-- measurement that the test server charts nothing by itself. With a box, also every chunk of it:
+-- {box_chunks, generated, on_map (Claude's map: the marks too), on_map_not_generated}.
 handlers.dev_charted = function(args)
   local s, f = game.surfaces["nauvis"], game.forces["player"]
   local box = nil
@@ -1675,7 +1706,25 @@ handlers.dev_charted = function(args)
       if f.is_chunk_requested_for_charting(s, c) then requested = requested + 1 end
     end
   end
-  return {chunks = n, charted = charted, requested = requested, tick = game.tick}
+  local out = {chunks = n, charted = charted, requested = requested, tick = game.tick}
+  if box and autopilot_interface() then
+    -- every chunk of the box: generated, on Claude's map (the game's charting or dev_chart's
+    -- marks), and on the map but not generated (never, since dev_chart generates first)
+    local total, gen, on_map, on_map_not_gen = 0, 0, 0, 0
+    for cx = box[1], box[3] do
+      for cy = box[2], box[4] do
+        total = total + 1
+        local g = s.is_chunk_generated({cx, cy})
+        local m = remote.call(AUTOPILOT, "chunk_charted", s, cx, cy).charted
+        if g then gen = gen + 1 end
+        if m then on_map = on_map + 1 end
+        if m and not g then on_map_not_gen = on_map_not_gen + 1 end
+      end
+    end
+    out.box_chunks, out.generated, out.on_map, out.on_map_not_generated =
+      total, gen, on_map, on_map_not_gen
+  end
+  return out
 end
 
 ------------------------------------------------------------------------------ hand-craft parity

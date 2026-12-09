@@ -46,8 +46,9 @@ BASE_DIR = Path(os.environ.get("AUTOPILOT_INGAME_DIR",
                                Path.home() / ".local/share/claude-autopilot/ingame"))
 
 RCON_HOST = "127.0.0.1"
-RCON_PORT = 27016
-GAME_PORT = 34198
+# Overridable to run a second test server beside the default one (its own AUTOPILOT_INGAME_DIR too).
+RCON_PORT = int(os.environ.get("AUTOPILOT_INGAME_RCON_PORT", 27016))
+GAME_PORT = int(os.environ.get("AUTOPILOT_INGAME_GAME_PORT", 34198))
 PLAYER_RCON_PORT, PLAYER_GAME_PORT = 27015, 34197  # never used by the harness
 # The test server's map seed: chosen in ingame/seeds.md (ores, coal, stone, trees near spawn, no
 # enemies within ~400 tiles, with ingame/map-gen-settings.json). Override with AUTOPILOT_MAP_SEED or `start --seed`.
