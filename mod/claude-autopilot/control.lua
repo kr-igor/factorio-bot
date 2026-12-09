@@ -208,12 +208,23 @@ end)
 
 -- {unit_number} or {x, y, name}: one entity in detail (observe.entity), as a player hovering over
 -- it or opening it sees it. Any entity within observe.MAX_RADIUS (64, scan's largest radius: about
--- what a player sees on screen) of the character, on its surface; inventories only for the
--- character's own force (a player can't open another force's buildings).
+-- what a player sees on screen) of the character, on its surface, that the force can see (its
+-- own, or in a charted chunk: honesty.visible); inventories only for the character's own force
+-- (a player can't open another force's buildings). An entity the force can't see gets the same
+-- answer as no entity at all, so the reply never tells what is in an uncharted chunk.
 bridge.register("ap_entity", function(args)
   local _, character = observed()
   if character == nil then bridge.fail("no_character", "the run's player has no character") end
   local e, why = targets.find({character = character}, args)
+  if e ~= nil and not honesty.visible(character.force, character.surface, e) then
+    if args.unit_number ~= nil then
+      why = "no entity with unit_number " .. args.unit_number .. " within " ..
+            observe.MAX_RADIUS .. " tiles of you"
+    else
+      why = "no " .. args.name .. " within 0.5 tiles of (" .. args.x .. ", " .. args.y .. ")"
+    end
+    e = nil
+  end
   if e == nil then bridge.fail("bad_args", why) end
   if e.surface ~= character.surface or
      geom.distance(character.position, e.position) > observe.MAX_RADIUS then
@@ -434,6 +445,13 @@ if script.active_mods["autopilot-devtools"] then
       local err, pos = honesty.can_place(storage.test_character, item, name, {x = x, y = y},
                                          direction)
       return {error = err and err.error, detail = err and err.detail, position = pos}
+    end,
+    -- The test server charts nothing (honesty.lua, "what the map shows"): dev_chart marks the
+    -- chunks cx1..cx2 x cy1..cy2 of `surface` charted for honesty.chunk_charted (clear = true
+    -- forgets the surface's marks first; with no chunks given it only clears). Returns
+    -- {marked = how many chunks are marked}.
+    chart = function(surface, cx1, cy1, cx2, cy2, clear)
+      return {marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)}
     end,
   })
 end

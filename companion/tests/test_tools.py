@@ -1375,6 +1375,21 @@ async def test_tiles_asks_in_64_tile_blocks_and_merges(game, live_run, fake_game
     assert "truncated" not in r and r["area"] == {"x1": 0, "y1": 0, "x2": 100, "y2": 70}
 
 
+async def test_tiles_merges_the_uncharted_chunks_of_every_block(game, live_run, fake_game):
+    def tiles(area):
+        # every block touches chunk (1, 1); each also has its own
+        own = [area["x1"] // 32 + 2, area["y1"] // 32]
+        return {"water": {}, "resources": {}, "obstacles": {}, "cliffs": {}, "entities": {},
+                "uncharted": [[1, 1], own], "uncharted_chunks": 2}
+    fake_game.tiles_fn = tiles
+    r = await game.tiles(0, 0, 128, 64)
+    assert r["uncharted"] == [[1, 1], [2, 0], [4, 0]] and r["uncharted_chunks"] == 3
+    fake_game.tiles_fn = lambda area: {"water": {}, "resources": {}, "obstacles": {},
+                                       "cliffs": {}, "entities": {}, "uncharted": {}}
+    r = await game.tiles(0, 0, 10, 10)
+    assert r["uncharted"] == [] and r["uncharted_chunks"] == 0
+
+
 async def test_tiles_splits_a_cut_block_into_quarters(game, live_run, fake_game):
     asked = []
 

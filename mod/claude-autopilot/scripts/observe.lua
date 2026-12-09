@@ -4,6 +4,10 @@
 -- (ap_area_status), the electric networks (ap_power), the pollution overlay (ap_pollution), the
 -- machines' production counters (ap_finished) and, for the planning tools, the terrain
 -- (ap_tiles). Reads only.
+--
+-- Claude sees only what its map shows (honesty.lua, "what the map shows"): every observation that
+-- reveals world content other than the force's own buildings keeps only what stands in chunks the
+-- run's force has charted, and counts what it left out only as uncharted_chunks.
 
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
@@ -227,10 +231,13 @@ end
 --              found per type, so a capped type shows how many there are;
 --   trees / rocks (simple-entity): {count, nearest = up to NEAREST_N {name, position, distance}}.
 -- radius is clamped to MAX_RADIUS. The JSON stays under MAX_BYTES: the farthest items are dropped
--- and `truncated` = true says so.
+-- and `truncated` = true says so. Only what the character's force can see (honesty.sight: its own
+-- buildings, anything else in a charted chunk); uncharted_chunks (when not 0) counts the chunks
+-- touching the circle that are not charted.
 function observe.scan(centre, radius, types)
   if radius > observe.MAX_RADIUS then radius = observe.MAX_RADIUS end
   local p = centre.position
+  local sight = honesty.sight(centre.force, centre.surface)
   local filter = {position = p, radius = radius}
   local wanted = nil
   if types then
@@ -241,7 +248,7 @@ function observe.scan(centre, radius, types)
   local tiles_by_name, trees, rocks, by_type, counts = {}, {}, {}, {}, {}
   local dist = {}
   for _, e in pairs(centre.surface.find_entities_filtered(filter)) do
-    if e.valid and e ~= centre then
+    if e.valid and e ~= centre and sight.entity(e) then
       local t = e.type
       local d = geom.distance(p, e.position)
       if t == "resource" then
@@ -291,6 +298,15 @@ function observe.scan(centre, radius, types)
     out.rocks = nearest_list(rocks, observe.NEAREST_N, dist)
   end
   if types then out.types = types end
+  local C = honesty.CHUNK
+  local hidden = honesty.charted_area(centre.force, centre.surface,
+    {x1 = p.x - radius, y1 = p.y - radius, x2 = p.x + radius, y2 = p.y + radius},
+    function(cx, cy)  -- the chunk's square touches the circle
+      local box = {left_top = {x = cx * C, y = cy * C},
+                   right_bottom = {x = cx * C + C, y = cy * C + C}}
+      return honesty.box_distance(p, box) <= radius
+    end, sight).uncharted
+  if hidden > 0 then out.uncharted_chunks = hidden end
 
   fit(out, dist)
   return out
@@ -1394,17 +1410,24 @@ end
 local function chunk_centre(c) return {x = c.x * 32 + 16, y = c.y * 32 + 16} end
 
 -- ap_pollution: the pollution overlay of the map around the force's spawn, within `radius` tiles
--- (chunk centres): polluted chunks (count, sum, the most polluted, the farthest from spawn), the
--- surface's total, the enemy spawners within the radius (count) and those standing in polluted
--- chunks (count, nearest), and `attacks` (events.lua's counters since the run started).
+-- (chunk centres), as the map shows it: charted chunks only (honesty.sight). Polluted chunks
+-- (count, sum, the most polluted, the farthest from spawn), `total` over every charted chunk of
+-- the surface, the enemy spawners in charted chunks within the radius (count) and those standing
+-- in polluted chunks (count, nearest), uncharted_chunks (generated chunks within the radius that
+-- are not charted: a count only), and `attacks` (events.lua's counters since the run started).
 function observe.pollution(force, surface, radius, attacks)
   local spawn = get(function() return force.get_spawn_position(surface) end) or {x = 0, y = 0}
+  local sight = honesty.sight(force, surface)
   local polluted, sum, farthest, most = 0, 0, nil, nil
-  local chunks = 0
+  local chunks, uncharted, total = 0, 0, 0
   for c in surface.get_chunks() do
     local centre = chunk_centre(c)
     local d = geom.distance(spawn, centre)
-    if d <= radius then
+    local seen = sight.charted(c.x, c.y)
+    if seen then total = total + surface.get_pollution(centre) end
+    if d <= radius and not seen then
+      uncharted = uncharted + 1
+    elseif d <= radius then
       chunks = chunks + 1
       local p = surface.get_pollution(centre)
       if p > 0 then
@@ -1417,8 +1440,11 @@ function observe.pollution(force, surface, radius, attacks)
       end
     end
   end
-  local spawners = surface.find_entities_filtered{type = "unit-spawner", position = spawn,
-                                                  radius = radius}
+  local spawners = {}
+  for _, s in pairs(surface.find_entities_filtered{type = "unit-spawner", position = spawn,
+                                                   radius = radius}) do
+    if s.valid and sight.entity(s) then spawners[#spawners + 1] = s end
+  end
   local in_polluted, nearest, nearest_any = 0, nil, nil
   for _, s in pairs(spawners) do
     local d = geom.distance(spawn, s.position)
@@ -1434,7 +1460,7 @@ function observe.pollution(force, surface, radius, attacks)
     end
   end
   local out = {radius = radius, spawn = pos_of(spawn), chunks = chunks,
-               total = r1(surface.get_total_pollution()),
+               uncharted_chunks = uncharted, total = r1(total),
                polluted_chunks = polluted, polluted_sum = r1(sum),
                spawners = {count = #spawners, polluted = in_polluted},
                attacks = attacks, tick = game.tick}
@@ -1554,17 +1580,25 @@ local TILES_SKIP = {character = true, corpse = true, ["character-corpse"] = true
 --   entities:  [{name, type, x, y, direction?, force?}] everything else (force only when not
 --              `force`), sorted by y, x. An entity whose box reaches into the area is listed, so
 --              neighbouring areas may both list it.
+--   uncharted_chunks / uncharted: how many chunks touching the area the force has not charted,
+--              and which ([[cx, cy], ...]: where the map is black, never what is there). Only
+--              what the force sees is listed (honesty.sight): tiles, resources, obstacles, cliffs
+--              and other forces' entities in charted chunks; the force's own buildings anywhere.
+--              An uncharted chunk is unknown ground, not free ground.
 -- Over MAX_BYTES: obstacles, then entities are cut from the end and `truncated` = true with
 -- entities_total / obstacles_total; ask for smaller areas (the companion splits them).
 function observe.tiles(force, surface, area)
   local box = {{area.x1, area.y1}, {area.x2, area.y2}}
+  local sight = honesty.sight(force, surface)
   local water = {}
   local function add_tiles(list)
     for _, t in pairs(list) do
-      local cells = water[t.name]
-      if cells == nil then cells = {}; water[t.name] = cells end
-      local x, y = math.floor(t.position.x), math.floor(t.position.y)
-      cells[x .. "," .. y] = {x = x, y = y}
+      if sight.position(t.position) then
+        local cells = water[t.name]
+        if cells == nil then cells = {}; water[t.name] = cells end
+        local x, y = math.floor(t.position.x), math.floor(t.position.y)
+        cells[x .. "," .. y] = {x = x, y = y}
+      end
     end
   end
   add_tiles(surface.find_tiles_filtered{area = box, collision_mask = {"water_tile"}})
@@ -1572,7 +1606,7 @@ function observe.tiles(force, surface, area)
   local res, obstacles, cliffs, ents = {}, {}, {}, {}
   local n_obstacles = 0
   for _, e in pairs(surface.find_entities_filtered{area = box}) do
-    if e.valid then
+    if e.valid and sight.entity(e) then
       local t, p = e.type, e.position
       if t == "resource" then
         local cells = res[e.name]
@@ -1620,6 +1654,10 @@ function observe.tiles(force, surface, area)
                water = water_out, resources = res_out, obstacles = obstacles, cliffs = cliffs,
                entities = ents, entities_total = #ents, obstacles_total = n_obstacles,
                tick = game.tick}
+  local hidden = honesty.charted_area(force, surface, area, nil, sight)
+  out.uncharted_chunks = hidden.uncharted
+  out.uncharted = {}
+  for i, c in ipairs(hidden.uncharted_list) do out.uncharted[i] = {c.x, c.y} end
   local size = json_size(out)
   if size > observe.MAX_BYTES then
     out.truncated = true

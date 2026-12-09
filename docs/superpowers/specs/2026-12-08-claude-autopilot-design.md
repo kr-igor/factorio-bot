@@ -270,6 +270,20 @@ audited in one place, and it has tests that try to break it (placing out of reac
 without the item, mining faster than possible, crafting instantly, shooting beyond range or
 without ammo, a player typing the mod's commands in chat).
 
+**Claude sees only what its map shows** (2026-12-08). A player knows the world only through the
+chunks its force has charted (the map, including the screen around the character) and its own
+buildings. Every observation that reveals world content other than the force's own buildings
+(scan, tiles, entity, pollution and its spawners, the pollution_at_spawner event) keeps only what
+stands in chunks the run's force has charted (`force.is_chunk_charted`), and reports what it left
+out only as a count of uncharted chunks (tiles also says which chunks: where the map is black,
+never what is there); an entity the force can't see gets the same answer as no entity. The
+force's own buildings are always visible (area status, power, finished). The rule lives in the
+honesty module (`honesty.sight` / `visible` / `charted_area`) and is part of the audit list's
+item R. The in-game test server charts nothing by itself (a dedicated server with no connected
+player: measured on 2.1.25, chart requests stay pending and the walking character charts
+nothing), so tests and end-to-end set-up chart through the dev-only `dev_chart` (~200 tiles
+around spawn, as a player's game starts, and a few chunks around the character as it moves).
+
 ## Companion program
 
 Language: **Python** (builder's call accepted by the designer): first-class MCP SDK, and

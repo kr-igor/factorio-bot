@@ -1093,6 +1093,14 @@ world.surface.get_chunks = function()
   end
 end
 rawset(world.force, "get_spawn_position", function() return { x = 0, y = 0 } end)
+-- The force's map: every chunk is charted except world.uncharted["cx,cy"] = true;
+-- world.chart_calls counts is_chunk_charted calls.
+world.uncharted, world.chart_calls = {}, 0
+rawset(world.force, "is_chunk_charted", function(surface, c)
+  world.chart_calls = world.chart_calls + 1
+  local cx, cy = c.x or c[1], c.y or c[2]
+  return not world.uncharted[cx .. "," .. cy]
+end)
 rawset(world.force, "is_enemy", function(other)
   return other ~= nil and other.name == "enemy"
 end)

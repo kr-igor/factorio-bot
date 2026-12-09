@@ -139,7 +139,13 @@
 --     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
 --     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
 --     and destroyed), the devtools mod (test-only, never active in a player's run). Changes
---     nothing in the world.
+--     nothing in the world. Read-only, but restricted to what the player could see: every
+--     observation that reveals world content other than the force's own buildings (scan,
+--     tiles, pollution and its spawners, entity, events' pollution_at_spawner) keeps only what
+--     stands in chunks the run's force has charted (honesty.sight / visible / charted_area
+--     below, "what the map shows") and counts the rest only as uncharted chunks; the force's own
+--     buildings are always visible (area_status, power, finished read only those).
+--     test_chart_mark below writes mod storage only (the test interface's charted marks).
 -- ==============================================================================
 
 local honesty = {}
@@ -853,6 +859,131 @@ function honesty.craft_shortfall(ctl, recipe, count)
   local out = {}
   for name, n in pairs(missing) do out[#out + 1] = {name = name, count = n} end
   table.sort(out, function(a, b) return a.name < b.name end)
+  return out
+end
+
+---------------------------------------------------------------------------- what the map shows
+-- Claude sees only what its map shows. A player knows the world only through the chunks its
+-- force has charted (the map; the screen around the character is charted too) and its own
+-- buildings. Every observation that reveals world content other than the force's own buildings
+-- (tiles, resources, trees, rocks, cliffs, other forces' entities, spawners, pollution) keeps
+-- only what stands in a chunk charted by the run's force (`force.is_chunk_charted(surface,
+-- chunk)`), and says how much it left out only as a count of uncharted chunks, never what is in
+-- them. The force's own buildings are always visible.
+--
+-- The test server (a dedicated server with no connected player) charts nothing at all: measured
+-- on 2.1.25, force.chart, chart_all and a powered radar leave every chunk "requested" and none
+-- charted, and the player-less test character charts nothing as it walks. So in-game tests mark
+-- chunks charted through the test interface (control.lua, only with autopilot-devtools active:
+-- dev_chart); `storage.test_chart` is read only then. A player's game never has it.
+
+honesty.CHUNK = 32
+
+function honesty.chunk_of(p)
+  return {x = math.floor(p.x / honesty.CHUNK), y = math.floor(p.y / honesty.CHUNK)}
+end
+
+local function surface_key(surface)
+  local ok, i = pcall(function() return surface.index end)
+  if ok and i ~= nil then return i end
+  return surface.name
+end
+
+local function test_charted(surface, cx, cy)
+  if not (script.active_mods or {})["autopilot-devtools"] then return false end
+  local t = storage.test_chart
+  local s = t and t[surface_key(surface)]
+  return s ~= nil and s[cx .. "," .. cy] == true
+end
+
+-- The test interface's marks (control.lua, only with autopilot-devtools): chunks cx1..cx2 x
+-- cy1..cy2 of `surface` count as charted; clear = true forgets the surface's marks first.
+-- Mod storage only, nothing in the world. Returns how many chunks of the surface are marked.
+function honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)
+  storage.test_chart = storage.test_chart or {}
+  local key = surface_key(surface)
+  if clear then storage.test_chart[key] = nil end
+  local set = storage.test_chart[key] or {}
+  storage.test_chart[key] = set
+  if cx1 ~= nil then
+    for cy = cy1, cy2 do
+      for cx = cx1, cx2 do set[cx .. "," .. cy] = true end
+    end
+  end
+  local n = 0
+  for _ in pairs(set) do n = n + 1 end
+  return n
+end
+
+-- Whether `force` has charted the chunk (cx, cy) of `surface`.
+function honesty.chunk_charted(force, surface, cx, cy)
+  local ok, v = pcall(function() return force.is_chunk_charted(surface, {x = cx, y = cy}) end)
+  if ok and v then return true end
+  return test_charted(surface, cx, cy)
+end
+
+local function same_force(a, b)
+  if a == nil or b == nil then return false end
+  if a == b then return true end
+  local ok, na = pcall(function() return a.name end)
+  local okb, nb = pcall(function() return b.name end)
+  return ok and okb and na ~= nil and na == nb
+end
+
+-- A sight: what `force` sees of `surface`, chunk lookups cached for one observation.
+--   sight.charted(cx, cy)   the chunk is charted
+--   sight.position(p)       p lies in a charted chunk
+--   sight.entity(e)         e is the force's own, or stands (its position) in a charted chunk
+function honesty.sight(force, surface)
+  local cache = {}
+  local s = {}
+  function s.charted(cx, cy)
+    local k = cx .. "," .. cy
+    local v = cache[k]
+    if v == nil then
+      v = honesty.chunk_charted(force, surface, cx, cy)
+      cache[k] = v
+    end
+    return v
+  end
+  function s.position(p)
+    return s.charted(math.floor(p.x / honesty.CHUNK), math.floor(p.y / honesty.CHUNK))
+  end
+  function s.entity(e)
+    if same_force(e.force, force) then return true end
+    return s.position(e.position)
+  end
+  return s
+end
+
+-- Whether `force` can see `what` (an entity or a position) on `surface`.
+function honesty.visible(force, surface, what)
+  local s = honesty.sight(force, surface)
+  if what.position ~= nil then return s.entity(what) end
+  return s.position(what)
+end
+
+-- The chunks touching `area` ({x1, y1, x2, y2}, right / bottom edges exclusive): charted (list
+-- of {x, y}), uncharted (count) and uncharted_list ({x, y} chunk positions: where the map is
+-- black, never what is there). `keep(cx, cy)` (optional) leaves out chunks it says no to.
+function honesty.charted_area(force, surface, area, keep, sight)
+  sight = sight or honesty.sight(force, surface)
+  local C = honesty.CHUNK
+  local cx1, cy1 = math.floor(area.x1 / C), math.floor(area.y1 / C)
+  local cx2, cy2 = math.ceil(area.x2 / C) - 1, math.ceil(area.y2 / C) - 1
+  local out = {charted = {}, uncharted = 0, uncharted_list = {}}
+  for cy = cy1, cy2 do
+    for cx = cx1, cx2 do
+      if keep == nil or keep(cx, cy) then
+        if sight.charted(cx, cy) then
+          out.charted[#out.charted + 1] = {x = cx, y = cy}
+        else
+          out.uncharted = out.uncharted + 1
+          out.uncharted_list[#out.uncharted_list + 1] = {x = cx, y = cy}
+        end
+      end
+    end
+  end
   return out
 end
 

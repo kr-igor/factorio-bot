@@ -767,7 +767,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
           position and name (they have no unit_number).
         - entities: everything else nearest first, at most 30 per type {unit_number, name, type,
           position, distance}; entity_counts has the totals per type.
-        - truncated: true when the reply hit its size limit: use a smaller radius or `types`."""
+        - truncated: true when the reply hit its size limit: use a smaller radius or `types`.
+        You see only what your map shows: anything but your own buildings only in chunks your
+        force has charted; uncharted_chunks counts the chunks in the radius you have not charted
+        (unknown land, not empty land)."""
         args: dict[str, Any] = {"radius": radius}
         if types is not None:
             args["types"] = types
@@ -1052,7 +1055,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         no_minable_resources, ...), recipe, crafting_progress, inventories (yours: fuel / input /
         output / chest), burner {burning, remaining_mj}, drop_position / drop_target (where a
         drill or inserter puts items, and what takes them), pickup_position (an inserter's),
-        mining_target, health.
+        mining_target, health. Only what your map shows (your buildings anywhere, anything else
+        in a charted chunk).
         Use it to find out why a machine is not working."""
         args = {"unit_number": unit_number, "x": x, "y": y, "name": name}
         return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
@@ -1132,10 +1136,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         radius: Annotated[int | None, Field(
             description="Tiles around your spawn, 1 to 2048 (default 512).")] = None,
     ) -> str:
-        """The map's pollution overlay around your spawn; no game time passes. total (the whole
-        surface), polluted_chunks and polluted_sum within the radius, most (the most polluted
-        chunk), farthest (the polluted chunk farthest from spawn: how far the cloud reaches),
-        spawners {count within the radius, polluted (standing in pollution: they will send
+        """The map's pollution overlay around your spawn, as your map shows it (charted chunks
+        only); no game time passes. total (every charted chunk), chunks / polluted_chunks /
+        polluted_sum within the radius, uncharted_chunks (within the radius, not charted: their
+        pollution and spawners are unknown), most (the most polluted chunk), farthest (the
+        polluted chunk farthest from spawn: how far the cloud reaches), spawners in charted
+        chunks {count within the radius, polluted (standing in pollution: they will send
         attacks), nearest, nearest_polluted}, attacks since the run began {hits, attacked,
         lost}. Game events attacked and pollution_at_spawner come by themselves."""
         args = {} if radius is None else {"radius": radius}

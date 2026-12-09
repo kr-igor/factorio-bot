@@ -32,4 +32,13 @@ def harness():
     if h._alive_pid("server") is None:
         pytest.fail("harness not running; start it with "
                     "`cd companion && uv run python ../ingame/harness.py start`")
+    # Claude sees only charted chunks and the test server charts nothing by itself: chart as a
+    # player's game does (~200 tiles around spawn) and around the test character wherever it
+    # goes (dev_teleport, walks). Set-up only (autopilot-devtools).
+    r = h.rcon("dev_chart", {"radius": CHART_RADIUS, "follow": FOLLOW_CHUNKS})
+    assert r.get("ok") is True, r
     return h
+
+
+CHART_RADIUS = 200
+FOLLOW_CHUNKS = 2

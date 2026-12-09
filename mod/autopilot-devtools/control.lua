@@ -168,6 +168,9 @@ end
 
 local function pos_of(p) return {x = p.x, y = p.y} end
 
+-- below (charting): chart an area / around the test character when it moved
+local chart_box, follow_chart
+
 -- {x, y}: teleport the test character to the nearest free spot.
 handlers.dev_teleport = function(args)
   local c = need_test_character()
@@ -176,6 +179,7 @@ handlers.dev_teleport = function(args)
   c.walking_state = {walking = false, direction = defines.direction.north}
   c.mining_state = {mining = false}
   c.teleport(pos)
+  follow_chart(false)
   return {position = pos_of(c.position)}
 end
 
@@ -1282,6 +1286,8 @@ local function new_scene(kind)
     for y = oy, oy + SCENE_SLOT - 1 do tiles[#tiles + 1] = {name = "landfill", position = {x, y}} end
   end
   s.set_tiles(tiles)
+  -- a player's factory stands where the player has been: its slot and a chunk around it charted
+  chart_box(s, ox - 32, oy - 32, ox + SCENE_SLOT + 32, oy + SCENE_SLOT + 32)
   storage.dev_scenes = storage.dev_scenes or {}
   local scene = {kind = kind, ox = ox, oy = oy, area = area}
   storage.dev_scenes[#storage.dev_scenes + 1] = scene
@@ -1460,8 +1466,106 @@ handlers.dev_run_ticks = function(args)
   game.tick_paused = false
   return {tick = game.tick, ["until"] = storage.dev_pause_at}
 end
+------------------------------------------------------------------------------ charting (set-up)
+-- The test server (no connected player) charts nothing: force.chart, chart_all and a powered
+-- radar leave every chunk only "requested", and the player-less test character charts nothing as
+-- it walks (measured on 2.1.25, 2026-12-08). claude-autopilot shows Claude only what the force has
+-- charted, so tests and e2e set-up chart through here: each call asks the game to chart
+-- (force.chart, which a server with a player would do) and marks the same chunks in
+-- claude-autopilot's test interface (honesty.test_chart_mark), which is what the server's
+-- observations then see. Set-up only, never in a player's game.
+
+local CHUNK = 32
+
+chart_box = function(surface, x1, y1, x2, y2)
+  local force = game.forces["player"]
+  pcall(function() force.chart(surface, {{x1, y1}, {x2, y2}}) end)
+  if not autopilot_interface() then return nil end
+  local cx1, cy1 = math.floor(x1 / CHUNK), math.floor(y1 / CHUNK)
+  local cx2, cy2 = math.ceil(x2 / CHUNK) - 1, math.ceil(y2 / CHUNK) - 1
+  return remote.call(AUTOPILOT, "chart", surface, cx1, cy1, cx2, cy2, false).marked
+end
+
+-- Chart `chunks` chunks around the test character's chunk (a client's character charts its
+-- surroundings as it goes); only when its chunk changed, unless `force_now`.
+follow_chart = function(force_now)
+  local r = storage.dev_chart_follow
+  local c = test_character()
+  if not r or not c then return end
+  local cx, cy = math.floor(c.position.x / CHUNK), math.floor(c.position.y / CHUNK)
+  local key = cx .. "," .. cy
+  if not force_now and storage.dev_chart_last == key then return end
+  storage.dev_chart_last = key
+  chart_box(c.surface, (cx - r) * CHUNK, (cy - r) * CHUNK, (cx + r + 1) * CHUNK,
+            (cy + r + 1) * CHUNK)
+end
+
+-- {x1, y1, x2, y2} (tiles) | {radius, x? = 0, y? = 0} (a square of that half-side): chart that
+-- area for the run's force. {follow = n}: from now on also chart n chunks around the test
+-- character's chunk whenever it enters another chunk (0 or false: stop). {clear = true}: forget
+-- every chunk charted through here first (and stop following unless follow is given). Returns
+-- {marked (chunks now counted as charted), follow}.
+handlers.dev_chart = function(args)
+  local surface = game.surfaces["nauvis"]
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  local marked = nil
+  if args.clear then
+    marked = remote.call(AUTOPILOT, "chart", surface, nil, nil, nil, nil, true).marked
+    storage.dev_chart_follow, storage.dev_chart_last = nil, nil
+  end
+  if args.x1 ~= nil then
+    local x1, y1 = tonumber(args.x1), tonumber(args.y1)
+    local x2, y2 = tonumber(args.x2), tonumber(args.y2)
+    if not (x1 and y1 and x2 and y2) or x2 <= x1 or y2 <= y1 then
+      return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2 (numbers)"}
+    end
+    marked = chart_box(surface, x1, y1, x2, y2)
+  elseif args.radius ~= nil then
+    local r = tonumber(args.radius)
+    if not r or r <= 0 then return {ok = false, error = "bad_args", detail = "radius > 0"} end
+    local x, y = tonumber(args.x) or 0, tonumber(args.y) or 0
+    marked = chart_box(surface, x - r, y - r, x + r, y + r)
+  end
+  if args.follow ~= nil then
+    local n = tonumber(args.follow)
+    if args.follow == false or n == 0 then
+      storage.dev_chart_follow = nil
+    elseif not n or n < 0 or n > 8 or n ~= math.floor(n) then
+      return {ok = false, error = "bad_args", detail = "follow: whole number of chunks 0..8"}
+    else
+      storage.dev_chart_follow = n
+      marked = nil
+      follow_chart(true)
+    end
+  end
+  if marked == nil then marked = remote.call(AUTOPILOT, "chart", surface).marked end
+  return {marked = marked, follow = storage.dev_chart_follow or 0}
+end
+
+-- {x1, y1, x2, y2}? (tiles; default every generated chunk): what the GAME has charted for the
+-- player force, without the marks above: {chunks (generated), charted, requested}. For the
+-- measurement that the test server charts nothing by itself.
+handlers.dev_charted = function(args)
+  local s, f = game.surfaces["nauvis"], game.forces["player"]
+  local box = nil
+  if args.x1 ~= nil then
+    box = {math.floor(args.x1 / CHUNK), math.floor(args.y1 / CHUNK),
+           math.ceil(args.x2 / CHUNK) - 1, math.ceil(args.y2 / CHUNK) - 1}
+  end
+  local n, charted, requested = 0, 0, 0
+  for c in s.get_chunks() do
+    if box == nil or (c.x >= box[1] and c.y >= box[2] and c.x <= box[3] and c.y <= box[4]) then
+      n = n + 1
+      if f.is_chunk_charted(s, c) then charted = charted + 1 end
+      if f.is_chunk_requested_for_charting(s, c) then requested = requested + 1 end
+    end
+  end
+  return {chunks = n, charted = charted, requested = requested, tick = game.tick}
+end
+
 script.on_event(defines.events.on_tick, function()
   measure_tick()
+  follow_chart(false)
   if storage.dev_tracking then
     local c = test_character()
     local t = storage.dev_track

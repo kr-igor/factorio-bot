@@ -11,6 +11,8 @@ test server (RCON 27016, the harness's password) with its runs under
 the take-back key go through autopilot-devtools (`dev_take_over` / `dev_press_input`) as the
 server has no player.
 
+- every scenario: dev_chart charts ~200 tiles around spawn and follows the test character (the
+  server charts nothing by itself; Claude sees only charted chunks).
 - chop: the test character is first moved (dev_teleport, set-up only) to ~15 tiles west of the
   nearest tree, so a default `scan` sees it. Objective "Walk to the nearest tree and chop it down".
   Capped: past --max-wall-s or --max-calls tool calls the script presses the take-back key.
@@ -47,6 +49,17 @@ IRON_OBJECTIVE = ("Automate iron plate smelting with burner drills: at least 2 b
 FREEPLAY_KIT = {"iron-plate": 8, "wood": 1, "pistol": 1, "firearm-magazine": 10,
                 "burner-mining-drill": 1, "stone-furnace": 1}
 WALK_LEN = 50
+# Claude sees only what its force has charted, and the test server charts nothing by itself (no
+# connected player; measured 2026-12-08). A player's game charts ~200 tiles around spawn at the
+# start (freeplay) and the screen around the character as it goes: dev_chart (set-up only) does
+# both, the latter as FOLLOW_CHUNKS chunks around the test character's chunk whenever it enters
+# another (an assumption, not measured on a client: it covers scan's 64-tile radius).
+START_CHART = 200
+FOLLOW_CHUNKS = 2
+
+
+def chart_like_a_client(h: Harness) -> dict:
+    return h.rcon("dev_chart", {"radius": START_CHART, "follow": FOLLOW_CHUNKS})
 
 
 def poll(h: Harness) -> dict:
@@ -221,6 +234,7 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
         if p["state"] != "idle":
             h.rcon("ap_end", {"run_id": p["run_id"], "reason": "e2e_cleanup"})
         extra_env: dict = {}
+        summary["chart"] = chart_like_a_client(h)
         if scenario == "chop":
             objective = CHOP_OBJECTIVE
             summary["setup"] = setup_chop(h)

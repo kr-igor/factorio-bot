@@ -68,6 +68,16 @@ one JSON line each:
   shoot key (take back while `running` and the player is the run's player)
 - `dev_take_back_button` → `{taken_back}`: the GUI's Take back button (works in `requested` too)
 - `dev_teleport {x, y}` → moves the **test character** to the nearest free spot (test set-up only)
+- `dev_chart {x1, y1, x2, y2 | radius, x?=0, y?=0; follow?; clear?}` → charts an area for the
+  player force (set-up only). Claude sees only charted chunks, and this server charts nothing by
+  itself (no connected player: `force.chart`, `chart_all` and a powered radar leave chunks only
+  requested, and the walking test character charts nothing; measured 2026-12-08), so each call
+  also marks the chunks in claude-autopilot's test interface. `follow = n` charts n chunks around
+  the test character's chunk whenever it enters another one (and on `dev_teleport`), as a
+  client's character charts its surroundings (0 stops); `clear` forgets every mark first. The
+  in-game tests' session and `e2e.py` chart 200 tiles around spawn with `follow = 2`; `dev_scene`
+  charts its own slot. `dev_charted {x1, y1, x2, y2}?` → what the game itself has charted
+  (`chunks`, `charted`, `requested`), without the marks.
 - `dev_state` → the test character's position, walking/mining state, `mining_progress`,
   `selected`, wood count
 - `dev_find {what=trees|water|open|shore_line, radius?, n?, length?, dry?, wet?}` → nearest trees

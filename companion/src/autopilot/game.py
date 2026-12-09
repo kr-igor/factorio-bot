@@ -185,9 +185,13 @@ class GameClient:
         it keeps each reply under its size limit) asked again in quarters, down to `min_side`.
         Merged: water / resources as rectangle lists per name (rectangles are not merged across
         blocks), obstacles per name, cliffs, entities (an entity reaching into two blocks is
-        listed once). `truncated` stays true only if a smallest block was still cut."""
+        listed once), uncharted (the chunks [cx, cy] the force has not charted: unknown ground,
+        never free ground; only the force's own buildings are listed there) and
+        uncharted_chunks (their count). `truncated` stays true only if a smallest block was
+        still cut."""
         out: dict[str, Any] = {"area": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "water": {},
-                               "resources": {}, "obstacles": {}, "cliffs": [], "entities": []}
+                               "resources": {}, "obstacles": {}, "cliffs": [], "entities": [],
+                               "uncharted": []}
         seen: set[tuple] = set()
         cut = False
 
@@ -201,6 +205,11 @@ class GameClient:
                         await block(*q)
                 return
             cut = cut or bool(r.get("truncated"))
+            for ch in r.get("uncharted") or []:
+                k = ("uncharted", *ch)
+                if k not in seen:
+                    seen.add(k)
+                    out["uncharted"].append(ch)
             for key in ("water", "resources"):
                 src = r.get(key)
                 if isinstance(src, dict):
@@ -230,6 +239,8 @@ class GameClient:
                 await block(bx, by, min(bx + TILES_SIDE, x2), min(by + TILES_SIDE, y2))
         if cut:
             out["truncated"] = True
+        out["uncharted"].sort()
+        out["uncharted_chunks"] = len(out["uncharted"])
         out["tick"] = self.last_tick
         return out
 

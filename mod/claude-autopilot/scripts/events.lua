@@ -29,12 +29,15 @@
 --                      recovered.
 --   pollution_at_spawner  the first time an enemy spawner's chunk holds pollution, checked every
 --                      SPAWNER_CHECK_TICKS: {name, unit_number, position, pollution, distance
---                      (from the force's spawn)}; once per spawner per run.
+--                      (from the force's spawn)}; once per spawner per run. Only spawners in
+--                      chunks the run's force has charted (honesty.sight: Claude sees only what
+--                      its map shows); one in an uncharted chunk is reported once it is charted.
 -- At most MAX events are kept; later ones are counted in `dropped` and reported with the list.
 -- ap_start clears the buffer and the counters (a new run starts with no old events).
 
 local run = require("scripts.run")
 local runner = require("scripts.runner")
+local honesty = require("scripts.honesty")
 
 local events = {}
 
@@ -266,8 +269,10 @@ local function check_spawners(character)
   local spawn = {x = 0, y = 0}
   local oks, sp = pcall(function() return force.get_spawn_position(surface) end)
   if oks and sp then spawn = sp end
+  local sight = honesty.sight(force, surface)
   for _, s in pairs(spawners or {}) do
-    if s.valid and s.unit_number and not d.spawners_polluted[s.unit_number] then
+    if s.valid and s.unit_number and not d.spawners_polluted[s.unit_number] and
+       sight.entity(s) then
       local okp, p = pcall(function() return surface.get_pollution(s.position) end)
       if okp and type(p) == "number" and p > 0 then
         d.spawners_polluted[s.unit_number] = true
