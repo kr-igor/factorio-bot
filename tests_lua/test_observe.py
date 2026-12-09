@@ -723,6 +723,9 @@ def test_tiles_water_resources_obstacles_cliffs_entities_as_rectangles(srt):
                   direction=rt.lua.globals().defines.direction.east,
                   force=rt.lua.table_from({"name": "neutral"}))
     rt.add_entity(name="tree-07-stump", type="corpse", x=13.5, y=1.5)
+    ug = rt.add_entity(name="underground-belt", type="underground-belt", x=14.5, y=9.5,
+                       unit_number=82, direction=rt.lua.globals().defines.direction.west)
+    ug.belt_to_ground_type = "output"
     r = rt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 16, "y2": 16})
     assert r["ok"] is True
     assert r["water"] == {"water": [[2, 2, 3, 2], [2, 4, 1, 1]], "deepwater": [[9, 9, 1, 1]],
@@ -733,8 +736,10 @@ def test_tiles_water_resources_obstacles_cliffs_entities_as_rectangles(srt):
     assert r["entities"] == [
         {"name": "stone-furnace", "type": "furnace", "x": 11, "y": 3},
         {"name": "burner-inserter", "type": "inserter", "x": 12.5, "y": 5.5,
-         "direction": "east", "force": "neutral"}]
-    assert r["entities_total"] == 2 and r["obstacles_total"] == 2 and "truncated" not in r
+         "direction": "east", "force": "neutral"},
+        {"name": "underground-belt", "type": "underground-belt", "x": 14.5, "y": 9.5,
+         "direction": "west", "belt_to_ground_type": "output"}]
+    assert r["entities_total"] == 3 and r["obstacles_total"] == 2 and "truncated" not in r
 
 
 def test_tiles_in_a_forest_are_cut_to_8_kb_and_say_so(srt):

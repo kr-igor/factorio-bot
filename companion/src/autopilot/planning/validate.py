@@ -20,8 +20,10 @@ Rules used (measured on 2.1.25, see geometry's docstring): collision = boxes ove
 fine); an offshore pump stands on land with the tile ahead and its two neighbours water; an
 inserter takes from what holds its pickup point and gives to what holds its drop point; a pole
 powers what its supply square overlaps, poles wire to poles within the shorter wire reach; an
-underground belt pairs with the next one of its name facing the same way within its max distance
-(the game makes the first one built the entrance: build the entrance first); a pipe-to-ground
+underground belt is an input or an output (`type`; without one, build_plan's rule: along each line
+the first is an input, the next within reach its output); `direction` is the way items travel for
+both ends; an input pairs with the first underground belt of its name ahead within its max
+distance when that is an output facing the same way (measured 2.1.25); a pipe-to-ground
 pairs with the next one along the axis facing back, at most 10 tiles apart (9 between).
 """
 from __future__ import annotations
@@ -143,6 +145,8 @@ class _World:
                  "ref": "world", "world": True}
             if e.get("force"):
                 p["force"] = e["force"]
+            if e.get("belt_to_ground_type") in ("input", "output"):
+                p["type"] = e["belt_to_ground_type"]
             p["tiles"] = g.footprint(gd, p)
             self.parts.append(p)
 
@@ -410,46 +414,87 @@ def _check_inserters(gd, plan_parts, occ, world, rep) -> dict:
 
 # ------------------------------------------------------------------ belts
 
-def _pair_undergrounds(gd: GameData, parts: list[dict], rep: _Report) -> dict[int, dict]:
-    """Entrance -> exit by the game's pairing (see the module docstring). Unpaired entrances
-    of the plan are reported."""
-    pairs: dict[int, dict] = {}
+def ug_types(gd: GameData, parts: list[dict]) -> None:
+    """Set p["ug"] ("input" / "output") on every underground belt part: its `type` when given
+    (the plan's or the world's), else build_plan's rule for one without: per name, direction and
+    line, in the order items travel, the first is an input and the next within the prototype's
+    max_underground_distance its output, then the next input."""
     lines: dict[tuple, list[dict]] = {}
     for p in parts:
         if _type(gd, p) != "underground-belt":
             continue
+        if p.get("type") in ("input", "output"):
+            p["ug"] = p["type"]
+            continue
         d = p["direction"]
         along = p["x"] if d in ("north", "south") else p["y"]
         lines.setdefault((p["name"], d, round(along, 3)), []).append(p)
-    for (name, d, _), lst in sorted(lines.items(), key=lambda kv: (kv[0][0], kv[0][1],
-                                                                    kv[0][2])):
+    for (name, d, _), lst in sorted(lines.items(), key=lambda kv: kv[0]):
         vx, vy = g.VECTORS[d]
         lst.sort(key=lambda p: p["x"] * vx + p["y"] * vy)
         reach = gd.entities[name].raw.get("max_underground_distance") or 0
         open_ = None
         for p in lst:
-            if open_ is None:
-                open_ = p
-                p["ug"] = "input"
-                continue
-            dist = (p["x"] - open_["x"]) * vx + (p["y"] - open_["y"]) * vy
-            if dist <= reach + g.EPS:
-                p["ug"] = "output"
-                pairs[id(open_)] = p
-                open_ = None
+            if open_ is not None and \
+                    (p["x"] - open_["x"]) * vx + (p["y"] - open_["y"]) * vy <= reach + g.EPS:
+                p["ug"], open_ = "output", None
             else:
-                _unpaired(open_, reach, rep)
-                open_ = p
-                p["ug"] = "input"
-        if open_ is not None:
-            _unpaired(open_, reach, rep)
+                p["ug"], open_ = "input", p
+
+
+def _pair_undergrounds(gd: GameData, parts: list[dict], rep: _Report) -> dict[int, dict]:
+    """Entrance -> exit by the game's pairing (measured 2.1.25 with create_entity{type}): an
+    input looks ahead (the way items travel) for the first underground belt of its name on its
+    line within max_underground_distance; that one is its exit only if it is an output facing
+    the same way; any other (an input, or one facing back) stops it unpaired. `direction` is the
+    way items travel for both ends. Unpaired entrances and exits of the plan are reported."""
+    ug_types(gd, parts)
+    pairs: dict[int, dict] = {}
+    lines: dict[tuple, list[dict]] = {}
+    for p in parts:
+        if _type(gd, p) != "underground-belt":
+            continue
+        horizontal = p["direction"] in ("east", "west")
+        along = p["y"] if horizontal else p["x"]
+        lines.setdefault((p["name"], horizontal, round(along, 3)), []).append(p)
+    paired_exits: set[int] = set()
+    for (name, _, _), lst in sorted(lines.items(), key=lambda kv: kv[0]):
+        reach = gd.entities[name].raw.get("max_underground_distance") or 0
+        for p in sorted(lst, key=lambda p: (p["x"], p["y"])):
+            if p.get("ug") != "input":
+                continue
+            vx, vy = g.VECTORS[p["direction"]]
+            ahead = [(d, q) for q in lst if q is not p
+                     for d in [(q["x"] - p["x"]) * vx + (q["y"] - p["y"]) * vy]
+                     if g.EPS < d <= reach + g.EPS]
+            if not ahead:
+                _unpaired(p, reach, rep)
+                continue
+            _, q = min(ahead, key=lambda dq: dq[0])
+            if q.get("ug") == "output" and q["direction"] == p["direction"] and \
+                    id(q) not in paired_exits:
+                pairs[id(p)] = q
+                paired_exits.add(id(q))
+            else:
+                _unpaired(p, reach, rep, q)
+        for q in lst:
+            if q.get("ug") == "output" and id(q) not in paired_exits and not q.get("world"):
+                rep.error("belt_underground_unpaired", q, f"an exit (output) with no entrance "
+                          f"of its kind facing {q['direction']} within {reach} tiles behind it.")
     return pairs
 
 
-def _unpaired(p: dict, reach: int, rep: _Report) -> None:
-    if not p.get("world"):
-        rep.error("belt_underground_unpaired", p, f"no exit of its kind facing {p['direction']} "
-                  f"within {reach} tiles ahead (at most {reach - 1} tiles between).")
+def _unpaired(p: dict, reach: int, rep: _Report, stop: dict | None = None) -> None:
+    if p.get("world"):
+        return
+    if stop is None:
+        rep.error("belt_underground_unpaired", p, f"no exit of its kind facing "
+                  f"{p['direction']} within {reach} tiles ahead (at most {reach - 1} tiles "
+                  "between).")
+    else:
+        rep.error("belt_underground_unpaired", p, f"the first underground belt of its kind "
+                  f"ahead is {_who(stop)}, an {stop.get('ug')} facing {stop['direction']}: it "
+                  f"takes the pair (an exit faces the way items travel, as its entrance).")
 
 
 def _belts(gd, plan_parts, world, occ, rep, stats) -> None:

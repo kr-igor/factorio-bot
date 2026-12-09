@@ -1194,6 +1194,49 @@ handlers.dev_measure_underground = function(args)
           gap_tiles = max_d - 1}
 end
 
+-- {}: how underground belts' ends work, for build_plan and the planning tools (Task 9). Each case
+-- is one row of a rig, built with create_entity (the fallback's call); immediate (no ticks).
+-- Reports per case each belt's belt_to_ground_type, direction and the x (relative to the row's
+-- first tile) of its underground neighbour (none when unpaired).
+handlers.dev_measure_underground_ends = function(args)
+  local rig = new_rig("underground_ends", {})
+  local E, W = defines.direction.east, defines.direction.west
+  local row = 0
+  local out = {id = rig.id}
+  local function case(key, specs, then_fn)
+    row = row + 1
+    local y = 1.5 + row * 2
+    local made = {}
+    for _, sp in ipairs(specs) do
+      made[#made + 1] = make(rig, sp[4] or "underground-belt", 2.5 + sp[1], y,
+                             {direction = sp[2], type = sp[3]})
+    end
+    if then_fn then then_fn(made) end
+    local res = {}
+    for i, e in ipairs(made) do
+      local n = e.underground_belt_neighbour
+      res[i] = {x = e.position.x - rig.ox - 2.5, type = e.belt_to_ground_type,
+                direction = DIR_NAMES[e.direction] or e.direction,
+                neighbour = n and (n.position.x - rig.ox - 2.5) or "none"}
+    end
+    out[key] = res
+  end
+  -- an input and an output both facing east (the way items travel), 3 apart
+  case("typed_east", {{0, E, "input"}, {3, E, "output"}})
+  -- the output built first
+  case("output_first", {{3, E, "output"}, {0, E, "input"}})
+  -- no type: what create_entity makes of the second
+  case("untyped", {{0, E}, {3, E}})
+  -- rotate() on a lone input
+  case("rotated", {{0, E, "input"}}, function(m) out.rotate_returned = m[1].rotate() end)
+  -- something of the same name between an input and its output
+  case("input_between", {{0, E, "input"}, {2, E, "input"}, {4, E, "output"}})
+  case("output_back_between", {{0, E, "input"}, {2, W, "output"}, {4, E, "output"}})
+  case("other_tier_between", {{0, E, "input"}, {2, E, "input", "fast-underground-belt"},
+                              {4, E, "output"}})
+  return out
+end
+
 local function item_count(e)
   return e and e.valid and e.get_item_count() or 0
 end
@@ -1316,7 +1359,9 @@ end
 --   power:      water from an infinity pipe, a boiler with `coal` (default 1) coal, one steam
 --               engine, a small pole and 3 assembling machines 1 on iron-gear-wheel with 200
 --               plates each;
---   furnace:    a stone furnace with 20 coal and 50 iron ore, smelting.
+--   furnace:    a stone furnace with 20 coal and 50 iron ore, smelting;
+--   route_belt: a belt fed iron plates, an empty trunk belt across the slot and a burner
+--               inserter into a chest: the ends of a belt route to build (start, goal).
 -- Returns the slot's area and the entities that matter, by role.
 handlers.dev_scene = function(args)
   local kind = args.kind
@@ -1366,6 +1411,26 @@ handlers.dev_scene = function(args)
     out.pole, out.boiler, out.engine, out.assemblers =
       brief_of(pole), brief_of(boiler), brief_of(engine), ams
     out.network = pole.electric_network_id
+  elseif kind == "route_belt" then
+    -- iron plates from a loader onto a belt running east that ends at x 5 (the route starts on
+    -- x 6, row 24); a trunk belt running south through the whole slot at x 20 (empty); a
+    -- burner inserter (fuelled) at x 34 taking from x 33 into a wooden chest at x 35: the
+    -- route ends on x 33, row 24, facing east
+    scene = new_scene(kind)
+    local src = put(scene, "infinity-chest", 1.5, 24.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 2.5, 24.5, {direction = E, type = "output"})
+    for x = 3, 5 do put(scene, "transport-belt", x + 0.5, 24.5, {direction = E}) end
+    for y = 0, SCENE_SLOT - 1 do
+      put(scene, "transport-belt", 20.5, y + 0.5, {direction = defines.direction.south})
+    end
+    local ins = put(scene, "burner-inserter", 34.5, 24.5, {direction = defines.direction.west})
+    ins.get_fuel_inventory().insert{name = "coal", count = 5}
+    local chest = put(scene, "wooden-chest", 35.5, 24.5)
+    out.start = {x = scene.ox + 6.5, y = scene.oy + 24.5, direction = "east"}
+    out.goal = {x = scene.ox + 33.5, y = scene.oy + 24.5, direction = "east"}
+    out.trunk_x = scene.ox + 20.5
+    out.chest = brief_of(chest)
   elseif kind == "furnace" then
     scene = new_scene(kind)
     local f = put(scene, "stone-furnace", 4, 4)
@@ -1374,7 +1439,7 @@ handlers.dev_scene = function(args)
     out.furnace = brief_of(f)
   else
     return {ok = false, error = "bad_args",
-            detail = "kind must be no_gears, full_chest, power or furnace"}
+            detail = "kind must be no_gears, full_chest, power, route_belt or furnace"}
   end
   out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
   return out

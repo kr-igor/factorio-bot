@@ -1038,8 +1038,13 @@ world.surface = {
   create_entity = function(spec)
     world.creates[#world.creates + 1] = copy(spec)
     if world.create_returns_nil then return nil end
-    return world.build(spec.name, spec.position, spec.direction or 0, spec.fast_replace,
-                       spec.character, spec.raise_built and "script_raised_built" or nil)
+    -- an underground belt: the type asked for; none -> an input (measured 2.1.25)
+    local ug_type = spec.type or "input"
+    world.next_ug_type = ug_type
+    local e = world.build(spec.name, spec.position, spec.direction or 0, spec.fast_replace,
+                          spec.character, spec.raise_built and "script_raised_built" or nil)
+    world.next_ug_type = nil
+    return e
   end,
   find_entity = function(name, position)
     for _, e in ipairs(world.entities) do
@@ -1174,6 +1179,8 @@ function world.build(name, pos, dir, fast_replace, character, event)
   local e = world.add_entity({ name = name, type = proto.type, x = pos.x, y = pos.y,
                                direction = dir, unit_number = world.next_unit,
                                half = cb.right_bottom.x })
+  -- underground belts: create_entity's type, or an input (the fake cursor build)
+  if proto.type == "underground-belt" then e.belt_to_ground_type = world.next_ug_type or "input" end
   if event then
     world.built_events[#world.built_events + 1] = { event = event, entity = e }
     -- the game raises the build event inside the call (synchronously)
@@ -1289,6 +1296,7 @@ prototypes = { entity = {
   ["item-on-ground"] = proto("item-entity", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
   ["character"] = proto("character", 1, 1, { -0.2, -0.2 }, { 0.2, 0.2 }),
   ["pipe"] = proto("pipe", 1, 1, { -0.29, -0.29 }, { 0.29, 0.29 }),
+  ["underground-belt"] = proto("underground-belt", 1, 1, { -0.4, -0.4 }, { 0.4, 0.4 }),
   ["stone-wall"] = proto("wall", 1, 1, { -0.29, -0.29 }, { 0.29, 0.29 }),
   ["small-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
   ["medium-electric-pole"] = proto("electric-pole", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 }),
@@ -1300,6 +1308,7 @@ prototypes.entity["pipe-to-ground"].fluidbox_prototypes = { { pipe_connections =
   { connection_type = "normal", direction = 0 },
   { connection_type = "underground", direction = 8, max_underground_distance = 10 } } } }
 prototypes.entity["pipe"].fluidbox_prototypes = { { pipe_connections = {} } }
+prototypes.entity["underground-belt"].max_underground_distance = 5  -- as on 2.1.25
 -- LuaEntityPrototype.get_max_wire_distance(quality?) as on 2.1.25
 for name, d in pairs({ ["small-electric-pole"] = 7.5, ["medium-electric-pole"] = 9 }) do
   prototypes.entity[name].get_max_wire_distance = function() return d end
@@ -1331,7 +1340,8 @@ prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
 prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
 for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",
                      "boiler", "offshore-pump", "fast-transport-belt", "pipe", "stone-wall",
-                     "small-electric-pole", "medium-electric-pole", "pipe-to-ground" }) do
+                     "small-electric-pole", "medium-electric-pole", "pipe-to-ground",
+                     "underground-belt" }) do
   local ep = prototypes.entity[n]
   prototypes.item[n] = { name = n, stack_size = (n:find("belt") and 100) or 50, place_result = ep }
   ep.items_to_place_this = { { name = n, count = 1 } }

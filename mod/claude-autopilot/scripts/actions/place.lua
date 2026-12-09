@@ -1,5 +1,13 @@
--- place {item, x, y, direction?, entity?}: build one item from the character's inventory, as a
--- player's click does: instant (the player path needs one game tick, see Timing below).
+-- place {item, x, y, direction?, entity?, type?}: build one item from the character's inventory,
+-- as a player's click does: instant (the player path needs one game tick, see Timing below).
+--
+-- type ("input" | "output", underground belts only): which end of a pair it is. `direction` is the
+-- way items travel for both ends (measured 2.1.25 with create_entity{type}: an input and an output
+-- both facing east pair when the output is east of the input; built output first, they pair too,
+-- so the order does not matter). The cursor can't choose the end (build_from_cursor has no type;
+-- a player's build picks it from what is already there), so an underground belt with a type
+-- always takes the checked fallback below (create_entity{type}). Without a type the game
+-- decides: on the player path by what is there, on the fallback create_entity makes an input.
 --
 -- Checks first, in the placement decision's order (honesty.can_place;
 -- docs/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
@@ -16,7 +24,8 @@
 --             on_built_entity, sets last_user and the undo entry itself.
 --   fallback  no player (the test server), the map is open (remote view: the player's own
 --             inventory reads nil), or the cursor holds something that can't be put back exactly
---             (a blueprint or other item with data; or it couldn't be emptied):
+--             (a blueprint or other item with data; or it couldn't be emptied), or an
+--             underground belt with a type:
 --             surface.create_entity{raise_built = true, fast_replace when an entity of the same
 --             fast_replaceable_group is at the spot, character = c} (the replaced entity's item
 --             goes back to the character, as for a player); nil -> cannot_place with nothing
@@ -29,9 +38,9 @@
 -- game is paused until the command is accepted: ticks = 1. The fallback builds at once: ticks = 0.
 -- Either way the entity is looked up at the snapped position afterwards; not there -> blocked /
 -- cannot_place.
--- Report: {entity = {name, position, direction, unit_number}, path, path_reason?, picked_up?,
--- left_on_ground?, replaced?, cursor_restored? (player path), ticks = 0}; when blocked: {detail,
--- position}.
+-- Report: {entity = {name, position, direction, unit_number, type? (underground belts)}, path,
+-- path_reason?, picked_up?, left_on_ground?, replaced?, cursor_restored? (player path), ticks =
+-- 0}; when blocked: {detail, position}.
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
@@ -78,6 +87,10 @@ local function parse(args)
   if not (targets.finite(args.x) and targets.finite(args.y)) then
     return nil, "x and y (numbers) are required"
   end
+  if args.type ~= nil and args.type ~= "input" and args.type ~= "output" then
+    return nil, "type must be input or output (an underground belt's end), got " ..
+                tostring(args.type)
+  end
   local direction = defines.direction.north
   if args.direction ~= nil then
     direction = type(args.direction) == "string" and direction_of(args.direction) or nil
@@ -98,12 +111,23 @@ local function parse(args)
     end
     entity = args.entity
   end
+  if args.type ~= nil then
+    local proto = lookup("entity", entity)
+    if proto == nil or proto.type ~= "underground-belt" then
+      return nil, "type (input / output) is for underground belts, not " .. entity
+    end
+  end
   return item, entity, direction
 end
 
 local function brief(e)
-  return {name = e.name, position = {x = e.position.x, y = e.position.y},
-          direction = direction_name(e.direction), unit_number = e.unit_number}
+  local out = {name = e.name, position = {x = e.position.x, y = e.position.y},
+               direction = direction_name(e.direction), unit_number = e.unit_number}
+  if e.type == "underground-belt" then
+    local ok, t = pcall(function() return e.belt_to_ground_type end)
+    if ok then out.type = t end
+  end
+  return out
 end
 
 local function empty(t)
@@ -246,6 +270,7 @@ end
 local function build(ctx, player_ok)
   local c, slot = ctx.character, ctx.slot
   local item, name, direction, pos = slot.req.item, slot.req.name, slot.req.direction, slot.pos
+  local ug_type = slot.req.type
   local _, box = honesty.snap(name, pos, direction)
   local old = honesty.fast_replace_target(c, name, pos, direction)
   local old_brief = old and brief(old) or nil
@@ -277,7 +302,7 @@ local function build(ctx, player_ok)
     report.path_reason = path_refusal
     entity = events.own_build(function()
       return surface.create_entity{name = name, position = pos, direction = direction,  -- audit: 4
-                                   force = c.force, raise_built = true,
+                                   force = c.force, raise_built = true, type = ug_type,
                                    fast_replace = old ~= nil, character = c}
     end)
     if entity == nil then
@@ -297,6 +322,10 @@ local function build(ctx, player_ok)
                    ") after the build")
   end
   report.entity = brief(entity)
+  if ug_type ~= nil and report.entity.type ~= ug_type then
+    return blocked(slot, "cannot_place", name .. " was built as an " ..
+                   tostring(report.entity.type) .. ", not the " .. ug_type .. " asked for")
+  end
   if old_brief then report.replaced = old_brief end
   return {status = "finished"}
 end
@@ -311,11 +340,15 @@ function place.start(ctx, args)
   if item == nil then return {error = "bad_args", detail = name} end
   local slot = ctx.slot
   slot.report = {item = item}
-  slot.req = {item = item, name = name, direction = direction, x = args.x, y = args.y}
+  slot.req = {item = item, name = name, direction = direction, x = args.x, y = args.y,
+              type = args.type}
   local refused = check(ctx)
   if refused and refused.error == "bad_args" then return refused end
   if refused then return blocked(slot, refused.error, refused.detail) end
   slot.path_refusal = player_path_refusal(ctx)
+  if slot.path_refusal == nil and args.type ~= nil then
+    slot.path_refusal = "an underground belt's input / output can't be chosen from the cursor"
+  end
   if slot.path_refusal == nil then
     slot.pending = true
     return nil

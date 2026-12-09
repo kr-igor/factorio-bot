@@ -166,6 +166,10 @@ def test_partial_with_nothing_affordable_blocks_at_once(rt):
     ({"entities": [{"name": "stone-furnace", "x": 1, "y": 1}] * 301}, "too many"),
     ({"lines": [{"item": "transport-belt", "from": {"x": 0, "y": 0},
                  "to": {"x": 3, "y": 3}}]}, "lines[1]: the line must be straight"),
+    ({"entities": [{"name": "underground-belt", "x": 1, "y": 1, "type": "in"}]},
+     "entities[1]: type must be input or output"),
+    ({"entities": [{"name": "stone-furnace", "x": 1, "y": 1, "type": "input"}]},
+     "entities[1]: type (input / output) is for underground belts"),
 ])
 def test_bad_args_change_nothing(rt, args, says):
     give(rt, "stone-furnace", 400)
@@ -392,3 +396,61 @@ def test_pipe_line_end_beside_a_planned_fluid_holder_stays_plain(rt):
     assert s["status"] == "finished", s
     seg = s["report"]["lines"][0]["segments"]
     assert seg[0]["kind"] == "pipe" and seg[0]["reason"] == "end_connects_sideways"
+
+
+# ------------------------------------------------------------------ underground belts
+
+def ug_built(r):
+    return sorted((b["index"], b["position"]["x"], b["position"]["y"], b["direction"], b["type"])
+                  for b in r["built"])
+
+
+def test_underground_types_are_built_as_given_exit_first_too(rt):
+    """type picks the end; direction is the way items travel for both. The exit is nearer the
+    character, so it is built first: with its type that is fine (measured: order doesn't
+    matter for create_entity{type})."""
+    give(rt, "underground-belt", 2)
+    plan(rt, entities=[{"name": "underground-belt", "x": 9.5, "y": 0.5, "direction": "west",
+                        "type": "input"},
+                       {"name": "underground-belt", "x": 5.5, "y": 0.5, "direction": "west",
+                        "type": "output"}])
+    drive(rt)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert [o["index"] for o in r["order"]] == [2, 1]  # the exit first (nearest)
+    assert ug_built(r) == [(1, 9.5, 0.5, "west", "input"), (2, 5.5, 0.5, "west", "output")]
+    creates = rt.world.creates
+    assert [creates[i].type for i in (1, 2)] == ["output", "input"]
+
+
+def test_underground_without_type_gets_one_by_the_validators_pairing(rt):
+    give(rt, "underground-belt", 5)
+    plan(rt, entities=[
+        {"name": "underground-belt", "x": 7.5, "y": 2.5, "direction": "east"},   # output of 1
+        {"name": "underground-belt", "x": 2.5, "y": 2.5, "direction": "east"},   # input
+        {"name": "underground-belt", "x": 8.5, "y": 2.5, "direction": "east"},   # next input
+        {"name": "underground-belt", "x": 14.5, "y": 2.5, "direction": "east"},  # 6 on: unpaired
+        {"name": "underground-belt", "x": 2.5, "y": 4.5, "direction": "north"},  # alone: input
+    ])
+    drive(rt)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    types = {b["index"]: b["type"] for b in s["report"]["built"]}
+    assert types == {1: "output", 2: "input", 3: "input", 4: "input", 5: "input"}
+
+
+def test_typed_underground_takes_the_fallback_with_a_player_attached(rt):
+    rt.world.attach_player(rt.player, rt.character)
+    give(rt, "underground-belt", 1)
+    give(rt, "transport-belt", 1)
+    plan(rt, entities=[{"name": "underground-belt", "x": 2.5, "y": 2.5, "direction": "east",
+                        "type": "output"},
+                       {"name": "transport-belt", "x": 3.5, "y": 2.5, "direction": "east"}])
+    drive(rt)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    assert s["report"]["path"] == {"player": 1, "fallback": 1}
+    assert len(rt.player.builds) == 1  # the belt only
+    assert {b["name"]: b.get("type") for b in s["report"]["built"]} == {
+        "underground-belt": "output", "transport-belt": None}

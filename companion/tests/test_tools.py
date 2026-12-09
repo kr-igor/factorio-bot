@@ -19,7 +19,8 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "pl
              "area_status", "power", "pollution", "finished",
              "continue_command", "cancel",
              "notes_read", "notes_write", "calc_rates", "calc_research",
-             "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates"}
+             "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
+             "route"}
 
 
 def _tool_calls(run):

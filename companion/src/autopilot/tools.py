@@ -32,7 +32,7 @@ from pydantic import Field
 from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient, _lists, error_result
-from autopilot.planning import flow, geometry, rates, validate
+from autopilot.planning import flow, geometry, rates, route, validate
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -48,7 +48,7 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
-                  "plan_footprint", "plan_check", "plan_rates")
+                  "plan_footprint", "plan_check", "plan_rates", "route")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -87,9 +87,10 @@ MAX_POLLUTION_RADIUS = 2048
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
-PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
+PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
 PLANNING_ENTITY_KEYS = PLAN_ENTITY_KEYS + ("recipe",)  # planning tools: the plan format's recipe
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
+UG_TYPES = ("input", "output")  # an underground belt's end
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
 MCP_TOOL_TIMEOUT_S = 600
@@ -249,6 +250,11 @@ def _plan_entity(i: int, e: Any, keys: tuple[str, ...] = PLAN_ENTITY_KEYS) -> di
         if not isinstance(e["item"], str) or not PROTOTYPE_NAME_RE.match(e["item"]):
             raise ArgError("bad_args", f"{where}: item must be an item name, got {e['item']!r}")
         out["item"] = e["item"]
+    if _given(e, "type"):
+        if e["type"] not in UG_TYPES:
+            raise ArgError("bad_args", f"{where}: type must be input or output (an underground "
+                           f"belt's end), got {e['type']!r}")
+        out["type"] = e["type"]
     if "recipe" in keys and _given(e, "recipe"):
         if not isinstance(e["recipe"], str) or not PROTOTYPE_NAME_RE.match(e["recipe"]):
             raise ArgError("bad_args", f"{where}: recipe must be a recipe name, got "
@@ -356,6 +362,7 @@ class FactorioServer(MCPServer):
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
             "plan_check": self._plan_check, "plan_rates": self._plan_rates,
+            "route": self._route,
         }
         self._gamedata: GameData | None = None
         tools = []
@@ -1117,6 +1124,55 @@ class FactorioServer(MCPServer):
             result["stats"]["world_truncated"] = True
         return {"status": "ok", **_fit(result)}
 
+    async def _route(self, args: dict) -> dict:
+        kind = args.get("kind")
+        if kind not in ("belt", "pipe"):
+            raise ArgError("bad_args", f"kind must be belt or pipe, got {kind!r}")
+        ends = {}
+        for key in ("start", "goal"):
+            p = args.get(key)
+            if not isinstance(p, dict) or set(p) - {"x", "y", "direction"} or \
+                    not _is_number(p.get("x")) or not _is_number(p.get("y")):
+                raise ArgError("bad_args", f"{key} must be {{x, y, direction?}} (numbers; "
+                               f"direction north / east / south / west), got {p!r}")
+            if _given(p, "direction") and p["direction"] not in DIRECTIONS:
+                raise ArgError("bad_args", f"{key}.direction must be one of "
+                               f"{', '.join(DIRECTIONS)}, got {p['direction']!r}")
+            ends[key] = p
+        tier = args.get("tier")
+        if tier is not None and (not isinstance(tier, str) or not PROTOTYPE_NAME_RE.match(tier)):
+            raise ArgError("bad_args", f"tier must be an entity name, got {tier!r}")
+        ore = args.get("ore", "avoid")
+        if ore not in ("avoid", "allow"):
+            raise ArgError("bad_args", f"ore must be avoid or allow, got {ore!r}")
+        avoid = self._plan_arg({"plan": args["avoid"]}) if _given(args, "avoid") else None
+        margin = route.MARGIN
+        box = {"x1": math.floor(min(ends["start"]["x"], ends["goal"]["x"])) - margin,
+               "y1": math.floor(min(ends["start"]["y"], ends["goal"]["y"])) - margin,
+               "x2": math.floor(max(ends["start"]["x"], ends["goal"]["x"])) + margin + 1,
+               "y2": math.floor(max(ends["start"]["y"], ends["goal"]["y"])) + margin + 1}
+        if box["x2"] - box["x1"] > MAX_CHECK_SIDE or box["y2"] - box["y1"] > MAX_CHECK_SIDE:
+            raise ArgError("bad_args", f"start and goal are too far apart to route at once (the "
+                           f"ground is read for at most {MAX_CHECK_SIDE} tiles per side, "
+                           f"{margin} around them): route it in parts")
+        gd = await self.gamedata()
+        world = await self.game.tiles(box["x1"], box["y1"], box["x2"], box["y2"])
+        try:
+            result = route.route(gd, kind, ends["start"], ends["goal"], world=world, avoid=avoid,
+                                 tier=tier, ore=ore, margin=margin)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if "error" in result:
+            return {"status": "error", "reason": result.pop("error"), **result}
+        if world.get("truncated"):
+            result["world_truncated"] = True
+        check = result["check"]
+        for key in ("warnings", "errors"):
+            while len(dumps(result)) > RESULT_BYTES and check[key]:
+                check[key].pop()
+                check[f"{key}_listed"] = len(check[key])
+        return {"status": "ok", **result}
+
     async def _notes_read(self, args: dict) -> dict:
         return {"status": "ok", "notes": self.run_record.notes_read()}
 
@@ -1159,8 +1215,9 @@ Why = Annotated[str, Field(description="Why you take this action, in a short sen
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
 Plan = Annotated[dict[str, Any], Field(
     description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, "
-                "direction?, item?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
-                "underground?}]}, at most 300 entries. recipe: an assembling machine's recipe "
+                "direction?, item?, type?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
+                "underground?}]}, at most 300 entries. type: an underground belt's end, input or "
+                "output (direction is the way items travel for both). recipe: an assembling machine's recipe "
                 "(plan_rates needs it; build_plan doesn't take it yet: set it with configure).")]
 Inputs = Annotated[dict[str, Any] | None, Field(
     description="What enters your plan: {key: {item: per second, lane?}} (or a list of those "
@@ -1367,7 +1424,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         entities: Annotated[list[dict[str, Any]] | None, Field(
             description="[{\"name\": entity, \"x\", \"y\", \"direction\"?, \"item\"? (default: "
-                        "the usual item)}], at most 300; positions as for place.")] = None,
+                        "the usual item), \"type\"?}], at most 300; positions as for place. "
+                        "type: an underground belt's end, input or output; direction is the "
+                        "way items travel for both ends. Without a type, along each line the "
+                        "first is the input and the next within reach its output.")] = None,
         lines: Annotated[list[dict[str, Any]] | None, Field(
             description="Straight lines, each as place_line takes it: [{\"item\", \"from\", "
                         "\"to\", \"direction\"?, \"underground\"?}].")] = None,
@@ -1825,9 +1885,47 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def route(
+        kind: Annotated[str, Field(description="belt or pipe.")],
+        start: Annotated[dict[str, Any], Field(
+            description="{x, y, direction?}: the route's first tile, and the way items or "
+                        "fluid move on it (towards the route). A pipe start with a direction "
+                        "is fed from the tile behind it; without one it is a plain pipe.")],
+        goal: Annotated[dict[str, Any], Field(
+            description="{x, y, direction?}: the route's last tile, and the way items or fluid "
+                        "leave it (into what it feeds). A pipe goal without a direction is a "
+                        "plain pipe.")],
+        avoid: Annotated[dict[str, Any] | None, Field(
+            description="A plan of yours not built yet (build_plan's format): the route keeps "
+                        "off its tiles, and off ore its drills will mine (see ore).")] = None,
+        tier: Annotated[str | None, Field(
+            description="Belts: transport-belt (default) or a faster belt; its own underground "
+                        "belt is used. Pipes: pipe.")] = None,
+        ore: Annotated[str | None, Field(
+            description="avoid (default): keep off ore under the mining area of drills in "
+                        "avoid; allow: a belt may run there.")] = None,
+    ) -> str:
+        """A belt or pipe route between two points you choose; no game time passes, nothing is
+        built. Reads the ground your map shows around the two points: never through water,
+        cliffs, buildings, uncharted ground (unknown) or into a tile another belt runs into.
+        Belts go round things, or underground (an underground belt pair: input and output
+        facing the way items travel, at most 4 tiles between) to cross what they can't go
+        round or where going round is much longer. Pipes go underground wherever a
+        pipe-to-ground pair fits (the player's rule; at most 9 tiles between), plain pipe only
+        at corners and short gaps, never beside another fluid's connection. Returns plan
+        (build_plan's format: underground belts with their type; straight runs as lines),
+        items, length, pieces, pairs, turns, obstacles (trees or rocks on the way: mine them
+        first) and check (plan_check's verdict on the route). No route: error no_route with
+        blocked (what stops it, nearest the goal first). The points are yours; it returns only
+        the route between them."""
+        args = {"kind": kind, "start": start, "goal": goal, "avoid": avoid, "tier": tier,
+                "ore": ore}
+        return dumps(await server.dispatch("route", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
     return [observe_self, scan, research, entity, data, production, area_status, power,
             pollution, finished, calc_rates, calc_research, where, plan_transform,
-            plan_tile, plan_footprint, plan_check, plan_rates, walk_to, mine, mine_area, craft, place,
+            plan_tile, plan_footprint, plan_check, plan_rates, route, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,

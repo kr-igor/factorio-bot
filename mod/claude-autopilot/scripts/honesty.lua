@@ -33,10 +33,11 @@
 --  3. runner.lua / run.lua: `game.tick_paused` (the game pauses while Claude thinks and runs only
 --     while an action runs). Not a world change a player makes, but it only stops time.
 --  4. actions/place.lua, the checked fallback (no player attached: the test server; or the player
---     has the map open; or the cursor holds an item with data that can't be put back exactly):
+--     has the map open; or the cursor holds an item with data that can't be put back exactly; or
+--     an underground belt with a type, input / output: the cursor can't choose the end):
 --     after can_place passed, `surface.create_entity{name, position, direction, force,
---     raise_built = true, fast_replace = <an entity of the same fast_replaceable_group is at the
---     spot>, character = c}` (with `character` the replaced entity's item goes back to the
+--     raise_built = true, type (underground belts' end, when given), fast_replace = <an entity of
+--     the same fast_replaceable_group is at the spot>, character = c}` (with `character` the replaced entity's item goes back to the
 --     character, as for a player); only when it returned an entity, `take_items(item, 1)`; then
 --     `pick_up_ground_items` (below). Known differences from a player's build
 --     (docs/superpowers/specs/2026-12-08-placement-results.md): `script_raised_built` fires

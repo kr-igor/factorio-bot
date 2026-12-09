@@ -1,4 +1,4 @@
--- build_plan {entities = [{name, x, y, direction?, item?}], lines? = [{item, from, to,
+-- build_plan {entities = [{name, x, y, direction?, item?, type?}], lines? = [{item, from, to,
 -- direction?, underground?}], partial? = false}: build a whole layout by hand, one entity per
 -- game tick, walking between them as needed.
 --
@@ -14,6 +14,14 @@
 -- stays a plain pipe as it would beside a built one. Line entries are named "lines[2] tile 4"
 -- (tile = their place in that line's expanded list). At most MAX_ENTRIES (300) entries in all,
 -- after expansion (each line also at most place_line's 200 positions).
+--
+-- Underground belts: `type` "input" | "output" says which end of a pair an entry is; `direction`
+-- is the way items travel for both ends (measured 2.1.25). An underground belt without a type gets
+-- one here, as the companion's validator pairs them: per name, direction and line, in the order
+-- items travel, the first is an input and the next one within the prototype's
+-- max_underground_distance its output (then the next input, ...). Every underground belt is then
+-- built with its type (place's fallback: create_entity{type}; the cursor can't choose it), and
+-- the order does not matter (measured: an output built before its input pairs with it).
 --
 -- Overlap: the game's rule (measured 2.1.25, the companion's validator uses the same): two
 -- entries collide when their snapped collision boxes (honesty.snap) overlap; boxes that only
@@ -47,7 +55,7 @@
 -- superseded. yield / continue resume where it stopped. stop() stops the walking; what was built
 -- stays and is reported.
 --
--- Report: {total, built = [{index | line + tile, name, position, direction, unit_number}],
+-- Report: {total, built = [{index | line + tile, name, position, direction, unit_number, type?}],
 -- remaining = [{index | line + tile, name, x, y, direction?}] (not built: in build order, then
 -- the unaffordable), order = [{index | line + tile}], failed? = {index | line + tile, name,
 -- position, reason, detail}, detail?, need / have ({item = n}), missing_items? ({item = short}),
@@ -161,7 +169,61 @@ local function parse_entity(i, e)
     return nil, where .. "direction must be north, east, south or west, got " ..
                 tostring(e.direction)
   end
-  return {index = i, name = e.name, item = item, x = e.x, y = e.y, direction = e.direction}
+  if e.type ~= nil then
+    if e.type ~= "input" and e.type ~= "output" then
+      return nil, where .. "type must be input or output (an underground belt's end), got " ..
+                  tostring(e.type)
+    end
+    if proto.type ~= "underground-belt" then
+      return nil, where .. "type (input / output) is for underground belts, not " .. e.name
+    end
+  end
+  return {index = i, name = e.name, item = item, x = e.x, y = e.y, direction = e.direction,
+          type = e.type}
+end
+
+local VECTORS = {north = {0, -1}, east = {1, 0}, south = {0, 1}, west = {-1, 0}}
+
+local function max_underground(name)
+  local ok, d = pcall(function() return prototypes.entity[name].max_underground_distance end)
+  if ok and type(d) == "number" then return d end
+  return 0
+end
+
+-- Underground belts without a type get one (see the header): per name, direction and line, in
+-- the order items travel, first an input, the next within reach its output.
+local function infer_underground_types(entries)
+  local groups, keys = {}, {}
+  for _, e in ipairs(entries) do
+    local proto = lookup("entity", e.name)
+    if e.type == nil and proto ~= nil and proto.type == "underground-belt" then
+      local d = e.direction or "north"
+      local along = (d == "north" or d == "south") and e.x or e.y
+      local key = e.name .. "|" .. d .. "|" .. along
+      if groups[key] == nil then groups[key] = {}; keys[#keys + 1] = key end
+      local list = groups[key]
+      list[#list + 1] = e
+    end
+  end
+  for _, key in ipairs(keys) do
+    local list = groups[key]
+    local d = list[1].direction or "north"
+    local v = VECTORS[d]
+    local function at(e) return e.x * v[1] + e.y * v[2] end
+    table.sort(list, function(a, b)
+      if at(a) ~= at(b) then return at(a) < at(b) end
+      return (a.index or 0) < (b.index or 0)
+    end)
+    local reach = max_underground(list[1].name)
+    local open = nil
+    for _, e in ipairs(list) do
+      if open ~= nil and at(e) - at(open) <= reach + 0.01 then
+        e.type, open = "output", nil
+      else
+        e.type, open = "input", e
+      end
+    end
+  end
 end
 
 local function list_of(v, what)
@@ -224,6 +286,7 @@ local function parse(ctx, args)
       for _, p in ipairs(raw.positions) do line_tiles[tile_key(p)] = j end
     end
   end
+  infer_underground_types(entries)
   local summaries = {}
   for j = 1, #lines do
     local function beside(q)
@@ -302,7 +365,7 @@ local function remaining(slot)
   local out = {}
   local function add(e)
     out[#out + 1] = {index = e.index, line = e.line, tile = e.tile, name = e.name, x = e.x,
-                     y = e.y, direction = e.direction}
+                     y = e.y, direction = e.direction, type = e.type}
   end
   for i = slot.next or 1, #(slot.order or {}) do add(slot.order[i]) end
   for _, e in ipairs(slot.unaffordable or {}) do add(e) end
@@ -447,7 +510,7 @@ step = function(ctx)
   end
   local pctx = sub(ctx, {})
   local res = place.start(pctx, {item = e.item, entity = e.name, x = e.x, y = e.y,
-                                 direction = e.direction})
+                                 direction = e.direction, type = e.type})
   if res and res.error then
     return blocked(ctx, res.error == "bad_args" and "cannot_place" or "internal_error",
                    tostring(res.detail))
@@ -465,7 +528,7 @@ step = function(ctx)
   local b = rep.entity
   slot.built[#slot.built + 1] = {index = e.index, line = e.line, tile = e.tile, name = b.name,
                                  position = b.position, direction = b.direction,
-                                 unit_number = b.unit_number}
+                                 unit_number = b.unit_number, type = b.type}
   slot.next = i + 1
   if slot.next > #slot.order then return finished(ctx) end
   return nil -- one entity per tick: the next tick builds the next
