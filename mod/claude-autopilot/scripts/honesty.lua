@@ -127,11 +127,13 @@
 --     menu and on a queue slot. The game takes the ingredients, auto-queues intermediates, crafts
 --     at the character's crafting speed and gives the ingredients back on cancel; the mod moves no
 --     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.
---  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data and
---     ap_production read an entity, prototypes and the force's production statistics; it builds
---     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI
---     (gui.lua: the mod's own GUI elements, created and destroyed), the devtools mod (test-only,
---     never active in a player's run). Changes nothing in the world.
+--  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
+--     ap_production and ap_dump read an entity, prototypes (ap_dump: every recipe, item,
+--     placeable entity and technology, with the force's enabled / researched flags) and the
+--     force's production statistics; it builds plain reply tables whose fields share names with
+--     world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
+--     and destroyed), the devtools mod (test-only, never active in a player's run). Changes
+--     nothing in the world.
 -- ==============================================================================
 
 local honesty = {}

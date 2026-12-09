@@ -884,6 +884,406 @@ handlers.dev_take_back_button = function(args)
   return {taken_back = res.ok}
 end
 
+------------------------------------------------------------------------------ in-world measurements
+-- Test tooling only (green-science plan, Task 1): what prototypes don't tell, measured in the
+-- world. Each dev_measure_* builds a rig by script in its own cleared 32x32 slot (landfill, far
+-- from spawn's tests) on its own force, autopilot-measure, so the player force's research,
+-- production statistics and electric networks are untouched. Set-up items, script power
+-- (electric-energy-interface), script water (infinity-pipe), infinity chests and loaders feeding
+-- and draining belts are allowed here: this is measurement, never a run. dev_measure_read reports each rig's cumulative counters and the
+-- tick; a test reads twice, game time passing in between (dev_run_ticks), and divides.
+-- dev_measure_clear removes every rig and resets the force.
+
+local MEASURE_FORCE = "autopilot-measure"
+local RIG_BASE = {x = -256, y = -256}
+local RIG_SLOT = 32
+local RIG_COLS = 6
+
+local function measure_force()
+  return game.forces[MEASURE_FORCE] or game.create_force(MEASURE_FORCE)
+end
+
+local function rig_list()
+  storage.dev_rigs = storage.dev_rigs or {}
+  return storage.dev_rigs
+end
+
+-- A new rig in the next free slot, cleared and landfilled.
+local function new_rig(kind, params)
+  local k = storage.dev_rig_next or 0
+  storage.dev_rig_next = k + 1
+  local ox = RIG_BASE.x + (k % RIG_COLS) * RIG_SLOT
+  local oy = RIG_BASE.y + math.floor(k / RIG_COLS) * RIG_SLOT
+  local s = game.surfaces["nauvis"]
+  s.request_to_generate_chunks({ox + RIG_SLOT / 2, oy + RIG_SLOT / 2}, 1)
+  s.force_generate_chunk_requests()
+  local area = {{ox, oy}, {ox + RIG_SLOT, oy + RIG_SLOT}}
+  for _, e in pairs(s.find_entities_filtered{area = area}) do
+    if e.valid and e.type ~= "character" then e.destroy() end
+  end
+  local tiles = {}
+  for x = ox, ox + RIG_SLOT - 1 do
+    for y = oy, oy + RIG_SLOT - 1 do tiles[#tiles + 1] = {name = "landfill", position = {x, y}} end
+  end
+  s.set_tiles(tiles)
+  local rig = {id = k + 1, kind = kind, params = params, ox = ox, oy = oy, area = area,
+               clear_outputs = {}}
+  rig_list()[rig.id] = rig
+  return rig
+end
+
+-- An entity at rig-relative (x, y); errors when the game refuses.
+local function make(rig, name, x, y, opts)
+  opts = opts or {}
+  local e = game.surfaces["nauvis"].create_entity{
+    name = name, position = {rig.ox + x, rig.oy + y}, force = measure_force(),
+    direction = opts.direction or defines.direction.north, type = opts.type,
+    create_build_effect_smoke = false}
+  if not e then error("could not create " .. name .. " at " .. x .. "," .. y) end
+  if e.type == "electric-pole" then
+    -- a pole wires itself to poles in reach, a neighbouring rig's too: keep each rig's network
+    -- its own (the power rig measured 1.61 MW instead of 1.55 while wired to its neighbour)
+    local con = e.get_wire_connector(defines.wire_connector_id.pole_copper, false)
+    for _, c in pairs(con and con.connections or {}) do
+      local p = c.target.owner.position
+      if p.x < rig.ox or p.x > rig.ox + RIG_SLOT or p.y < rig.oy or p.y > rig.oy + RIG_SLOT then
+        con.disconnect_from(c.target)
+      end
+    end
+  end
+  return e
+end
+
+-- Script power for electric rigs: a substation (supply 9: an 18x18 square) at (x, y) and an
+-- electric-energy-interface next to it.
+local function power(rig, x, y)
+  make(rig, "substation", x, y)
+  local eei = make(rig, "electric-energy-interface", x, y + 3)
+  eei.electric_buffer_size = 1e10
+  eei.power_production = 1e8
+end
+
+-- A drain: everything that reaches it is deleted (an infinity chest removing unfiltered items).
+local function drain(rig, x, y)
+  local c = make(rig, "infinity-chest", x, y)
+  c.remove_unfiltered_items = true
+  return c
+end
+
+local function tile_centre(p, rig)
+  return {x = math.floor(p.x) + 0.5 - rig.ox, y = math.floor(p.y) + 0.5 - rig.oy}
+end
+
+-- An infinity chest at (x, y) that always holds `item`.
+local function source(rig, x, y, item)
+  local c = make(rig, "infinity-chest", x, y)
+  c.set_infinity_container_filter(1, {name = item, count = 100, mode = "exactly"})
+  return c
+end
+
+-- A belt along +x on row y from x1 to x2 (rig-relative tile centres), fully fed: `items` =
+-- {north lane item?, south lane item?}, each lane filled by side-loading at x1 + 1 from a short
+-- belt that a loader fills from an infinity chest (a loader-fed belt carries 15 items/s,
+-- measured; insert_at_back every tick only ~12). `into`: nil (the belt backs up), "drain", or
+-- "chest" (a loader at x2 + 1 into a counted chest at x2 + 2).
+local function fed_belt(rig, belt, y, x1, x2, items, into)
+  for x = x1, x2 do make(rig, belt, x, y, {direction = defines.direction.east}) end
+  local fx = x1 + 1
+  if items[1] then
+    source(rig, fx, y - 3, items[1])
+    make(rig, "loader-1x1", fx, y - 2, {direction = defines.direction.south, type = "output"})
+    make(rig, belt, fx, y - 1, {direction = defines.direction.south})
+  end
+  if items[2] then
+    source(rig, fx, y + 3, items[2])
+    make(rig, "loader-1x1", fx, y + 2, {direction = defines.direction.north, type = "output"})
+    make(rig, belt, fx, y + 1, {direction = defines.direction.north})
+  end
+  local chest = nil
+  if into then
+    make(rig, "loader-1x1", x2 + 1, y, {direction = defines.direction.east, type = "input"})
+    if into == "drain" then drain(rig, x2 + 2, y) else chest = make(rig, "iron-chest", x2 + 2, y) end
+  end
+  return chest
+end
+
+local MEASURE_ITEM = "iron-plate"
+
+-- {inserter, from = "chest" | "belt" | "belt_backed_up", to = "chest" | "assembler"}: one
+-- inserter (picking north, dropping south) moving iron plates chest -> chest, belt -> chest (a
+-- fully fed yellow belt moving past it to a drain, or backed up: nothing drains it), or chest ->
+-- an assembling machine 2 on transport-belt (two ingredients: plate + gear; its output is cleared
+-- every tick so it never stops). Counted: items in the target chest, or taken from the source
+-- chest (to = assembler).
+handlers.dev_measure_inserter = function(args)
+  local name = args.inserter or "inserter"
+  local proto = prototypes.entity[name]
+  if not proto or proto.type ~= "inserter" then
+    return {ok = false, error = "bad_args", detail = "inserter must be an inserter name"}
+  end
+  local from, to = args.from or "chest", args.to or "chest"
+  if not ({chest = true, belt = true, belt_backed_up = true})[from] or
+     not ({chest = true, assembler = true})[to] or (to == "assembler" and from ~= "chest") then
+    return {ok = false, error = "bad_args",
+            detail = "from chest|belt|belt_backed_up, to chest|assembler (assembler: from chest)"}
+  end
+  local rig = new_rig("inserter", {inserter = name, from = from, to = to})
+  power(rig, 3, 14)
+  local ins = make(rig, name, 8.5, 8.5, {direction = defines.direction.north})
+  if ins.burner then ins.get_fuel_inventory().insert{name = "coal", count = 20} end
+  local pick, drop = tile_centre(ins.pickup_position, rig), tile_centre(ins.drop_position, rig)
+  local src = nil
+  if from == "chest" then
+    src = make(rig, "iron-chest", pick.x, pick.y)
+    if to == "assembler" then
+      src.insert{name = "iron-plate", count = 1500}
+      src.insert{name = "iron-gear-wheel", count = 1500}
+    else
+      src.insert{name = MEASURE_ITEM, count = 3000}
+    end
+  else
+    fed_belt(rig, "transport-belt", pick.y, pick.x - 5, pick.x + 5,
+             {MEASURE_ITEM, MEASURE_ITEM}, from == "belt" and "drain" or nil)
+  end
+  if to == "chest" then
+    rig.target = make(rig, "iron-chest", drop.x, drop.y)
+  else
+    local am = make(rig, "assembling-machine-2", drop.x, drop.y + 1)
+    am.set_recipe("transport-belt")
+    rig.clear_outputs[#rig.clear_outputs + 1] = am
+    rig.source = src
+    rig.source_start = src.get_item_count()
+  end
+  rig.inserter = ins
+  return {id = rig.id, pickup = pick, drop = drop}
+end
+
+-- {belt? = "transport-belt", lanes? = 2}: a belt 20 tiles long fully fed on `lanes` lanes (1:
+-- one lane only) and drained by a loader into a chest at its end:
+-- counted, the items in the chest (a fully compressed belt's throughput).
+handlers.dev_measure_belt = function(args)
+  local belt = args.belt or "transport-belt"
+  local lanes = tonumber(args.lanes) or 2
+  local rig = new_rig("belt", {belt = belt, lanes = lanes})
+  rig.target = fed_belt(rig, belt, 4.5, 2.5, 21.5,
+                        {MEASURE_ITEM, lanes == 2 and MEASURE_ITEM or nil}, "chest")
+  return {id = rig.id}
+end
+
+-- {into = "chest" | "belt" | "furnace"}: an electric mining drill on a 5x5 field of iron ore
+-- (script ore, 1e6 each, so the field never runs out), dropping into a chest, onto a belt that a
+-- loader drains into a chest (counted), or into a fuelled stone furnace (counted: plates made +
+-- ore waiting in it).
+handlers.dev_measure_drill = function(args)
+  local into = args.into or "chest"
+  if not ({chest = true, belt = true, furnace = true})[into] then
+    return {ok = false, error = "bad_args", detail = "into chest|belt|furnace"}
+  end
+  local rig = new_rig("drill", {into = into})
+  for x = 6, 10 do
+    for y = 6, 10 do make(rig, "iron-ore", x + 0.5, y + 0.5).amount = 1000000 end
+  end
+  power(rig, 3, 14)
+  local d = make(rig, "electric-mining-drill", 8.5, 8.5, {direction = defines.direction.north})
+  local drop = tile_centre(d.drop_position, rig)
+  if into == "chest" then
+    rig.target = make(rig, "iron-chest", drop.x, drop.y)
+  elseif into == "belt" then
+    for x = drop.x, drop.x + 3 do
+      make(rig, "transport-belt", x, drop.y, {direction = defines.direction.east})
+    end
+    make(rig, "loader-1x1", drop.x + 4, drop.y, {direction = defines.direction.east,
+                                                 type = "input"})
+    rig.target = make(rig, "iron-chest", drop.x + 5, drop.y)
+  else
+    local f = make(rig, "stone-furnace", drop.x + 0.5, drop.y - 0.5)
+    f.get_fuel_inventory().insert{name = "coal", count = 50}
+    rig.furnace = f
+  end
+  rig.drill = d
+  return {id = rig.id, drop = drop}
+end
+
+-- {inserter? = "inserter"}: a stone furnace fed by one inserter from a backed-up belt carrying
+-- iron ore on one lane and coal on the other, emptied by a second inserter into
+-- a chest. Counted: plates in the chest, and `crafted` (products_finished + crafting_progress).
+handlers.dev_measure_furnace = function(args)
+  local name = args.inserter or "inserter"
+  local rig = new_rig("furnace", {inserter = name})
+  power(rig, 3, 14)
+  fed_belt(rig, "transport-belt", 4.5, 2.5, 12.5, {"iron-ore", "coal"}, nil)
+  make(rig, name, 8.5, 5.5, {direction = defines.direction.north})
+  rig.furnace = make(rig, "stone-furnace", 9, 7)
+  make(rig, name, 8.5, 8.5, {direction = defines.direction.north})
+  rig.target = make(rig, "iron-chest", 8.5, 9.5)
+  return {id = rig.id}
+end
+
+-- {assemblers? = 10}: one boiler (water from an infinity pipe; coal topped up by script and
+-- counted) and two steam engines powering `assemblers` assembling machines 2 on iron gear wheels
+-- (plates topped up, gears cleared every 10 ticks, so they always work). Counted: the engines'
+-- energy_generated_last_tick summed every tick, coal put into the boiler, the boiler's fuel and
+-- remaining burning fuel, gears made.
+handlers.dev_measure_power = function(args)
+  local n = math.max(1, math.min(tonumber(args.assemblers) or 10, 10))
+  local rig = new_rig("power", {assemblers = n})
+  local pipe = make(rig, "infinity-pipe", 0.5, 20.5)
+  pipe.set_infinity_pipe_filter{name = "water", percentage = 1, temperature = 15,
+                                mode = "at-least"}
+  local boiler = make(rig, "boiler", 2.5, 20, {direction = defines.direction.north})
+  rig.engines = {make(rig, "steam-engine", 2.5, 16.5, {direction = defines.direction.north}),
+                 make(rig, "steam-engine", 2.5, 11.5, {direction = defines.direction.north})}
+  make(rig, "substation", 8, 20)
+  make(rig, "substation", 22, 20)
+  rig.assemblers = {}
+  for i = 0, n - 1 do
+    local am = make(rig, "assembling-machine-2", 6.5 + (i % 5) * 4, i < 5 and 12.5 or 16.5)
+    am.set_recipe("iron-gear-wheel")
+    rig.assemblers[#rig.assemblers + 1] = am
+  end
+  rig.boiler = boiler
+  rig.coal_inserted = boiler.get_fuel_inventory().insert{name = "coal", count = 5}
+  rig.engine_j = 0
+  return {id = rig.id}
+end
+
+-- {}: a powered lab with 10 automation science packs researching automation (10 units) for the
+-- measuring force (its trigger prerequisites marked researched). Counted: research progress.
+handlers.dev_measure_lab = function(args)
+  local rig = new_rig("lab", {})
+  local f = measure_force()
+  for _, t in ipairs({"steam-power", "electronics", "automation-science-pack"}) do
+    f.technologies[t].researched = true
+  end
+  f.research_queue = {"automation"}
+  power(rig, 3, 14)
+  rig.lab = make(rig, "lab", 8.5, 8.5)
+  rig.lab.insert{name = "automation-science-pack", count = 10}
+  return {id = rig.id, current = f.current_research and f.current_research.name or nil}
+end
+
+-- {name = "underground-belt" | "pipe-to-ground"}: pairs at distance d = 1 .. 14 (entrance to
+-- exit, in tiles), one row each; which pairs the game connects. Immediate (no ticks).
+handlers.dev_measure_underground = function(args)
+  local name = args.name or "underground-belt"
+  if name ~= "underground-belt" and name ~= "pipe-to-ground" then
+    return {ok = false, error = "bad_args", detail = "name underground-belt|pipe-to-ground"}
+  end
+  local rig = new_rig("underground", {name = name})
+  local connected, max_d = {}, 0
+  for d = 1, 14 do
+    local y = 1.5 + d * 2
+    local ok
+    if name == "underground-belt" then
+      local a = make(rig, name, 2.5, y, {direction = defines.direction.east, type = "input"})
+      local b = make(rig, name, 2.5 + d, y, {direction = defines.direction.east, type = "output"})
+      ok = a.underground_belt_neighbour == b
+    else
+      local a = make(rig, name, 2.5, y, {direction = defines.direction.west})
+      local b = make(rig, name, 2.5 + d, y, {direction = defines.direction.east})
+      ok = a.get_fluid_segment_id(1) == b.get_fluid_segment_id(1)
+    end
+    connected[#connected + 1] = {distance = d, connected = ok}
+    if ok and d == max_d + 1 then max_d = d end
+  end
+  return {id = rig.id, name = name, pairs = connected, max_distance = max_d,
+          gap_tiles = max_d - 1}
+end
+
+local function item_count(e)
+  return e and e.valid and e.get_item_count() or 0
+end
+
+-- {}: every rig's cumulative counters and the tick.
+handlers.dev_measure_read = function(args)
+  local out = {}
+  for id, rig in pairs(rig_list()) do
+    local r = {id = id, kind = rig.kind, params = rig.params}
+    if rig.target then r.count = item_count(rig.target) end
+    if rig.source then r.count = rig.source_start - item_count(rig.source) end
+    if rig.kind == "drill" and rig.furnace then
+      local f = rig.furnace
+      r.plates = f.get_inventory(defines.inventory.crafter_output).get_item_count("iron-plate")
+      r.ore = f.get_inventory(defines.inventory.crafter_input).get_item_count("iron-ore")
+      r.count = r.plates + r.ore
+    end
+    if rig.kind == "furnace" then
+      -- plates in the chest come in whole numbers; finished + progress is the exact count
+      r.crafted = rig.furnace.products_finished + rig.furnace.crafting_progress
+      r.status = rig.furnace.status
+    end
+    if rig.kind == "power" then
+      local b = rig.boiler
+      r.engine_j = rig.engine_j
+      r.coal_inserted = rig.coal_inserted
+      r.coal_in_fuel = b.get_fuel_inventory().get_item_count("coal")
+      r.burner_remaining_j = b.burner.remaining_burning_fuel
+      local made = 0
+      for _, am in ipairs(rig.assemblers) do made = made + am.products_finished end
+      r.gears = made
+      r.engines_last_tick_j = {}
+      for _, e in ipairs(rig.engines) do
+        r.engines_last_tick_j[#r.engines_last_tick_j + 1] = e.energy_generated_last_tick
+      end
+    end
+    if rig.kind == "lab" then
+      local f = measure_force()
+      local t = f.technologies["automation"]
+      r.technology = f.current_research and f.current_research.name or nil
+      r.progress = f.research_progress
+      r.researched = t.researched
+      r.unit_count = t.research_unit_count
+      r.unit_seconds = t.research_unit_energy / 60
+    end
+    out[#out + 1] = r
+  end
+  table.sort(out, function(a, b) return a.id < b.id end)
+  return {tick = game.tick, rigs = out}
+end
+
+-- {}: removes every rig and resets the measuring force (its research).
+handlers.dev_measure_clear = function(args)
+  local s = game.surfaces["nauvis"]
+  local n = 0
+  for _, rig in pairs(rig_list()) do
+    for _, e in pairs(s.find_entities_filtered{area = rig.area}) do
+      if e.valid and e.type ~= "character" then
+        e.destroy()
+        n = n + 1
+      end
+    end
+  end
+  storage.dev_rigs, storage.dev_rig_next = {}, 0
+  if game.forces[MEASURE_FORCE] then game.forces[MEASURE_FORCE].reset() end
+  return {removed = n}
+end
+
+-- Every tick: clear assembler outputs, keep the power rig running and add
+-- up its engines' output.
+local function measure_tick()
+  local list = storage.dev_rigs
+  if not list then return end
+  for _, rig in pairs(list) do
+    for _, am in ipairs(rig.clear_outputs) do
+      if am.valid then am.get_inventory(defines.inventory.crafter_output).clear() end
+    end
+    if rig.kind == "power" and rig.boiler.valid then
+      for _, e in ipairs(rig.engines) do rig.engine_j = rig.engine_j + e.energy_generated_last_tick end
+      if game.tick % 10 == 0 then
+        local fuel = rig.boiler.get_fuel_inventory()
+        if fuel.get_item_count("coal") < 3 then
+          rig.coal_inserted = rig.coal_inserted + fuel.insert{name = "coal", count = 5}
+        end
+        for _, am in ipairs(rig.assemblers) do
+          local input = am.get_inventory(defines.inventory.crafter_input)
+          if input.get_item_count("iron-plate") < 20 then input.insert{name = "iron-plate", count = 40} end
+          am.get_inventory(defines.inventory.crafter_output).clear()
+        end
+      end
+    end
+  end
+end
+
 -- {ticks}: lets `ticks` game ticks pass, then pauses again (test set-up only: smelting between
 -- commands while the run keeps the game paused; there is no wait action yet). Returns at once;
 -- poll dev_ping until paused and tick >= until.
@@ -895,6 +1295,7 @@ handlers.dev_run_ticks = function(args)
   return {tick = game.tick, ["until"] = storage.dev_pause_at}
 end
 script.on_event(defines.events.on_tick, function()
+  measure_tick()
   if storage.dev_tracking then
     local c = test_character()
     local t = storage.dev_track

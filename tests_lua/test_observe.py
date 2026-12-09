@@ -1,4 +1,6 @@
 """observe.lua: run setup and the character's own state."""
+import json
+
 import pytest
 
 
@@ -216,3 +218,169 @@ def test_scan_radius_is_clamped_to_64(rt):
 def test_observe_self_over_rcon(rt):
     s = rt.invoke("ap_observe_self")
     assert s["position"] == {"x": 0, "y": 0} and s["alive"] is True
+
+
+# --- ap_dump: every prototype's player-relevant facts, in parts ---
+
+# Prototype fields as read on 2.1.25 (green-science plan, Measured), on the fake world's prototypes.
+DUMP_PROTOS = """
+local function inserter(name, pick, drop, rot, ext)
+  local p = prototypes.entity[name] or {}
+  p.name, p.type, p.tile_width, p.tile_height = name, "inserter", 1, 1
+  p.collision_box = { left_top = { x = -0.15, y = -0.15 }, right_bottom = { x = 0.15, y = 0.15 } }
+  p.inserter_pickup_position, p.inserter_drop_position = pick, drop
+  p.get_inserter_rotation_speed = function() return rot end
+  p.get_inserter_extension_speed = function() return ext end
+  p.inserter_chases_belt_items = true
+  p.inserter_stack_size_bonus = 0
+  p.items_to_place_this = { { name = name, count = 1 } }
+  prototypes.entity[name] = p
+end
+inserter("burner-inserter", { 0, -1 }, { 0, 1.2 }, 0.013, 0.02)
+prototypes.entity["burner-inserter"].burner_prototype = {
+  fuel_categories = { chemical = true }, effectivity = 1, emissions_per_joule = { pollution = 0 } }
+prototypes.entity["burner-inserter"].get_max_energy_usage = function() return 2400 end
+local f = prototypes.entity["stone-furnace"]
+f.energy_usage = 1500
+f.get_max_energy_usage = function() return 1500 end
+f.burner_prototype = { fuel_categories = { chemical = true }, effectivity = 1,
+                       emissions_per_joule = { pollution = 3.7037037037037037e-07, spores = 0 } }
+f.emissions_per_second = { pollution = 0 }
+local b = prototypes.entity["boiler"]
+b.fluidbox_prototypes = { { production_type = "output", filter = { name = "steam" },
+  pipe_connections = { { connection_type = "normal", direction = 0, flow_direction = "output",
+    positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 },
+                  { x = -0.5, y = 0 } } } } } }
+prototypes.entity["small-electric-pole"].get_supply_area_distance = function() return 2.5 end
+prototypes.entity["transport-belt"].belt_speed = 0.03125
+local c = prototypes.entity["character"]
+c.crafting_categories = { crafting = true }
+c.build_distance, c.reach_distance, c.reach_resource_distance, c.running_speed = 10, 10, 2.7, 0.15
+c.get_inventory_size = function(i) return i == defines.inventory.character_main and 80 or nil end
+defines.inventory = { character_main = 1 }
+prototypes.item["iron-plate"].hidden = false
+prototypes.item["blueprint"].hidden = true
+prototypes.recipe["pipe"].hidden = true
+prototypes.technology = {}
+for name, t in pairs(world.technologies) do
+  prototypes.technology[name] = { name = name, enabled = t.enabled, hidden = t.prototype.hidden,
+    prerequisites = t.prerequisites, effects = t.prototype.effects,
+    research_trigger = t.prototype.research_trigger,
+    research_unit_ingredients = t.research_unit_ingredients,
+    research_unit_count = t.research_unit_count, research_unit_energy = t.research_unit_energy }
+end
+world.technologies["electronics"].researched = true
+"""
+
+
+def dump_all(rt):
+    first = rt.invoke("ap_dump", {"what": "prototypes"})
+    assert first["ok"] is True, first
+    parts = [first] + [rt.invoke("ap_dump", {"what": "prototypes", "part": k})
+                       for k in range(2, first["parts"] + 1)]
+    out = {s: {} for s in ("recipes", "items", "entities", "technologies")}
+    for p in parts:
+        assert p["ok"] is True and p["parts"] == first["parts"], p
+        for s in out:
+            for rec in p[s] or []:
+                assert rec["name"] not in out[s]
+                out[s][rec["name"]] = rec
+    for s in out:
+        assert len(out[s]) == first["counts"][s], s
+    return first, out
+
+
+def test_dump_reads_every_prototype_and_changes_nothing(rt):
+    rt.lua.execute(DUMP_PROTOS)
+    tick, paused = rt.game.tick, rt.game.tick_paused
+    first, d = dump_all(rt)
+    assert rt.game.tick == tick and rt.game.tick_paused == paused
+    assert first["what"] == "prototypes" and first["game_version"] == "2.1.25"
+    # recipes: not hidden; the force's enabled flag; hand-craftable by the character's categories
+    assert "pipe" not in d["recipes"]
+    gear = d["recipes"]["iron-gear-wheel"]
+    assert gear["seconds"] == 0.5 and gear["categories"] == ["crafting"]
+    assert gear["ingredients"] == [{"type": "item", "name": "iron-plate", "amount": 2}]
+    assert gear["products"] == [{"type": "item", "name": "iron-gear-wheel", "amount": 1}]
+    assert gear["enabled"] is True and gear["hand_craftable"] is True
+    assert d["recipes"]["electronic-circuit"]["enabled"] is False
+    assert d["recipes"]["iron-plate"]["hand_craftable"] is False
+    # items: not hidden; fuel
+    assert "blueprint" not in d["items"]
+    assert d["items"]["coal"] == {"name": "coal", "stack_size": 50, "fuel_value_mj": 4,
+                                  "fuel_categories": ["chemical"]}
+    assert d["items"]["stone-furnace"]["place_result"] == "stone-furnace"
+    # entities: what an item places, and the character
+    assert "tree-01" not in d["entities"] and "iron-ore" not in d["entities"]
+    ch = d["entities"]["character"]
+    assert ch["main_inventory_size"] == 80 and ch["build_distance"] == 10
+    assert ch["reach_resource_distance"] == 2.7 and ch["running_speed"] == 0.15
+    assert ch["crafting_categories"] == ["crafting"]
+    ins = d["entities"]["burner-inserter"]
+    assert ins["pickup_offset"] == {"x": 0, "y": -1} and ins["drop_offset"] == {"x": 0, "y": 1.2}
+    assert ins["rotation_speed"] == 0.013 and ins["extension_speed"] == 0.02
+    assert ins["energy_source"] == "burner" and ins["fuel_categories"] == ["chemical"]
+    assert ins["max_energy_usage_kw"] == pytest.approx(144)
+    assert "emissions_per_minute" not in ins  # zero emissions are left out
+    furnace = d["entities"]["stone-furnace"]
+    assert furnace["size"] == [2, 2] and furnace["crafting_speed"] == 1
+    assert furnace["emissions_per_minute"]["pollution"] == pytest.approx(2)
+    assert furnace["energy_usage_kw"] == pytest.approx(90)
+    boiler = d["entities"]["boiler"]["fluid_boxes"][0]
+    assert boiler["filter"] == "steam" and boiler["production_type"] == "output"
+    conn = boiler["connections"][0]
+    assert conn["direction"] == "north" and conn["flow"] == "output"
+    assert conn["positions"] == {"north": {"x": 0, "y": -0.5}, "east": {"x": 0.5, "y": 0},
+                                 "south": {"x": 0, "y": 0.5}, "west": {"x": -0.5, "y": 0}}
+    pole = d["entities"]["small-electric-pole"]
+    assert pole["wire_reach"] == 7.5 and pole["supply_area_distance"] == 2.5
+    assert d["entities"]["transport-belt"]["belt_items_per_s"] == 15
+    assert d["entities"]["pipe-to-ground"]["max_underground_distance"] == 10
+    # technologies: trigger or unit cost, prerequisites, unlocks, the force's researched flag
+    auto = d["technologies"]["automation"]
+    assert auto["prerequisites"] == ["automation-science-pack"]
+    assert auto["unlocks"] == ["assembling-machine-1"]
+    assert auto["unit"] == {"count": 10, "seconds": 10, "packs": {"automation-science-pack": 1}}
+    assert auto["researched"] is False
+    el = d["technologies"]["electronics"]
+    assert el["researched"] is True and "unit" not in el
+    assert el["trigger"]["type"] == "craft-item" and el["trigger"]["item"] == "copper-plate"
+    assert el["trigger"]["count"] == 10
+    assert d["technologies"]["secret"]["enabled"] is False
+
+
+def test_dump_parts_stay_under_the_part_size_and_cover_everything(rt):
+    rt.lua.execute(DUMP_PROTOS)
+    _, whole = dump_all(rt)
+    rt.lua.execute('require("scripts.observe").DUMP_PART_BYTES = 1500')
+    first, parted = dump_all(rt)
+    assert first["parts"] > 3
+    assert parted == whole
+    for k in range(1, first["parts"] + 1):
+        p = rt.invoke("ap_dump", {"what": "prototypes", "part": k})
+        recs = sum(len(p[s] or []) for s in ("recipes", "items", "entities", "technologies"))
+        size = sum(len(json.dumps(r, separators=(",", ":")))
+                   for s in ("recipes", "items", "entities", "technologies") for r in p[s] or [])
+        assert recs >= 1 and (size <= 1500 or recs == 1), (k, size)
+
+
+@pytest.mark.parametrize("args, says", [
+    ({}, "what"), ({"what": "entities"}, "what"),
+    ({"what": "prototypes", "part": 0}, "part must be 1 to"),
+    ({"what": "prototypes", "part": 99}, "part must be 1 to"),
+    ({"what": "prototypes", "part": 1.5}, "whole number"),
+    ({"what": "prototypes", "part": "1"}, "whole number")])
+def test_dump_bad_args(rt, args, says):
+    rt.lua.execute(DUMP_PROTOS)
+    r = rt.invoke("ap_dump", args)
+    assert r["ok"] is False and r["error"] == "bad_args" and says in r["detail"], r
+
+
+def test_dump_needs_no_run_and_reads_the_player_force():
+    from conftest import RT
+    rt = RT(attach=False)
+    rt.lua.execute(DUMP_PROTOS)
+    rt.lua.execute("game.forces = { player = world.force }")
+    _, d = dump_all(rt)
+    assert d["recipes"]["iron-gear-wheel"]["enabled"] is True
+    assert d["technologies"]["electronics"]["researched"] is True

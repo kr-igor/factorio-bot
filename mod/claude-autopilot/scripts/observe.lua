@@ -762,4 +762,273 @@ function observe.production(character, items, fluids, seconds)
   return out
 end
 
+---------------------------------------------------------------------------- prototype dump
+
+-- ap_dump {what = "prototypes", part?}: the player-relevant facts of every recipe, item, placeable
+-- entity and technology, for the companion's planning tools (GameData) and the committed snapshot
+-- (companion/tests/data/game-2.1.25.json). Hidden recipes (2.1.25 + Space Age: the 321 recycling
+-- recipes of 662) and hidden items are left out; entities are the ones an item places, and the
+-- character. Records go
+-- in a fixed order (recipes, items, entities, technologies, each by name) and are packed into
+-- parts of at most DUMP_PART_BYTES of JSON (a 3 MB reply came through RCON whole on 2.1.25,
+-- measured; parts keep each reply, and the tick it is built in, small). Reads prototypes and the
+-- force's recipe / technology flags only.
+observe.DUMP_PART_BYTES = 100000
+
+local DIR_KEYS = {"north", "east", "south", "west"}
+
+local function xy(v)
+  if v == nil then return nil end
+  return {x = v.x or v[1], y = v.y or v[2]}
+end
+
+local function list_of(t)
+  local out = {}
+  for _, v in pairs(t or {}) do out[#out + 1] = v end
+  return out
+end
+
+local function dump_recipe(force, hand_cats, p)
+  local cats = list_of(get(function() return p.categories end))
+  table.sort(cats)
+  local hand = false
+  for _, c in ipairs(cats) do if hand_cats[c] then hand = true end end
+  if get(function() return p.hidden_from_player_crafting end) == true then hand = false end
+  local fr = get(function() return force.recipes[p.name] end)
+  return {name = p.name, seconds = p.energy, categories = cats,
+          ingredients = amounts(p.ingredients), products = amounts(p.products),
+          enabled = fr ~= nil and fr.enabled == true, hand_craftable = hand}
+end
+
+local function dump_item(p)
+  local out = {name = p.name, type = p.type, stack_size = p.stack_size,
+               place_result = name_of(get(function() return p.place_result end))}
+  local fv = get(function() return p.fuel_value end) or 0
+  if fv > 0 then
+    out.fuel_value_mj = fv / 1e6
+    out.fuel_categories = list_of(get(function() return p.fuel_categories end))
+    out.burnt_result = name_of(get(function() return p.burnt_result end))
+  end
+  return out
+end
+
+-- The emissions per minute of an entity at full load: what its energy source emits per joule
+-- times its maximum energy use, plus any flat emissions_per_second. 2.1.25: assembling machine 2
+-- 3, electric mining drill 10, boiler 30, stone furnace 2 (pollution).
+local function emissions_per_minute(p, max_usage)
+  local out = {}
+  local src = get(function() return p.electric_energy_source_prototype end)
+             or get(function() return p.burner_prototype end)
+  local epj = src and get(function() return src.emissions_per_joule end) or {}
+  for k, v in pairs(epj) do
+    if v > 0 then out[k] = (out[k] or 0) + v * (max_usage or 0) * 3600 end
+  end
+  for k, v in pairs(get(function() return p.emissions_per_second end) or {}) do
+    if v > 0 then out[k] = (out[k] or 0) + v * 60 end
+  end
+  if next(out) == nil then return nil end
+  return out
+end
+
+local function dump_fluid_boxes(p)
+  local out = {}
+  for _, fb in pairs(get(function() return p.fluidbox_prototypes end) or {}) do
+    local conns = {}
+    for _, pc in pairs(fb.pipe_connections or {}) do
+      local per_dir = {}
+      for i, pos in pairs(pc.positions or {}) do
+        if DIR_KEYS[i] then per_dir[DIR_KEYS[i]] = xy(pos) end
+      end
+      conns[#conns + 1] = {type = pc.connection_type, flow = pc.flow_direction,
+                           direction = direction_name(pc.direction), positions = per_dir,
+                           max_underground_distance = pc.max_underground_distance}
+    end
+    out[#out + 1] = {production_type = fb.production_type,
+                     filter = name_of(get(function() return fb.filter end)),
+                     connections = conns}
+  end
+  if #out == 0 then return nil end
+  return out
+end
+
+local function kw(j_per_tick)
+  if j_per_tick == nil or j_per_tick <= 0 then return nil end
+  return j_per_tick * 60 / 1000
+end
+
+local function dump_entity(p)
+  local out = {name = p.name, type = p.type, size = {p.tile_width, p.tile_height},
+               collision_box = box_of(get(function() return p.collision_box end)),
+               energy_source = energy_source(p),
+               fast_replaceable_group = get(function() return p.fast_replaceable_group end)}
+  local cats = get(function() return p.crafting_categories end)
+  if cats ~= nil then
+    out.crafting_categories = sorted_keys(cats)
+    out.crafting_speed = get(function() return p.get_crafting_speed() end)
+  end
+  local ms = get(function() return p.mining_speed end)
+  if ms ~= nil then
+    out.mining_speed = ms
+    out.resource_categories = sorted_keys(get(function() return p.resource_categories end))
+    out.mining_area_radius = get(function() return p.mining_drill_radius end)
+    out.drop_offset = xy(get(function() return p.vector_to_place_result end))
+  end
+  if p.type == "inserter" then
+    out.pickup_offset = xy(get(function() return p.inserter_pickup_position end))
+    out.drop_offset = xy(get(function() return p.inserter_drop_position end))
+    out.rotation_speed = get(function() return p.get_inserter_rotation_speed() end)
+    out.extension_speed = get(function() return p.get_inserter_extension_speed() end)
+    out.chases_belt_items = get(function() return p.inserter_chases_belt_items end)
+    out.stack_size_bonus = get(function() return p.inserter_stack_size_bonus end)
+  end
+  local bs = get(function() return p.belt_speed end)
+  if bs ~= nil then
+    out.belt_speed = bs
+    out.belt_items_per_s = bs * 480
+  end
+  out.max_underground_distance = underground_distance(p)
+  if p.type == "electric-pole" then
+    out.wire_reach = get(function() return p.get_max_wire_distance() end)
+    out.supply_area_distance = get(function() return p.get_supply_area_distance() end)
+  end
+  local max_usage = get(function() return p.get_max_energy_usage() end)
+  out.energy_usage_kw = kw(get(function() return p.energy_usage end))
+  out.max_energy_usage_kw = kw(max_usage)
+  local es = get(function() return p.electric_energy_source_prototype end)
+  if es ~= nil then out.drain_kw = kw(get(function() return es.drain end)) end
+  out.max_power_output_kw = kw(get(function() return p.get_max_power_output() end))
+  local fu = get(function() return p.get_fluid_usage_per_tick() end)
+  if fu ~= nil and fu > 0 then out.fluid_usage_per_s = fu * 60 end
+  if p.type == "boiler" then
+    out.target_temperature = get(function() return p.target_temperature end)
+  end
+  if p.type == "generator" then
+    out.maximum_temperature = get(function() return p.maximum_temperature end)
+  end
+  local ps = get(function() return p.get_pumping_speed() end)
+  if ps ~= nil and ps > 0 then out.pumping_speed_per_s = ps * 60 end
+  if p.type == "lab" then
+    out.researching_speed = get(function() return p.get_researching_speed() end)
+    out.lab_inputs = list_of(get(function() return p.lab_inputs end))
+  end
+  out.emissions_per_minute = emissions_per_minute(p, max_usage)
+  out.fluid_boxes = dump_fluid_boxes(p)
+  local bp = get(function() return p.burner_prototype end)
+  if bp ~= nil then
+    out.fuel_categories = sorted_keys(get(function() return bp.fuel_categories end))
+    out.burner_effectivity = get(function() return bp.effectivity end)
+  end
+  local mods = get(function() return p.module_inventory_size end)
+  if mods ~= nil and mods > 0 then out.module_slots = mods end
+  if p.type == "character" then
+    out.main_inventory_size = get(function()
+      return p.get_inventory_size(defines.inventory.character_main)
+    end)
+    out.build_distance = get(function() return p.build_distance end)
+    out.reach_distance = get(function() return p.reach_distance end)
+    out.reach_resource_distance = get(function() return p.reach_resource_distance end)
+    out.running_speed = get(function() return p.running_speed end)
+  end
+  local items = {}
+  for _, it in pairs(get(function() return p.items_to_place_this end) or {}) do
+    items[#items + 1] = name_of(it)
+  end
+  out.placed_by = items
+  return out
+end
+
+local function dump_technology(force, p)
+  local pre = sorted_keys(get(function() return p.prerequisites end))
+  local unlocks = {}
+  for _, e in pairs(get(function() return p.effects end) or {}) do
+    if e.type == "unlock-recipe" and e.recipe then unlocks[#unlocks + 1] = e.recipe end
+  end
+  local ft = get(function() return force.technologies[p.name] end)
+  local out = {name = p.name, prerequisites = pre, unlocks = unlocks,
+               enabled = get(function() return p.enabled end) ~= false,
+               researched = ft ~= nil and ft.researched == true}
+  local tr = get(function() return p.research_trigger end)
+  if tr ~= nil then
+    out.trigger = {type = tr.type, item = name_of(tr.item), count = tr.count,
+                   text = honesty.trigger_text(tr)}
+  else
+    local packs = {}
+    for _, ing in pairs(get(function() return p.research_unit_ingredients end) or {}) do
+      packs[ing.name] = ing.amount
+    end
+    out.unit = {count = get(function() return p.research_unit_count end),
+                count_formula = get(function() return p.research_unit_count_formula end),
+                seconds = (get(function() return p.research_unit_energy end) or 0) / 60,
+                packs = packs}
+  end
+  return out
+end
+
+local function sorted_protos(t, keep)
+  local names = {}
+  for name, p in pairs(t or {}) do
+    if keep(p) then names[#names + 1] = name end
+  end
+  table.sort(names)
+  local out = {}
+  for i, n in ipairs(names) do out[i] = t[n] end
+  return out
+end
+
+-- What an item places, and the character (its reach, inventory size, speed, crafting categories).
+local function placeable(p)
+  if p.name == "character" then return true end
+  if hidden(p) then return false end
+  local items = get(function() return p.items_to_place_this end)
+  return items ~= nil and next(items) ~= nil
+end
+
+-- Every record, in the dump's fixed order: {section, record}.
+local function dump_records(force)
+  local hand_cats = get(function() return prototypes.entity["character"].crafting_categories end)
+                    or {}
+  local recs = {}
+  local function add(section, list, fn)
+    for _, p in ipairs(list) do recs[#recs + 1] = {section, fn(p)} end
+  end
+  local all = function() return true end
+  add("recipes", sorted_protos(prototypes.recipe, function(p) return not hidden(p) end),
+      function(p) return dump_recipe(force, hand_cats, p) end)
+  add("items", sorted_protos(prototypes.item, function(p) return not hidden(p) end), dump_item)
+  add("entities", sorted_protos(prototypes.entity, placeable), dump_entity)
+  add("technologies", sorted_protos(get(function() return prototypes.technology end), all),
+      function(p) return dump_technology(force, p) end)
+  return recs
+end
+
+-- Part `part` (1-based) of the dump: {what, part, parts, counts, game_version, recipes, items,
+-- entities, technologies} (each a list of records); nil, why for a part out of range.
+function observe.dump(force, part)
+  local recs = dump_records(force)
+  local parts, size = {{}}, 0
+  for _, r in ipairs(recs) do
+    local n = json_size(r[2]) + 1
+    if size > 0 and size + n > observe.DUMP_PART_BYTES then
+      parts[#parts + 1] = {}
+      size = 0
+    end
+    local cur = parts[#parts]
+    cur[#cur + 1] = r
+    size = size + n
+  end
+  if part < 1 or part > #parts then
+    return nil, "part must be 1 to " .. #parts
+  end
+  local out = {what = "prototypes", part = part, parts = #parts,
+               game_version = get(function() return script.active_mods["base"] end),
+               recipes = {}, items = {}, entities = {}, technologies = {}, counts = {}}
+  for _, r in ipairs(recs) do out.counts[r[1]] = (out.counts[r[1]] or 0) + 1 end
+  for _, r in ipairs(parts[part]) do
+    local l = out[r[1]]
+    l[#l + 1] = r[2]
+  end
+  out.tick = game.tick
+  return out
+end
+
 return observe

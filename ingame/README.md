@@ -106,6 +106,22 @@ one JSON line each:
 - `dev_kill {unit_number}` → the building dies (`entity.die()`: on_entity_died fires)
 - `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
   spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
+- In-world measurements (green-science plan, Task 1; `tests_ingame/test_ingame_facts.py`): each
+  `dev_measure_*` builds a rig by script in its own cleared, landfilled 32x32 slot from
+  (-256, -256), on its own force `autopilot-measure` (the player force's research, statistics and
+  networks untouched), with script power (electric-energy-interface + substation), infinity
+  chests and loaders, and returns `{id}`: `dev_measure_inserter {inserter, from=chest|belt|
+  belt_backed_up, to=chest|assembler}`, `dev_measure_belt {belt?, lanes?=2}`,
+  `dev_measure_drill {into=chest|belt|furnace}`, `dev_measure_furnace {inserter?}`,
+  `dev_measure_power {assemblers?=10}` (boiler + 2 engines, water from an infinity pipe),
+  `dev_measure_lab {}`; `dev_measure_underground {name=underground-belt|pipe-to-ground}` answers at
+  once (which pair distances connect). `dev_measure_read` → every rig's cumulative counters and the
+  tick (read twice with `dev_run_ticks` between, divide); `dev_measure_clear` removes the rigs and
+  resets the force.
+
+`snapshot_gamedata.py` (run from `companion/` with the harness up, no run) writes every part of
+`ap_dump {what: "prototypes"}` to `companion/tests/data/game-<version>.json`; run it once per game
+version and commit the file.
 
 The take-over, input and button commands go through `remote` interface `claude-autopilot-test`, which claude-autopilot adds
 only when autopilot-devtools is active (never in a player's run; the companion flags extra mods in

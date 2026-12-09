@@ -227,6 +227,29 @@ bridge.register("ap_data", function(args)
   return out
 end)
 
+-- {what = "prototypes", part? = 1}: every recipe, item, placeable entity and technology's
+-- player-relevant facts (observe.dump), in parts; the reply's `parts` says how many. Reads
+-- prototypes only; needs no run (the snapshot script reads it with no run), and the force is the
+-- run's character's force when there is one, else "player" (its recipes' enabled flags and
+-- technologies' researched flags).
+bridge.register("ap_dump", function(args)
+  if args.what ~= "prototypes" then bridge.fail("bad_args", "what must be \"prototypes\"") end
+  local part = args.part
+  if part == nil then part = 1 end
+  if type(part) ~= "number" or part ~= math.floor(part) then
+    bridge.fail("bad_args", "part must be a whole number (1, 2, ...)")
+  end
+  local force = (game.forces or {})["player"]
+  if run.state() ~= "idle" then
+    local player, character = runner.resolve()
+    local ctl = character or player
+    if ctl ~= nil then force = ctl.force end
+  end
+  local out, why = observe.dump(force, part)
+  if out == nil then bridge.fail("bad_args", why) end
+  return out
+end)
+
 -- {items?, fluids?, seconds? = 60 | 600 | 3600}: the force's production statistics on the
 -- character's surface (observe.production), as the production window (P) shows them.
 bridge.register("ap_production", function(args)

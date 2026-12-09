@@ -405,6 +405,17 @@ Measured on 2.1.25 + Space Age (test server, 2026-12-08; details and in-world ch
 - Electric mining drill is a research in 2.1 (25 red); pipes, offshore pump, boiler and steam
   engine come from the steam-power trigger (craft 50 iron plates); inserters, cable, circuits,
   small poles and labs from the electronics trigger (craft 10 copper plates).
+- In the world (test server, 120 game seconds each): inserters move, chest→chest / full moving
+  belt→chest / backed-up belt→chest / chest→assembling machine 2, items/s: burner 0.79 / 0.86 /
+  0.86 / 0.79, inserter 0.86 / 0.93 / 0.91 / 0.86, long-handed 1.25 / 1.20 / 1.20 / 1.25, fast
+  2.50 / 2.81 / 2.73 / 2.50 (hand size 1). A compressed yellow belt carries 15.0 items/s, 7.5 per
+  lane. An electric mining drill gives 0.50 ore/s (chest, belt or furnace alike); a stone furnace
+  fed from a mixed ore/coal belt by an inserter makes 0.3125 plates/s. One boiler + 2 engines
+  under 10 assembling machines 2 deliver 1.55 MW (150 kW + 5 kW drain each) on 0.389 coal/s,
+  after a first minute at ~0.45 coal/s filling steam buffers. A lab does one automation unit in
+  10.0 s. Underground belts span at most 4 tiles between the pair (distance 5), pipe-to-ground 9
+  (distance 10). The prototype facts are frozen in `companion/tests/data/game-2.1.25.json`
+  (from `ap_dump`) and asserted by `companion/tests/test_gamedata_snapshot.py`.
 
 Order (changed by the player, 2026-12-08, after Milestone 2): **green science at 10/s, with the
 research that needs, comes next; defence comes later.** So Milestone 4's planning tools

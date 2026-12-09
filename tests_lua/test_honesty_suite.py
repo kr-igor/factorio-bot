@@ -523,8 +523,8 @@ def test_wait_changes_nothing_but_time(rt):
 
 # ====================================================================== RCON only
 
-AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_end", "ap_entity",
-               "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
+AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
+               "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield"}
 
 # arguments that would change something if the command ran
@@ -536,6 +536,7 @@ CHAT_ARGS = {
     "ap_cancel": {"command_id": "live"}, "ap_yield": {"command_id": "live"},
     "ap_continue": {"command_id": "live"}, "ap_status": {"command_id": "live"},
     "ap_poll": {"game_events": True},
+    "ap_dump": {"what": "prototypes"},
 }
 
 
