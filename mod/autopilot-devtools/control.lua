@@ -172,6 +172,8 @@ local function pos_of(p) return {x = p.x, y = p.y} end
 local chart_box, follow_chart
 -- below (judges): the science checks' end samples, every tick
 local science_tick
+-- below (copy check): the module io checks' samples, every few ticks
+local io_tick
 
 -- {x, y}: teleport the test character to the nearest free spot.
 handlers.dev_teleport = function(args)
@@ -1788,6 +1790,7 @@ script.on_event(defines.events.on_tick, function()
     end
   end
   science_tick()
+  io_tick()
   local at = storage.dev_pause_at
   if at and game.tick >= at then
     storage.dev_pause_at = nil
@@ -2070,7 +2073,9 @@ end
 -- dx, dy whole tiles (build_mode forced: trees and rocks in the way are marked, not built over).
 -- Returns blueprinted (count, by name), ghosts (count), offset (where the first entity's ghost
 -- landed relative to it: dx, dy when the paste lined up), the pasted area. Revive the ghosts with
--- dev_revive_ghosts.
+-- dev_revive_ghosts. clear = n (tiles): first the pasted area and n tiles around it are cleared of
+-- trees, rocks and items on the ground (removed, nothing mined; set-up on a spot dev_free_spot
+-- chose: no player buildings there), with `cleared` counts.
 handlers.dev_blueprint_paste = function(args)
   local area = area_of(args)
   local dx, dy = tonumber(args.dx), tonumber(args.dy)
@@ -2078,6 +2083,22 @@ handlers.dev_blueprint_paste = function(args)
     return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2, whole dx, dy"}
   end
   local s, force = game.surfaces["nauvis"], game.forces["player"]
+  local cleared = nil
+  if tonumber(args.clear) then
+    local m = tonumber(args.clear)
+    local c = {{area[1][1] + dx - m, area[1][2] + dy - m}, {area[2][1] + dx + m, area[2][2] + dy + m}}
+    s.request_to_generate_chunks({(c[1][1] + c[2][1]) / 2, (c[1][2] + c[2][2]) / 2},
+                                 math.ceil(math.max(c[2][1] - c[1][1], c[2][2] - c[1][2]) / 64) + 1)
+    s.force_generate_chunk_requests()
+    cleared = {}
+    for _, e in pairs(s.find_entities_filtered{area = c, type = {"tree", "simple-entity", "item-entity",
+                                                                  "corpse", "fish"}}) do
+      if e.valid then
+        cleared[e.type] = (cleared[e.type] or 0) + 1
+        e.destroy()
+      end
+    end
+  end
   -- a hair inside the area: what only touches its edge (a belt beside it) is not taken
   local inner = {{area[1][1] + 0.05, area[1][2] + 0.05}, {area[2][1] - 0.05, area[2][2] - 0.05}}
   local inv = game.create_inventory(1)
@@ -2140,11 +2161,702 @@ handlers.dev_blueprint_paste = function(args)
     landed = landed and {x = landed.x - fw.p.x, y = landed.y - fw.p.y} or nil
     return {blueprinted = #bp, by_name = names, ghosts = #(ghosts or {}), offset = landed,
             pasted = {x1 = area[1][1] + dx, y1 = area[1][2] + dy, x2 = area[2][1] + dx,
-                      y2 = area[2][2] + dy}}
+                      y2 = area[2][2] + dy}, cleared = cleared}
   end)
   inv.destroy()
   if not ok then return {ok = false, error = "lua_error", detail = tostring(res)} end
   return res
+end
+
+------------------------------------------------------------------------------ copy check: spot, inputs, feed, power
+-- Set-up for the blueprint copy check (test server only, never in a run Claude plays): where a
+-- paste of Claude's module can go (dev_free_spot), how the module is fed and drained across its
+-- bbox edge (dev_module_io, sampled from the live belts), the same supply at the paste
+-- (dev_paste_feed: infinity chests, loaders, belts; the module itself is untouched) and script
+-- power for the paste (dev_paste_power). Together they check the module, not Claude's play.
+
+local DIR_VEC = {[defines.direction.north] = {0, -1}, [defines.direction.east] = {1, 0},
+                 [defines.direction.south] = {0, 1}, [defines.direction.west] = {-1, 0}}
+local function vec_dir(x, y)
+  if x == 0 and y == -1 then return defines.direction.north end
+  if x == 1 and y == 0 then return defines.direction.east end
+  if x == 0 and y == 1 then return defines.direction.south end
+  if x == -1 and y == 0 then return defines.direction.west end
+  return nil
+end
+
+local function box_of(args)
+  local a = area_of(args)
+  if not a then return nil end
+  return {x1 = a[1][1], y1 = a[1][2], x2 = a[2][1], y2 = a[2][2]}
+end
+
+local function in_box(p, b) return p.x >= b.x1 and p.x < b.x2 and p.y >= b.y1 and p.y < b.y2 end
+local function grow(b, m) return {x1 = b.x1 - m, y1 = b.y1 - m, x2 = b.x2 + m, y2 = b.y2 + m} end
+local function shift(b, dx, dy) return {x1 = b.x1 + dx, y1 = b.y1 + dy, x2 = b.x2 + dx, y2 = b.y2 + dy} end
+local function area_box(b) return {{b.x1, b.y1}, {b.x2, b.y2}} end
+local function tile_at(p) return {x = math.floor(p.x) + 0.5, y = math.floor(p.y) + 0.5} end
+
+-- Whether Claude's map shows chunk (cx, cy): the game's charting, or dev_chart's marks (through
+-- claude-autopilot's test interface).
+local function chunk_charted(s, cx, cy)
+  local ok, v = pcall(function() return game.forces["player"].is_chunk_charted(s, {x = cx, y = cy}) end)
+  if ok and v then return true end
+  if autopilot_interface() then
+    local okr, r = pcall(remote.call, AUTOPILOT, "chunk_charted", s, cx, cy)
+    return okr and type(r) == "table" and r.charted == true
+  end
+  return false
+end
+
+local WATER_TILES = {"water", "deepwater", "water-green", "deepwater-green", "water-shallow",
+                     "water-mud", "water-wube"}
+
+-- Why the region (a box in tiles) is no place for a paste, or nil: a chunk Claude's map doesn't
+-- show, a building of the player force (characters aside), an enemy, a cliff, water, the map's edge.
+local function region_problem(s, r)
+  for cy = math.floor(r.y1 / CHUNK), math.ceil(r.y2 / CHUNK) - 1 do
+    for cx = math.floor(r.x1 / CHUNK), math.ceil(r.x2 / CHUNK) - 1 do
+      if not chunk_charted(s, cx, cy) then return "uncharted" end
+    end
+  end
+  s.request_to_generate_chunks({(r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2},
+                               math.ceil(math.max(r.x2 - r.x1, r.y2 - r.y1) / 64) + 1)
+  s.force_generate_chunk_requests()
+  local area = area_box(r)
+  for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
+    if e.valid and e.type ~= "character" then return "player_entities" end
+  end
+  if #s.find_entities_filtered{area = area, force = "enemy", limit = 1} > 0 then return "enemies" end
+  if #s.find_entities_filtered{area = area, type = "cliff", limit = 1} > 0 then return "cliffs" end
+  local okw, n = pcall(function()
+    return s.count_tiles_filtered{area = area, collision_mask = "water_tile", limit = 1}
+  end)
+  if not okw then n = s.count_tiles_filtered{area = area, name = WATER_TILES, limit = 1} end
+  if n > 0 then return "water" end
+  if s.count_tiles_filtered{area = area, name = "out-of-map", limit = 1} > 0 then return "out_of_map" end
+  return nil
+end
+
+-- {x1, y1, x2, y2, margin? = 10, step? = 8, tries? = 25}: a free spot for a paste of the module
+-- in the box: offsets east, south, west, north (in that order) at growing distances (the first
+-- one clears the box and its margin, then `step` tiles more each round; even whole tiles), the
+-- first whose moved box plus `margin` tiles around it is charted (Claude's map), generated, and
+-- has no player-force entity (characters aside), enemy, cliff, water or map edge. Returns
+-- {offset {dx, dy}, pasted (the moved box), region, checked, rejected {reason = count}}, or
+-- error no_free_spot.
+handlers.dev_free_spot = function(args)
+  local b = box_of(args)
+  if not b then return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2"} end
+  local margin = tonumber(args.margin) or 10
+  local step = tonumber(args.step) or 8
+  local tries = tonumber(args.tries) or 25
+  local s = game.surfaces["nauvis"]
+  local w, h = b.x2 - b.x1, b.y2 - b.y1
+  local function even(v) return 2 * math.ceil(v / 2) end
+  local rejected, checked = {}, 0
+  for j = 0, tries - 1 do
+    local ex, ey = even(w + margin + j * step), even(h + margin + j * step)
+    for _, o in ipairs({{ex, 0}, {0, ey}, {-ex, 0}, {0, -ey}}) do
+      checked = checked + 1
+      local pasted = shift(b, o[1], o[2])
+      local region = grow(pasted, margin)
+      local why = region_problem(s, region)
+      if why == nil then
+        return {offset = {dx = o[1], dy = o[2]}, pasted = pasted, region = region,
+                checked = checked, rejected = rejected, margin = margin}
+      end
+      rejected[why] = (rejected[why] or 0) + 1
+    end
+  end
+  return {ok = false, error = "no_free_spot", checked = checked, rejected = rejected}
+end
+
+local BELTS = {"transport-belt", "underground-belt", "splitter"}
+local IS_BELT = {["transport-belt"] = true, ["underground-belt"] = true, splitter = true}
+local BELT_TIERS = {"transport-belt", "fast-transport-belt", "express-transport-belt", "turbo-transport-belt"}
+
+-- The plain belt of the same speed as `name` (a belt, underground belt or splitter).
+local function belt_of(name)
+  local p = prototypes.entity[name]
+  if p and p.type == "transport-belt" then return name end
+  for _, b in ipairs(BELT_TIERS) do
+    local q = prototypes.entity[b]
+    if q and p and q.belt_speed == p.belt_speed then return b end
+  end
+  return "transport-belt"
+end
+
+local function lane_rate(name)
+  local p = prototypes.entity[name]
+  return p and p.belt_speed and round(p.belt_speed * 60 * 4) or nil
+end
+
+local function brief(e)
+  local out = {name = e.name, x = e.position.x, y = e.position.y, direction = e.direction,
+               dir = DIR_NAMES[e.direction]}
+  if e.type == "underground-belt" then out.type = e.belt_to_ground_type end
+  return out
+end
+
+-- How the lanes of a belt tile e flowing into a belt tile i land on i's lanes: same (straight on,
+-- or i curves from e), or all onto i's left / right lane (e side-loads i).
+local function lane_map(e, i)
+  if e.type == "underground-belt" or i.type ~= "transport-belt" then return "same" end
+  local d = DIR_VEC[i.direction]
+  if not d then return "same" end
+  local rx = math.floor(e.position.x) - math.floor(i.position.x)
+  local ry = math.floor(e.position.y) - math.floor(i.position.y)
+  if rx == -d[1] and ry == -d[2] then return "same" end
+  if i.belt_shape ~= "straight" then return "same" end
+  if rx == d[2] and ry == -d[1] then return "left" end
+  return "right"
+end
+
+local function add_contents(acc, contents)
+  for _, c in pairs(contents or {}) do
+    local name = c.name
+    if type(name) ~= "string" and name then name = name.name end
+    if name then acc[name] = (acc[name] or 0) + (c.count or 0) end
+  end
+end
+
+local function inv_contents(e)
+  local out = {}
+  for _, id in ipairs({defines.inventory.chest, defines.inventory.assembling_machine_output,
+                       defines.inventory.furnace_result}) do
+    local ok, inv = pcall(function() return e.get_inventory(id) end)
+    if ok and inv then add_contents(out, inv.get_contents()) end
+  end
+  return out
+end
+
+-- One sample of an io check: what each belt lane, inserter hand and source container holds.
+local function io_sample(c)
+  c.samples = c.samples + 1
+  for _, t in pairs(c.lane_watch) do
+    if t.entity.valid then
+      for k = 1, 2 do
+        local ok, line = pcall(function() return t.entity.get_transport_line(k) end)
+        if ok and line then add_contents(t.lanes[k], line.get_contents()) end
+      end
+    end
+  end
+  for _, w in pairs(c.item_watch) do
+    if w.inserter and w.inserter.valid then
+      local hs = w.inserter.held_stack
+      if hs and hs.valid_for_read then w.items[hs.name] = (w.items[hs.name] or 0) + hs.count end
+    end
+    if w.source and w.source.valid then add_contents(w.items, inv_contents(w.source)) end
+  end
+  for _, f in pairs(c.fluid_watch) do
+    if f.entity.valid then
+      local fl = f.entity.fluidbox[f.index]
+      if fl then f.fluids[fl.name] = (f.fluids[fl.name] or 0) + fl.amount end
+    end
+  end
+end
+
+local function lanes_avg(t, n)
+  local out = {left = {}, right = {}}
+  for k, side in ipairs({"left", "right"}) do
+    for item, v in pairs(t.lanes[k]) do out[side][item] = round(v / math.max(n, 1)) end
+  end
+  return out
+end
+
+local function io_result(c)
+  local n = c.samples
+  local r = c.static
+  for _, t in pairs(c.lane_watch) do
+    local l = lanes_avg(t, n)
+    for _, target in pairs(t.into) do target.lanes = l end
+  end
+  for _, w in pairs(c.item_watch) do
+    local items = {}
+    for k, v in pairs(w.items) do items[k] = round(v / math.max(n, 1)) end
+    w.into.items = items
+  end
+  for _, f in pairs(c.fluid_watch) do
+    local best, amount = nil, -1
+    for k, v in pairs(f.fluids) do if v > amount then best, amount = k, v end end
+    f.into.fluid = best
+  end
+  r.samples = n
+  r.end_tick = game.tick
+  return r
+end
+
+io_tick = function()
+  local checks = storage.dev_io
+  if not checks then return end
+  for _, c in pairs(checks) do
+    if not c.result then
+      if game.tick >= c.next_tick then
+        io_sample(c)
+        c.next_tick = game.tick + c.every
+      end
+      if game.tick >= c.end_tick then
+        c.result = io_result(c)
+        c.lane_watch, c.item_watch, c.fluid_watch = nil, nil, nil
+      end
+    end
+  end
+end
+
+-- {x1, y1, x2, y2, seconds? = 30, band? = 2}: how the module in the box is fed and drained across
+-- its edge, from the live world (the player force's buildings in the box and `band` tiles around
+-- it), with what flows sampled every 5 ticks for `seconds` game seconds. Returns {id}; {id} ->
+-- pending until then, else:
+--   belts: the outside belts to rebuild at a paste (mirror: every belt within the band upstream
+--     of a crossing or of a belt an inside inserter picks from), heads (where that supply enters
+--     the band: lanes {left, right} = {item = average count on the lane}, lane_rate items/s,
+--     feed_belt), crossings (outside belt -> inside belt: at, into, map: same | left | right,
+--     lanes, path: the belts it runs on inside, each with its map from the one before), picked (outside belts inside inserters pick from);
+--   sources: an inside inserter picking from an outside container or machine ({at, items}), an
+--     outside inserter dropping into the box ({inserter, source_at, items});
+--   fluids: outside pipes connected to the box ({entity, feed_at, fluid});
+--   outputs: belts leaving the box (belt: {from, at, direction}; underground: {exit}), inserters
+--     dropping outside (drain: {at}; inserter: an outside one taking from the box);
+--   unsupported: crossings not rebuilt (other fluid buildings, loaders).
+-- The game must run for the window to pass.
+handlers.dev_module_io = function(args)
+  storage.dev_io = storage.dev_io or {}
+  if args.id ~= nil then
+    local c = storage.dev_io[tonumber(args.id) or -1]
+    if c == nil then return {ok = false, error = "bad_args", detail = "unknown id"} end
+    if not c.result then return {pending = true, id = c.id, tick = game.tick, end_tick = c.end_tick} end
+    return c.result
+  end
+  local b = box_of(args)
+  if not b then return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2"} end
+  local seconds = tonumber(args.seconds) or 30
+  if seconds <= 0 or seconds > 600 then return {ok = false, error = "bad_args", detail = "seconds 1..600"} end
+  local bw = tonumber(args.band) or 2
+  local s = game.surfaces["nauvis"]
+  local band = grow(b, bw)
+  local function inside(e) return in_box(e.position, b) end
+  local function in_band(e) return in_box(e.position, band) and not in_box(e.position, b) end
+  local r = {bbox = b, band = band, belts = {mirror = {}, heads = {}, crossings = {}, picked = {}},
+             sources = {}, fluids = {}, outputs = {}, unsupported = {}}
+  local lane_watch, item_watch, fluid_watch = {}, {}, {}
+  local function watch_lanes(e, target)
+    local t = lane_watch[e.unit_number]
+    if not t then
+      t = {entity = e, lanes = {{}, {}}, into = {}}
+      lane_watch[e.unit_number] = t
+    end
+    t.into[#t.into + 1] = target
+  end
+  local seeds = {}
+  for _, e in pairs(s.find_entities_filtered{area = area_box(band), type = BELTS, force = "player"}) do
+    if inside(e) then
+      for _, o in pairs(e.belt_neighbours.outputs or {}) do
+        if not inside(o) then
+          local d = DIR_VEC[e.direction]
+          r.outputs[#r.outputs + 1] = {kind = "belt", from = brief(e), at = tile_at(o.position),
+                                       direction = e.direction, name = o.name}
+        end
+      end
+      if e.type == "underground-belt" and e.belt_to_ground_type == "input" then
+        local n = e.underground_belt_neighbour
+        if n and not inside(n) then
+          r.outputs[#r.outputs + 1] = {kind = "underground", from = brief(e), exit = brief(n),
+                                       direction = n.direction}
+        end
+      end
+    else
+      local into = nil
+      for _, o in pairs(e.belt_neighbours.outputs or {}) do
+        if inside(o) then into = o end
+      end
+      if not into and e.type == "underground-belt" and e.belt_to_ground_type == "input" then
+        local n = e.underground_belt_neighbour
+        if n and inside(n) then into = n end
+      end
+      if into and in_band(e) then
+        seeds[e.unit_number] = e
+        -- where it goes on inside the box (up to 8 belts): the plan's own tile may be further in
+        local path, cur = {}, into
+        for _ = 1, 8 do
+          local nxt = nil
+          for _, o in pairs(cur.belt_neighbours.outputs or {}) do
+            if inside(o) then nxt = o end
+          end
+          if not nxt and cur.type == "underground-belt" and cur.belt_to_ground_type == "input" then
+            local n = cur.underground_belt_neighbour
+            if n and inside(n) then nxt = n end
+          end
+          if not nxt then break end
+          path[#path + 1] = {x = nxt.position.x, y = nxt.position.y, name = nxt.name,
+                             map = cur.type == "underground-belt" and "same" or lane_map(cur, nxt)}
+          cur = nxt
+        end
+        local x = {at = brief(e), into = brief(into), map = lane_map(e, into),
+                   lane_rate = lane_rate(e.name), path = path}
+        r.belts.crossings[#r.belts.crossings + 1] = x
+        watch_lanes(e, x)
+      end
+    end
+  end
+  for _, i in pairs(s.find_entities_filtered{area = area_box(band), type = "inserter", force = "player"}) do
+    local pp, dp = i.pickup_position, i.drop_position
+    local pt = i.pickup_target
+    if inside(i) then
+      if not in_box(pp, b) and pt and pt.valid then
+        if IS_BELT[pt.type] then
+          if in_band(pt) then
+            seeds[pt.unit_number] = pt
+            r.belts.picked[#r.belts.picked + 1] = {at = brief(pt), by = brief(i)}
+          else
+            r.unsupported[#r.unsupported + 1] = {kind = "picks_far_belt", inserter = brief(i)}
+          end
+        else
+          local x = {kind = "chest", at = tile_at(pp), from = pt.name, by = brief(i)}
+          r.sources[#r.sources + 1] = x
+          item_watch[#item_watch + 1] = {inserter = i, source = pt, items = {}, into = x}
+        end
+      end
+      if not in_box(dp, b) then
+        r.outputs[#r.outputs + 1] = {kind = "drain", at = tile_at(dp), by = brief(i)}
+      end
+    elseif in_band(i) then
+      if in_box(dp, b) then
+        local x = {kind = "inserter", inserter = brief(i), source_at = tile_at(pp),
+                   from = pt and pt.valid and pt.name or nil}
+        r.sources[#r.sources + 1] = x
+        item_watch[#item_watch + 1] = {inserter = i, source = pt and pt.valid and pt or nil,
+                                       items = {}, into = x}
+      elseif in_box(pp, b) then
+        r.outputs[#r.outputs + 1] = {kind = "inserter", inserter = brief(i), at = tile_at(dp)}
+      end
+    end
+  end
+  -- the belts to rebuild: upstream of every seed, while within the band
+  local run = {}
+  local queue = {}
+  for _, e in pairs(seeds) do queue[#queue + 1] = e end
+  while #queue > 0 do
+    local e = table.remove(queue)
+    if e.valid and not run[e.unit_number] then
+      run[e.unit_number] = e
+      for _, p in pairs(e.belt_neighbours.inputs or {}) do
+        if p.force.name == "player" and in_band(p) and not run[p.unit_number] then queue[#queue + 1] = p end
+      end
+      if e.type == "underground-belt" and e.belt_to_ground_type == "output" then
+        local n = e.underground_belt_neighbour
+        if n and in_band(n) and not run[n.unit_number] then queue[#queue + 1] = n end
+      end
+    end
+  end
+  for u, e in pairs(run) do
+    r.belts.mirror[#r.belts.mirror + 1] = brief(e)
+    local fed = false
+    for _, p in pairs(e.belt_neighbours.inputs or {}) do
+      if run[p.unit_number] then fed = true end
+    end
+    if e.type == "underground-belt" and e.belt_to_ground_type == "output" then
+      local n = e.underground_belt_neighbour
+      if n and run[n.unit_number] then fed = true end
+    end
+    if not fed then
+      local hd = {at = brief(e), lane_rate = lane_rate(e.name), feed_belt = belt_of(e.name)}
+      r.belts.heads[#r.belts.heads + 1] = hd
+      watch_lanes(e, hd)
+    end
+  end
+  -- pipes crossing the edge
+  for _, e in pairs(s.find_entities_filtered{area = area_box(band), force = "player"}) do
+    if e.valid and in_band(e) and not IS_BELT[e.type] and e.type ~= "inserter" then
+      local okn, nb = pcall(function() return #e.fluidbox end)
+      for k = 1, (okn and nb or 0) do
+        for _, c in pairs(e.fluidbox.get_connections(k) or {}) do
+          if c.owner and c.owner.valid and inside(c.owner) then
+            if e.type == "pipe" or e.type == "pipe-to-ground" then
+              local feed_at = tile_at(e.position)
+              if e.type == "pipe-to-ground" then
+                for _, pc in pairs(e.fluidbox.get_pipe_connections(k) or {}) do
+                  if pc.connection_type == "normal" and pc.target_position then
+                    feed_at = tile_at(pc.target_position)
+                  end
+                end
+              end
+              local x = {entity = brief(e), feed_at = feed_at, into = brief(c.owner)}
+              r.fluids[#r.fluids + 1] = x
+              fluid_watch[#fluid_watch + 1] = {entity = e, index = k, fluids = {}, into = x}
+            else
+              r.unsupported[#r.unsupported + 1] = {kind = "fluid", entity = brief(e)}
+            end
+          end
+        end
+      end
+    end
+  end
+  local id = (storage.dev_io_next or 0) + 1
+  storage.dev_io_next = id
+  local every = 5
+  storage.dev_io[id] = {id = id, static = r, lane_watch = lane_watch, item_watch = item_watch,
+                        fluid_watch = fluid_watch, samples = 0, every = every, next_tick = game.tick,
+                        end_tick = game.tick + math.floor(seconds * 60 + 0.5)}
+  r.id, r.start_tick = id, game.tick
+  local nh = 0
+  for _ in pairs(run) do nh = nh + 1 end
+  return {id = id, start_tick = game.tick, end_tick = storage.dev_io[id].end_tick, belts = nh,
+          sources = #r.sources, fluids = #r.fluids, outputs = #r.outputs}
+end
+
+-- Entities of the paste's supply, on the player force (no build event: never placed_by_run).
+local function feed_make(s, made, spec)
+  local e = s.create_entity{name = spec.name, position = spec.position, force = "player",
+                            direction = spec.direction, type = spec.type,
+                            create_build_effect_smoke = false}
+  if not e then error("could not create " .. spec.name .. " at " .. spec.position.x .. "," .. spec.position.y) end
+  made[spec.name] = (made[spec.name] or 0) + 1
+  return e
+end
+
+local function free_for(s, spec)
+  return s.can_place_entity{name = spec.name, position = spec.position, direction = spec.direction,
+                            force = "player"}
+end
+
+local function filled_chest(s, made, pos, items)
+  local c = feed_make(s, made, {name = "infinity-chest", position = pos})
+  local k = 0
+  local names = {}
+  for item in pairs(items or {}) do names[#names + 1] = item end
+  table.sort(names)
+  for _, item in ipairs(names) do
+    if prototypes.item[item] and k < 10 then
+      k = k + 1
+      c.set_infinity_container_filter(k, {name = item, count = 100, mode = "exactly"})
+    end
+  end
+  return c, k
+end
+
+local function drain_chest(s, made, pos)
+  local c = feed_make(s, made, {name = "infinity-chest", position = pos})
+  c.remove_unfiltered_items = true
+  return c
+end
+
+local function has_items(t)
+  for _ in pairs(t or {}) do return true end
+  return false
+end
+
+-- A head of the rebuilt belts fed at full belt rate: `ext` belts upstream of it, a straight one
+-- behind those, and per lane with items a side-load from that side (belt, loader-1x1 from an
+-- infinity chest holding the lane's items), as dev_e2e_trunk feeds its trunk. ext grows until
+-- every tile is free.
+local function feed_head(s, made, hd, dx, dy)
+  local d = DIR_VEC[hd.at.direction]
+  if not d then return {ok = false, error = "direction"} end
+  local ux, uy = d[1], d[2]
+  local hx, hy = hd.at.x + dx, hd.at.y + dy
+  local sides = {}
+  local lanes = hd.lanes or {left = {}, right = {}}
+  if has_items(lanes.left) then sides[#sides + 1] = {v = {uy, -ux}, items = lanes.left, lane = "left"} end
+  if has_items(lanes.right) then sides[#sides + 1] = {v = {-uy, ux}, items = lanes.right, lane = "right"} end
+  for ext = 1, 8 do
+    local nx, ny = hx - ext * ux, hy - ext * uy
+    local specs = {}
+    for k = 1, ext + 1 do
+      specs[#specs + 1] = {name = hd.feed_belt, position = {x = hx - k * ux, y = hy - k * uy},
+                           direction = hd.at.direction}
+    end
+    for _, sd in ipairs(sides) do
+      local vx, vy = sd.v[1], sd.v[2]
+      local toward = vec_dir(-vx, -vy)
+      specs[#specs + 1] = {name = hd.feed_belt, position = {x = nx + vx, y = ny + vy}, direction = toward}
+      specs[#specs + 1] = {name = "loader-1x1", position = {x = nx + 2 * vx, y = ny + 2 * vy},
+                           direction = toward, type = "output"}
+      specs[#specs + 1] = {name = "infinity-chest", position = {x = nx + 3 * vx, y = ny + 3 * vy},
+                           items = sd.items}
+    end
+    local free = true
+    for _, sp in ipairs(specs) do
+      if not free_for(s, sp) then free = false break end
+    end
+    if free then
+      for _, sp in ipairs(specs) do
+        if sp.name == "infinity-chest" then filled_chest(s, made, sp.position, sp.items)
+        else feed_make(s, made, sp) end
+      end
+      local fed = {}
+      for _, sd in ipairs(sides) do fed[#fed + 1] = sd.lane end
+      return {ok = true, at = {x = hx, y = hy}, ext = ext, lanes_fed = fed}
+    end
+  end
+  return {ok = false, error = "no_room", at = {x = hx, y = hy}}
+end
+
+-- {id (a finished dev_module_io), dx, dy}: the module's supply rebuilt at its paste moved dx, dy:
+-- the outside belts (mirror) with every head fed at full belt rate on the lanes the original's
+-- carry (feed_head), infinity chests where inside inserters pick from outside containers, outside
+-- inserters into the box with an infinity chest behind them, infinity pipes where pipes cross
+-- (at least 100 % of the fluid seen), and drains where the module's outputs leave the box
+-- (loader-1x1 into a deleting infinity chest after a belt, a deleting infinity chest where an
+-- inserter drops). Returns {made (by name), heads, failed}.
+handlers.dev_paste_feed = function(args)
+  local c = storage.dev_io and storage.dev_io[tonumber(args.id) or -1]
+  local dx, dy = tonumber(args.dx), tonumber(args.dy)
+  if not c or not dx or not dy then return {ok = false, error = "bad_args", detail = "id of a dev_module_io, dx, dy"} end
+  if not c.result then return {ok = false, error = "pending"} end
+  local r = c.result
+  local s = game.surfaces["nauvis"]
+  local made, failed, heads = {}, {}, {}
+  local function try(what, fn)
+    local ok, err = pcall(fn)
+    if not ok then failed[#failed + 1] = {what = what, error = tostring(err)} end
+  end
+  local function at(p) return {x = p.x + dx, y = p.y + dy} end
+  -- belts: plain and splitters first, then underground ends (they pair with what is there)
+  local order = {}
+  for _, m in ipairs(r.belts.mirror) do if m.type == nil then order[#order + 1] = m end end
+  for _, m in ipairs(r.belts.mirror) do if m.type ~= nil then order[#order + 1] = m end end
+  for _, m in ipairs(order) do
+    try("belt " .. m.name, function()
+      feed_make(s, made, {name = m.name, position = at(m), direction = m.direction, type = m.type})
+    end)
+  end
+  for _, hd in ipairs(r.belts.heads) do
+    local okh, res = pcall(feed_head, s, made, hd, dx, dy)
+    if not okh then res = {ok = false, error = tostring(res)} end
+    heads[#heads + 1] = res
+    if not res.ok then failed[#failed + 1] = {what = "head", error = res.error, at = res.at} end
+  end
+  for _, src in ipairs(r.sources) do
+    try("source " .. src.kind, function()
+      if src.kind == "chest" then
+        filled_chest(s, made, at(src.at), src.items)
+      else
+        local i = src.inserter
+        feed_make(s, made, {name = i.name, position = at(i), direction = i.direction})
+        filled_chest(s, made, at(src.source_at), src.items)
+      end
+    end)
+  end
+  for _, f in ipairs(r.fluids) do
+    try("fluid", function()
+      if not f.fluid then error("no fluid seen") end
+      if f.entity.name ~= "pipe" then
+        feed_make(s, made, {name = f.entity.name, position = at(f.entity), direction = f.entity.direction})
+      end
+      local p = feed_make(s, made, {name = "infinity-pipe", position = at(f.feed_at)})
+      p.set_infinity_pipe_filter{name = f.fluid, percentage = 1, mode = "at-least"}
+    end)
+  end
+  for _, o in ipairs(r.outputs) do
+    try("output " .. o.kind, function()
+      if o.kind == "belt" or o.kind == "underground" then
+        local d = DIR_VEC[o.direction]
+        local p = o.kind == "belt" and at(o.at) or at(o.exit)
+        if o.kind == "underground" then
+          feed_make(s, made, {name = o.exit.name, position = p, direction = o.direction, type = "output"})
+          p = {x = p.x + d[1], y = p.y + d[2]}
+        end
+        feed_make(s, made, {name = "loader-1x1", position = p, direction = o.direction, type = "input"})
+        drain_chest(s, made, {x = p.x + d[1], y = p.y + d[2]})
+      elseif o.kind == "drain" then
+        drain_chest(s, made, at(o.at))
+      elseif o.kind == "inserter" then
+        local i = o.inserter
+        feed_make(s, made, {name = i.name, position = at(i), direction = i.direction})
+        drain_chest(s, made, at(o.at))
+      end
+    end)
+  end
+  return {made = made, heads = heads, failed = failed, failed_count = #failed}
+end
+
+-- {x1, y1, x2, y2} (the paste): its electric poles kept to their own network (copper wires to
+-- poles outside the box cut), and, unless the box holds its own producer (generator, solar
+-- panel, energy interface), script power: a substation outside the box within wire reach of the
+-- pole nearest the edge, an electric-energy-interface beside it. Returns {poles, cut, needed,
+-- substation, network_ok (the substation on the pole's network)}.
+handlers.dev_paste_power = function(args)
+  local b = box_of(args)
+  if not b then return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2"} end
+  local s = game.surfaces["nauvis"]
+  local poles = s.find_entities_filtered{area = area_box(b), type = "electric-pole", force = "player"}
+  local function isolate(p)
+    local n = 0
+    local con = p.get_wire_connector(defines.wire_connector_id.pole_copper, false)
+    for _, c in pairs(con and con.connections or {}) do
+      if not in_box(c.target.owner.position, b) then
+        con.disconnect_from(c.target)
+        n = n + 1
+      end
+    end
+    return n
+  end
+  local cut = 0
+  for _, p in pairs(poles) do cut = cut + isolate(p) end
+  local out = {poles = #poles, cut = cut}
+  if #poles == 0 then out.needed = false return out end
+  if #s.find_entities_filtered{area = area_box(b), force = "player", limit = 1,
+                               type = {"generator", "solar-panel", "burner-generator",
+                                       "electric-energy-interface"}} > 0 then
+    out.needed = false
+    return out
+  end
+  out.needed = true
+  local function edge_d(p)
+    return math.min(p.position.x - b.x1, b.x2 - p.position.x, p.position.y - b.y1, b.y2 - p.position.y)
+  end
+  table.sort(poles, function(a, c) return edge_d(a) < edge_d(c) end)
+  local subp = prototypes.entity["substation"]
+  for _, p in ipairs(poles) do
+    local reach = math.min(p.prototype.get_max_wire_distance(), subp.get_max_wire_distance())
+    local cands = {}
+    local px, py = math.floor(p.position.x + 0.5), math.floor(p.position.y + 0.5)
+    local rr = math.floor(reach)
+    for x = px - rr, px + rr do
+      for y = py - rr, py + rr do
+        local d = math.sqrt((x - p.position.x) ^ 2 + (y - p.position.y) ^ 2)
+        -- the substation's 2x2 box wholly outside the module's box
+        local outside = x + 1 <= b.x1 or x - 1 >= b.x2 or y + 1 <= b.y1 or y - 1 >= b.y2
+        if d <= reach - 0.5 and outside then cands[#cands + 1] = {x = x, y = y, d = d} end
+      end
+    end
+    table.sort(cands, function(a, c) return a.d < c.d end)
+    for _, cp in ipairs(cands) do
+      if s.can_place_entity{name = "substation", position = {cp.x, cp.y}, force = "player"} then
+        for _, o in ipairs({{0, 2}, {2, 0}, {0, -2}, {-2, 0}, {2, 2}, {-2, 2}, {2, -2}, {-2, -2}}) do
+          local ep = {cp.x + o[1], cp.y + o[2]}
+          if s.can_place_entity{name = "electric-energy-interface", position = ep, force = "player"} then
+            local sub = s.create_entity{name = "substation", position = {cp.x, cp.y}, force = "player",
+                                        create_build_effect_smoke = false}
+            if not s.can_place_entity{name = "electric-energy-interface", position = ep, force = "player"} then
+              sub.destroy()
+              break
+            end
+            local eei = s.create_entity{name = "electric-energy-interface", position = ep, force = "player",
+                                        create_build_effect_smoke = false}
+            eei.electric_buffer_size = 1e10
+            eei.power_production = 1e9
+            eei.power_usage = 0
+            local sc = sub.get_wire_connector(defines.wire_connector_id.pole_copper, true)
+            local pc = p.get_wire_connector(defines.wire_connector_id.pole_copper, true)
+            for _, c in pairs(sc.connections or {}) do
+              local o2 = c.target.owner.position
+              if not in_box(o2, b) then sc.disconnect_from(c.target) end
+            end
+            sc.connect_to(pc, false)
+            return {poles = #poles, cut = cut, needed = true,
+                    substation = pos_of(sub.position), interface = pos_of(eei.position),
+                    pole = pos_of(p.position),
+                    network_ok = sub.electric_network_id ~= nil and sub.electric_network_id == p.electric_network_id}
+          end
+        end
+      end
+    end
+  end
+  out.ok = false
+  out.error = "no_room_for_power"
+  return out
 end
 
 -- {x, y, length, lanes = {north item?, south item?}, below? = 8}: the fake-Claude scenarios'

@@ -139,10 +139,36 @@ one JSON line each:
   {reset?}` → total pollution, polluted chunks, the farthest (reach) and the most polluted,
   spawners (count, nearest, those in polluted chunks), attacks {hits, attacked, lost,
   lost_by_name} since the last reset, evolution factor (whole surface, not only what is charted).
-- Copy-check set-up (test server only): `dev_blueprint_paste {x1, y1, x2, y2, dx, dy}` →
-  blueprints the player force's buildings in the area and builds it as ghosts moved dx, dy
-  (`offset`: where it landed; `pasted`: the area); `dev_revive_ghosts {x1, y1, x2, y2}` → builds
-  the ghosts there (no items, no build event). `dev_e2e_trunk {x, y, length, lanes, below?,
+  `e2e.py` runs the science judge twice: `judge` right after the run and `judge_sustained` 20
+  game minutes after its window ends (informational: `judge_sustained_rate_met` is reported but
+  kept out of `ok`, see `scenarios.py`). `e2e.py <scenario> --from-save <save> --judge-only
+  [--module-plan NAME] [--lineage-id ID]` starts the harness from a save and runs only the
+  judges: no daemon, no Claude, no new run (the lineage is the save's own, from `ap_setup`).
+- Copy-check set-up (test server only; it checks Claude's module, not Claude's play):
+  `dev_blueprint_paste {x1, y1, x2, y2, dx, dy, clear?}` → blueprints the player force's
+  buildings in the area and builds it as ghosts moved dx, dy (`offset`: where it landed;
+  `pasted`: the area; `clear = n`: trees, rocks and items on the ground removed from the pasted
+  area and n tiles around it first); `dev_revive_ghosts {x1, y1, x2, y2}` → builds the ghosts
+  there (no items, no build event). `dev_free_spot {x1, y1, x2, y2, margin?=10, step?=8,
+  tries?=25}` → `offset {dx, dy}` (even tiles) for a paste: east, south, west, north at growing
+  distances, the first whose moved box plus `margin` is charted as Claude's map shows it
+  (claude-autopilot's test interface `chunk_charted`), generated, and free of player-force
+  buildings (characters aside), enemies, cliffs, water and the map's edge; `rejected` counts
+  the reasons. `dev_module_io {x1, y1, x2, y2, seconds?=30, band?=2}` → `{id}`, then `{id}`:
+  how the module is fed and drained across its edge, sampled every 5 ticks: `belts` (crossings:
+  an outside belt running into an inside one, with its lane mapping same / left / right;
+  picked: outside belts inside inserters pick from; mirror: the outside belts within the band
+  upstream of those; heads: where that supply enters the band, each with `lanes {left, right}`
+  = average items on the lane and `lane_rate`), `sources` (outside containers inside inserters
+  pick from, outside inserters dropping in), `fluids` (pipes crossing), `outputs` (belts
+  leaving, inserters dropping outside), `unsupported`. `dev_paste_feed {id, dx, dy}` → the same
+  supply at the paste: the mirrored belts, each head fed at full belt rate on the lanes the
+  original's carry (side-loads from loader-1x1s and infinity chests, as `dev_e2e_trunk` feeds
+  its trunk), infinity chests / pipes for the other inputs, deleting infinity chests (behind a
+  loader for belts) where it outputs; `made`, `heads`, `failed`. `dev_paste_power {x1, y1, x2,
+  y2}` → the paste's poles kept to their own network (wires to outside poles cut) and, unless it
+  holds a producer, a substation within wire reach of its pole nearest the edge with an
+  electric-energy-interface beside it (`network_ok`). `dev_e2e_trunk {x, y, length, lanes, below?,
   clear_only?}` → the fake-Claude scenarios' fixture: cleared landfilled ground, a belt fed both
   lanes from infinity chests, script power (`ingame/scenarios.py`).
 - `dev_speed {speed}` → game.speed 0.25..4 (test server only)

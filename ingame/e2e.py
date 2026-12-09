@@ -39,10 +39,17 @@ server has no player.
   scripted session on a test fixture (scenarios.py; no usage) - run these first. Judged after
   the run: the companion's own objective check (run_end.objective_check), dev_science_check over
   10 game minutes (rate >= 0.95 x target, every machine placed by the run), dev_pollution_report
-  (also sampled during the run: pollution reach over time, attacks, losses); copy also: a tiled
-  plan_check came back ok, and the blueprint copy check (Claude's module blueprinted, pasted
-  --paste-offset away, ghosts revived with dev_revive_ghosts: the module and its paste make
-  >= 1.9 x the module alone).
+  (also sampled during the run: pollution reach over time, attacks, losses); a sustained window
+  20 game minutes later (judge_sustained, informational: judge_sustained_rate_met is outside ok;
+  --sustained-gap-min); copy also: a copy of the module checked against the world (plan_check
+  with tiled, or plan_transform / plan_tile whose check came back ok; the method is named), and
+  the blueprint copy check (scenarios.py: Claude's module pasted at a free spot or
+  --paste-offset, revived, fed as the original is and powered by devtools; the paste alone
+  makes >= 0.95 x the module's design rate).
+- --judge-only (science scenarios, with --from-save): the harness from the save and the judges
+  alone, no daemon, no Claude, no new run (a run left in the save is ended first);
+  --module-plan, --lineage-id (default: the save's own, ap_setup). Summary:
+  e2e/<scenario>-judge-only-summary.json.
 
 Prints a JSON summary (tool calls with their whys, ticks, wall time, Claude's turns, how the run
 ended, the checks) and exits 1 if a check failed. Transcript text is never printed (it carries
@@ -268,7 +275,8 @@ EMERGENCY_AFTER_S = 300  # past --max-wall-s with the run still going: press tak
 def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | None = None,
         resume: str | None = None, from_save: str | None = None,
         speed: float | None = None, fake: bool = False, module_plan: str | None = None,
-        paste_offset: tuple[int, int] | None = None) -> dict:
+        paste_offset: tuple[int, int] | None = None,
+        sustained_gap_s: float | None = sc.SUSTAINED_GAP_S) -> dict:
     h = Harness()
     E2E_DIR.mkdir(parents=True, exist_ok=True)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -481,36 +489,19 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                 key = f"{c.get('tool')}:{r.get('reason')}"
                 blocked[key] = blocked.get(key, 0) + 1
         if science:
-            item = sc.SCIENCE[scenario][1]
-            judge = sc.science_judge(h, scenario)
-            pollution_over_time.append(sc.pollution_sample(h))
             oc = end_entry.get("objective_check") or {}
-            summary.update(judge=judge, pollution=sc.pollution(h),
-                           pollution_over_time=pollution_over_time, calls_by_tool=by_tool,
-                           blocked=blocked,
-                           inventory_end=h.rcon("dev_give", {"items": {}}).get("inventory"))
             checks.update({
-                "judge_rate_met": judge["rate_met"],
-                "judge_machines_placed_by_run": judge["all_placed_by_run"],
                 "objective_check_passed": oc.get("status") == "passed",
                 "ended_claude_finished": end_entry.get("reason") == "claude_finished",
                 "not_capped": capped is None,
             })
-            if scenario == "copy":
-                checks["plan_check_tiled_ok"] = sc.tiled_check_ok(calls) is True
-                plan_name = module_plan or (sc.FAKE_PLAN["copy"] if fake else None)
-                rec = sc.stored_plan(RUNS_DIR, setup.get("lineage_id"), plan_name) \
-                    if plan_name else None
-                bbox = ((rec or {}).get("summary") or {}).get("bbox")
-                if bbox:
-                    dx, dy = paste_offset or (2 * (bbox["x2"] - bbox["x1"]), 0)
-                    bp = sc.blueprint_copy_check(h, bbox, dx, dy, item)
-                    summary["blueprint_copy"] = {"plan": plan_name, **bp}
-                    checks["blueprint_copy_doubles"] = bool(bp.get("passed"))
-                else:
-                    summary["blueprint_copy"] = {
-                        "skipped": f"no stored plan {plan_name!r} of this game (--module-plan "
-                                   "names Claude's module)"}
+            science_judges(h, scenario, summary, checks, calls, setup.get("lineage_id"),
+                           module_plan or (sc.FAKE_PLAN["copy"] if fake else None),
+                           paste_offset, sustained_gap_s)
+            pollution_over_time.append(sc.pollution_sample(h))
+            summary.update(pollution_over_time=pollution_over_time, calls_by_tool=by_tool,
+                           blocked=blocked,
+                           inventory_end=h.rcon("dev_give", {"items": {}}).get("inventory"))
         if scenario == "iron":
             iron = h.rcon("dev_iron_check", {})
             summary.update(world=iron, calls_by_tool=by_tool, blocked=blocked,
@@ -561,6 +552,104 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             h.stop()
 
 
+def science_judges(h: Harness, scenario: str, summary: dict, checks: dict, calls: list[dict],
+                   lineage_id: str | None, module_plan: str | None,
+                   paste_offset: tuple[int, int] | None,
+                   sustained_gap_s: float | None = sc.SUSTAINED_GAP_S) -> None:
+    """The science judges after a run (or on a save, --judge-only), into summary and checks:
+    judge (10 game minutes now), judge_sustained (another window sustained_gap_s later;
+    informational, outside ok), pollution; copy: the tiled check and the blueprint copy check."""
+    item = sc.SCIENCE[scenario][1]
+    judge = sc.science_judge(h, scenario)
+    summary["judge"] = judge
+    checks.update({"judge_rate_met": judge["rate_met"],
+                   "judge_machines_placed_by_run": judge["all_placed_by_run"]})
+    info = summary.setdefault("informational_checks", {})
+    if sustained_gap_s is not None:
+        sus = sc.sustained_judge(h, scenario, judge, gap_s=sustained_gap_s)
+        summary["judge_sustained"] = sus
+        info["judge_sustained_rate_met"] = sus["rate_met"]
+    summary["pollution"] = sc.pollution(h)
+    if scenario != "copy":
+        return
+    tiled = sc.tiled_check(calls)
+    summary["tiled_check"] = tiled
+    checks["plan_check_tiled_ok"] = bool(tiled and tiled["ok"])
+    rec = sc.stored_plan(RUNS_DIR, lineage_id, module_plan) if module_plan else None
+    bbox = ((rec or {}).get("summary") or {}).get("bbox")
+    if bbox:
+        bp = sc.blueprint_copy_check(h, bbox, item, offset=paste_offset,
+                                     plan=(rec or {}).get("plan"))
+        summary["blueprint_copy"] = {"plan": module_plan, **bp}
+        checks["blueprint_copy_doubles"] = bool(bp.get("passed"))
+    else:
+        summary["blueprint_copy"] = {
+            "skipped": f"no stored plan {module_plan!r} of lineage {lineage_id} (--module-plan "
+                       "names Claude's module)"}
+
+
+def lineage_calls(lineage_id: str | None) -> tuple[Path | None, list[dict]]:
+    """The tool calls of the lineage's latest run (its timeline), for the judges that read
+    Claude's calls."""
+    if not lineage_id or not RUNS_DIR.exists():
+        return None, []
+    for d in sorted(RUNS_DIR.iterdir(), reverse=True):
+        try:
+            setup = json.loads((d / "setup.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if setup.get("lineage_id") == lineage_id:
+            calls = [e for e in read_jsonl(d / "timeline.jsonl") if e.get("kind") == "tool_call"]
+            return d, calls
+    return None, []
+
+
+def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
+               lineage_id: str | None = None, speed: float | None = None,
+               paste_offset: tuple[int, int] | None = None,
+               sustained_gap_s: float | None = sc.SUSTAINED_GAP_S) -> dict:
+    """The judges alone on a save: the harness started from it, no daemon, no Claude, no run.
+    The lineage id is the save's own (ap_setup without a proposal changes nothing), unless
+    given; the tiled check reads the lineage's latest run's calls."""
+    h = Harness()
+    if h._alive_pid("server") is not None:
+        raise RuntimeError("--judge-only starts the harness from the save: stop it first "
+                           "(harness.py stop)")
+    h.start(fresh_map=False, save=from_save)
+    summary: dict = {"scenario": scenario, "judge_only": True, "from_save": from_save,
+                     "module_plan": module_plan}
+    checks: dict = {}
+    try:
+        p = poll(h)
+        summary["state_at_start"] = {"state": p.get("state"), "paused": p.get("paused"),
+                                     "tick": p.get("tick")}
+        if p["state"] != "idle":
+            h.rcon("ap_end", {"run_id": p["run_id"], "reason": "e2e_judge_only"})
+        setup = h.rcon("ap_setup", {})
+        summary["save_lineage_id"] = setup.get("lineage_id")
+        lineage = lineage_id or setup.get("lineage_id")
+        summary["lineage_id"] = lineage
+        if lineage_id and setup.get("lineage_id") not in (None, lineage_id):
+            summary["lineage_note"] = "--lineage-id differs from the save's own"
+        if speed is not None:
+            summary["speed"] = h.rcon("dev_speed", {"speed": speed})
+        summary["chart"] = chart_like_a_client(h)
+        run_dir, calls = lineage_calls(lineage)
+        summary["calls_from"] = str(run_dir) if run_dir else None
+        science_judges(h, scenario, summary, checks, calls, lineage, module_plan,
+                       paste_offset, sustained_gap_s)
+        summary["checks"] = checks
+        summary["ok"] = all(checks.values())
+        return summary
+    finally:
+        if speed is not None and h._alive_pid("server") is not None:
+            try:
+                h.rcon("dev_speed", {"speed": 1})
+            except Exception:  # noqa: BLE001 - best effort while tearing down
+                pass
+        h.stop()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("scenario", choices=["chop", "take_back", "iron", *sc.SCIENCE])
@@ -578,8 +667,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--module-plan", metavar="NAME",
                     help="copy: Claude's stored module plan to blueprint (fake: green-module)")
     ap.add_argument("--paste-offset", metavar="DX,DY",
-                    help="copy: where the blueprint paste goes, whole tiles (default: twice the "
-                         "module's width east)")
+                    help="copy: where the blueprint paste goes, whole tiles (default: a free "
+                         "spot found by dev_free_spot)")
+    ap.add_argument("--judge-only", action="store_true",
+                    help="with --from-save: start the harness from the save and run only the "
+                         "judges (no daemon, no Claude, no run)")
+    ap.add_argument("--lineage-id", metavar="ID",
+                    help="--judge-only: the lineage whose stored plans and calls are read "
+                         "(default: the save's own, from ap_setup)")
+    ap.add_argument("--sustained-gap-min", type=float, default=sc.SUSTAINED_GAP_S / 60,
+                    help="science scenarios: game minutes from the judge's window to the "
+                         "sustained one (default 20; 0 or less: no sustained window)")
     ap.add_argument("--resume", metavar="RUN",
                     help="resume this capped or suspended run (harness running, paused in it)")
     ap.add_argument("--from-save", metavar="NAME",
@@ -591,6 +689,12 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--speed must be 0.25..4")
     if a.fake and a.scenario not in sc.SCIENCE:
         ap.error("--fake is for the science scenarios (take_back is always fake)")
+    if a.judge_only and (a.scenario not in sc.SCIENCE or not a.from_save or a.fake
+                         or a.resume):
+        ap.error("--judge-only needs a science scenario and --from-save (no --fake, --resume)")
+    if a.lineage_id and not a.judge_only:
+        ap.error("--lineage-id is for --judge-only (a run reads its own)")
+    gap = a.sustained_gap_min * 60 if a.sustained_gap_min > 0 else None
     wall, calls, game_min = (600, 40, None)
     if a.scenario in sc.SCIENCE:
         wall, calls, game_min = sc.SCIENCE[a.scenario][3]
@@ -604,9 +708,16 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             ap.error("--paste-offset is DX,DY in whole tiles")
         offset = (dx, dy)
-    summary = run(a.scenario, wall, calls, game_min, a.resume, a.from_save, a.speed,
-                  fake=a.fake, module_plan=a.module_plan, paste_offset=offset)
-    out = E2E_DIR / f"{a.scenario}-summary.json"
+    E2E_DIR.mkdir(parents=True, exist_ok=True)
+    if a.judge_only:
+        summary = judge_only(a.scenario, a.from_save, a.module_plan, a.lineage_id, a.speed,
+                             offset, gap)
+        out = E2E_DIR / f"{a.scenario}-judge-only-summary.json"
+    else:
+        summary = run(a.scenario, wall, calls, game_min, a.resume, a.from_save, a.speed,
+                      fake=a.fake, module_plan=a.module_plan, paste_offset=offset,
+                      sustained_gap_s=gap)
+        out = E2E_DIR / f"{a.scenario}-summary.json"
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     if a.scenario == "iron" or a.scenario in sc.SCIENCE:  # hundreds of calls: print the totals, the full list is in the file
         short = {k: v for k, v in summary.items() if k != "tool_calls"}

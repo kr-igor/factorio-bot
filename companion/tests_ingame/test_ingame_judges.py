@@ -7,7 +7,11 @@
 - the companion's objective check (judge.objective_check) on the real game: `wait` through the
   window, products_finished before and after, passed / failed against the target;
 - dev_pollution_report: attacks and losses counted from the enemy force's hits, polluted chunks
-  and spawners standing in pollution.
+  and spawners standing in pollution;
+- the blueprint copy check (scenarios.blueprint_copy_check) on a module whose belt input crosses
+  its edge: a free spot found, the input's lanes read, the paste fed the same lanes from
+  devtools sources and powered by script, reaching the plan's rate alone;
+- dev_free_spot: a player building in the way moves the spot; uncharted land is never chosen.
 
 The module (a test fixture, never shown to Claude): a trunk belt fed copper plates and gears
 (dev_e2e_trunk, script power), two assembling machines 2 on automation-science-pack below it,
@@ -98,6 +102,132 @@ def test_science_check_and_the_blueprint_copy(h, module):
     assert whole["machines"]["total"] >= 2 * N
 
 
+COPY_TRUNK_X, COPY_TRUNK_Y = 10, -130  # the copy-check module's own trunk, apart from the above
+
+
+@pytest.fixture
+def belt_module(h):
+    """A module with its own belt (a belt input crossing its edge; an underground pair in it): a
+    trunk (dev_e2e_trunk, copper plates on the left lane, gears on the right) ends just west of
+    it and runs into the module's belt; two assembling machines 2 on red science below that belt. Built by a run's
+    build_plan; the run ended (the game runs)."""
+    for t in sc.RESEARCH:
+        assert h.rcon("dev_research", {"technology": t})["ok"] is True
+    x0 = COPY_TRUNK_X + sc.MODULE_DX
+    # the module's ground first (clear_only clears 8 tiles west of x too), then the trunk
+    clear = h.rcon("dev_e2e_trunk", {"x": x0, "y": COPY_TRUNK_Y, "length": W + 2,
+                                     "clear_only": True})
+    assert clear["ok"] is True, clear
+    r = h.rcon("dev_e2e_trunk", {"x": COPY_TRUNK_X, "y": COPY_TRUNK_Y, "length": sc.MODULE_DX,
+                                 "lanes": sc.LANES[PACK]})
+    assert r["ok"] is True, r
+    teleport(h, x0, COPY_TRUNK_Y - 3)
+    stock(h, assembling_machine_2=N, inserter=2 * N, wooden_chest=N, small_electric_pole=N,
+          transport_belt=W, underground_belt=2)
+    plan = sc.module(x0, COPY_TRUNK_Y, PACK, N)
+    by = COPY_TRUNK_Y + 0.5
+    # the module's belt, with an underground pair in it (both ends inside the module)
+    plan["lines"] = [{"item": "transport-belt", "from": {"x": x0 + 0.5, "y": by},
+                      "to": {"x": x0 + 2.5, "y": by}, "direction": "east"},
+                     {"item": "transport-belt", "from": {"x": x0 + 6.5, "y": by},
+                      "to": {"x": x0 + W - 0.5, "y": by}, "direction": "east"}]
+    plan["entities"] += [
+        {"name": "underground-belt", "x": x0 + 3.5, "y": by, "direction": "east", "type": "input"},
+        {"name": "underground-belt", "x": x0 + 5.5, "y": by, "direction": "east",
+         "type": "output"}]
+    start_run(h)
+    act(h, "copy-build", "build_plan", plan)
+    s = wait_end(h, "copy-build", timeout_s=60)
+    assert s["status"] == "finished", s
+    end_any_run(h)
+    yield {"plan": plan, "bbox": {"x1": x0, "y1": COPY_TRUNK_Y, "x2": x0 + W,
+                                  "y2": COPY_TRUNK_Y + 7}}
+    end_any_run(h)
+    h.rcon("dev_e2e_trunk", {"x": COPY_TRUNK_X, "y": COPY_TRUNK_Y, "length": sc.MODULE_DX + W + 2,
+                             "clear_only": True})
+
+
+def test_blueprint_copy_check_pastes_feeds_and_powers_the_copy(h, belt_module):
+    bbox = belt_module["bbox"]
+    windows(h, [{"item": PACK, **bbox}], 30)  # the belt and the machines fill
+    r = sc.blueprint_copy_check(h, bbox, PACK, plan=belt_module["plan"], seconds=120,
+                                warmup_s=30, io_s=10)
+    print({k: v for k, v in r.items() if k not in ("original", "pasted_window")})
+    pasted = (r.get("paste") or {}).get("pasted")
+    try:
+        assert r["offset"]["auto"] is True and r["free_spot"]["ok"] is True
+        # the input: the trunk's last belt runs into the module's, copper left, gears right
+        ins = r["inputs"]
+        assert [c["into"] for c in ins["crossings"]] == [f"{bbox['x1'] + 0.5:g},"
+                                                         f"{bbox['y1'] + 0.5:g}"]
+        lanes = ins["crossings"][0]["lanes"]
+        assert set(lanes["left"]) == {"copper-plate"} and set(lanes["right"]) == {
+            "iron-gear-wheel"}, lanes
+        assert len(ins["heads"]) == 1 and ins["picked"] == 0 and not ins["unsupported"]
+        assert r["plan_rate"]["per_s"] == pytest.approx(N * PER_MACHINE, rel=0.02)
+        assert r["design"]["source"] == "plan_rates"
+        assert r["revive"]["failed_count"] == 0 and r["feed"]["failed_count"] == 0, r["feed"]
+        assert r["feed"]["heads"][0]["lanes_fed"] == ["left", "right"]
+        assert r["power"]["needed"] is True and r["power"]["network_ok"] is True, r["power"]
+        assert r["pasted_window"]["machines"]["total"] == N
+        assert r["paste_rate"] >= sc.TOLERANCE * r["design"]["per_s"], r["paste_rate"]
+        assert r["passed"] is True, r["problems"]
+    finally:
+        if pasted:
+            m = sc.PASTE_MARGIN
+            h.rcon("dev_e2e_trunk", {"x": pasted["x1"] - m + 8, "y": pasted["y1"] - m + 4,
+                                     "length": pasted["x2"] - pasted["x1"] + 2 * m - 10,
+                                     "below": pasted["y2"] - pasted["y1"] + 2 * m - 4,
+                                     "clear_only": True})
+
+
+def test_blueprint_copy_check_rebuilds_a_trunk_its_inserters_pick_from(h, module):
+    """The fake scenarios' module: its inserters pick from a trunk outside its bbox; the paste
+    gets that stretch of trunk, fed at its upstream end; no plan input can say that, so the
+    design rate is the original's."""
+    end_any_run(h)
+    bbox = module["bbox"]
+    windows(h, [{"item": PACK, **bbox}], 30)
+    r = sc.blueprint_copy_check(h, bbox, PACK, plan=sc.module(X0, TRUNK_Y, PACK, N),
+                                seconds=120, warmup_s=30, io_s=10)
+    print({k: v for k, v in r.items() if k not in ("original", "pasted_window")})
+    pasted = (r.get("paste") or {}).get("pasted")
+    try:
+        ins = r["inputs"]
+        assert ins["picked"] == N and not ins["crossings"] and len(ins["heads"]) == 1
+        assert set(ins["heads"][0]["lanes"]["left"]) == {"copper-plate"}
+        assert r["plan_rate"]["per_s"] is None and r["design"]["source"] == "original_best"
+        assert r["original_rate"] == pytest.approx(N * PER_MACHINE, rel=0.1)
+        assert r["passed"] is True, r["problems"]
+    finally:
+        if pasted:
+            m = sc.PASTE_MARGIN
+            h.rcon("dev_e2e_trunk", {"x": pasted["x1"] - m + 8, "y": pasted["y1"] - m + 4,
+                                     "length": pasted["x2"] - pasted["x1"] + 2 * m - 10,
+                                     "below": pasted["y2"] - pasted["y1"] + 2 * m - 4,
+                                     "clear_only": True})
+
+
+def test_free_spot_skips_player_buildings(h):
+    box = {"x1": 40, "y1": -60, "x2": 46, "y2": -56}
+    first = h.rcon("dev_free_spot", {**box, "margin": 4})
+    assert first["ok"] is True, first
+    o = first["offset"]
+    assert o["dx"] % 2 == 0 and o["dy"] % 2 == 0
+    p = first["pasted"]
+    u = h.rcon("dev_place", {"name": "wooden-chest", "positions": [
+        {"x": p["x1"] + 0.5, "y": p["y1"] + 0.5}]})
+    try:
+        again = h.rcon("dev_free_spot", {**box, "margin": 4})
+        assert again["ok"] is True and again["offset"] != o
+        assert again["rejected"].get("player_entities", 0) >= 1
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": u["unit_numbers"]})
+    far = h.rcon("dev_free_spot", {"x1": 5000, "y1": 5000, "x2": 5010, "y2": 5010, "tries": 2})
+    assert far["ok"] is False and far["error"] == "no_free_spot"
+    assert far["rejected"] == {"uncharted": 8}
+
+
 def test_bad_args(h):
     for args in ({"item": "no-such-item"}, {"item": PACK, "seconds": 0},
                  {"item": PACK, "x1": 5, "y1": 0, "x2": 1, "y2": 3}, {"id": 999999}):
@@ -105,6 +235,10 @@ def test_bad_args(h):
     assert h.rcon("dev_revive_ghosts", {})["error"] == "bad_args"
     assert h.rcon("dev_blueprint_paste", {"x1": 0, "y1": 0, "x2": 4, "y2": 4,
                                           "dx": 1.5, "dy": 0})["error"] == "bad_args"
+    for cmd in ("dev_free_spot", "dev_module_io", "dev_paste_power"):
+        assert h.rcon(cmd, {"x1": 5, "y1": 0, "x2": 1, "y2": 3})["error"] == "bad_args", cmd
+    assert h.rcon("dev_module_io", {"id": 999999})["error"] == "bad_args"
+    assert h.rcon("dev_paste_feed", {"id": 999999, "dx": 0, "dy": 0})["error"] == "bad_args"
 
 
 def test_companion_objective_check_on_the_real_game(h, module):

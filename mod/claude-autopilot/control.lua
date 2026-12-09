@@ -478,5 +478,11 @@ if script.active_mods["autopilot-devtools"] then
     chart = function(surface, cx1, cy1, cx2, cy2, clear)
       return {marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)}
     end,
+    -- whether the player force has charted chunk (cx, cy) of `surface` as Claude's map sees it
+    -- (the game's charting or the marks above): devtools' free-spot search for the blueprint
+    -- copy check reads it
+    chunk_charted = function(surface, cx, cy)
+      return {charted = honesty.chunk_charted(game.forces["player"], surface, cx, cy)}
+    end,
   })
 end
