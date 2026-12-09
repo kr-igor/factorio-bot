@@ -151,6 +151,13 @@ reach of the next copy's; trunk belts sized for the copies you intend (or the li
 your notes); electric machines where you can; burners fed fuel by inserters from a belt;
 nothing hand-fed. Scale by placing another copy.
 
+**The player's rule, automate early:** as soon as research allows, machines make what you use
+and belts and inserters feed them. Hand crafting and hand supplying (inserting into machines,
+taking from furnaces and chests, `service` rounds) are for bootstrapping only: anything you keep
+making or moving by hand is the next thing to automate. Buildings you place often come from
+assemblers; fuel, ore, plates and ammunition reach their users by belt and inserter. Your hand
+calls (`craft`, `insert`, `take`, `service`) are counted per run.
+
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way;
 `plan_check` flags surface runs.
@@ -177,7 +184,10 @@ The planning tools count, check and draw what you ask for; they never design for
   takes buildings back.
 
 The world: the starting ore patches are finite; how far they carry you is yours to find out
-(`scan` amounts against `calc_rates`); more ore lies farther out. Enemy spawners exist far
+(`scan` amounts against `calc_rates`); more ore lies farther out. An electric mining drill mines the 5×5 area around its 3×3 body;
+areas may overlap, and a drill beside a patch mines its edge tiles. Ore patches run out: drills on
+empty ground stop, and moving them is yours to plan. A resource is missing only from land your
+force has charted; `map` shows what is charted. Enemy spawners exist far
 from spawn and attack when pollution reaches them; `pollution` shows how far it reaches.
 Your factory must keep producing: buildings lost to attacks count against any rate objective
 (`attacked` and `destroyed` events name what was hit and where). Defending what you build is
