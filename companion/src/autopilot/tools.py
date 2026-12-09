@@ -32,7 +32,7 @@ from pydantic import Field
 from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient, _lists, error_result
-from autopilot.planning import rates
+from autopilot.planning import geometry, rates
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -47,13 +47,17 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", 
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
-PLANNING_TOOLS = ("calc_rates", "calc_research")
+PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
+                  "plan_footprint")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
 MAX_CALC_MAP = 40  # machines / recipes entries
 MAX_CALC_TECHS = 30
 MAX_CALC_LABS = 1000
+MAX_SHIFT = 10000  # plan_transform / plan_tile: tiles a plan may move
+MAX_TILE_COPIES = 50
+ROTATIONS_DEG = (0, 90, 180, 270)
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -337,6 +341,8 @@ class FactorioServer(MCPServer):
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
+            "where": self._where, "plan_transform": self._plan_transform,
+            "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
         }
         self._gamedata: GameData | None = None
         tools = []
@@ -874,6 +880,119 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", str(e)) from None
         return {"status": "ok", **result}
 
+    @staticmethod
+    def _plan_arg(args: dict) -> dict:
+        """A plan {entities?, lines?} in build_plan's format, checked as build_plan checks it."""
+        plan = args.get("plan")
+        if not isinstance(plan, dict) or not plan or set(plan) - {"entities", "lines"}:
+            raise ArgError("bad_args", "plan must be an object {entities?: [{name, x, y, "
+                           f"direction?}}], lines?: [{{item, from, to}}]}}, got {plan!r}")
+        out: dict[str, Any] = {}
+        entities, lines = plan.get("entities"), plan.get("lines")
+        if entities is not None:
+            if not isinstance(entities, list):
+                raise ArgError("bad_args", "plan.entities must be a list")
+            out["entities"] = [_plan_entity(i, e) for i, e in enumerate(entities, 1)]
+        if lines is not None:
+            if not isinstance(lines, list):
+                raise ArgError("bad_args", "plan.lines must be a list")
+            out["lines"] = []
+            for j, line in enumerate(lines, 1):
+                if not isinstance(line, dict) or set(line) - set(PLAN_LINE_KEYS):
+                    raise ArgError("bad_args", f"lines[{j}] must be an object {{item, from, to, "
+                                   f"direction?, underground?}}, got {line!r}")
+                try:
+                    out["lines"].append(_line_args(line))
+                except ArgError as e:
+                    raise ArgError(e.reason, f"lines[{j}]: {e.detail}") from None
+        n = len(out.get("entities", [])) + len(out.get("lines", []))
+        if n == 0:
+            raise ArgError("bad_args", "plan has no entities and no lines")
+        if n > MAX_PLAN_ENTITIES:
+            raise ArgError("bad_args", f"at most {MAX_PLAN_ENTITIES} entries in a plan, got {n}")
+        return out
+
+    @staticmethod
+    def _whole(args: dict, key: str, lo: int, hi: int, default: int | None = None) -> int:
+        if not _given(args, key):
+            if default is None:
+                raise ArgError("bad_args", f"{key} is required: a whole number from {lo} to {hi}")
+            return default
+        v = args[key]
+        if not _is_int(v) or not lo <= v <= hi:
+            raise ArgError("bad_args", f"{key} must be a whole number from {lo} to {hi}, "
+                           f"got {v!r}")
+        return int(v)
+
+    @staticmethod
+    def _plan_result(gd: GameData, plan: dict) -> dict:
+        n = len(plan.get("entities", [])) + len(plan.get("lines", []))
+        if n > MAX_PLAN_ENTITIES:
+            raise ArgError("bad_args", f"the result would hold {n} entries, more than "
+                           f"{MAX_PLAN_ENTITIES} (build_plan's cap): make fewer copies")
+        return {"plan": plan, "footprint": geometry.area(gd, plan)}
+
+    async def _where(self, args: dict) -> dict:
+        name = args.get("name")
+        if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+            raise ArgError("bad_args", f"name must be an entity name like \"inserter\", "
+                           f"got {name!r}")
+        x, y = _number(args, "x"), _number(args, "y")
+        direction = args.get("direction", "north")
+        if direction not in DIRECTIONS:
+            raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                           f"got {direction!r}")
+        gd = await self.gamedata()
+        try:
+            return {"status": "ok", **geometry.where(gd, name, x, y, direction)}
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+
+    async def _plan_transform(self, args: dict) -> dict:
+        plan = self._plan_arg(args)
+        dx = self._whole(args, "dx", -MAX_SHIFT, MAX_SHIFT, 0)
+        dy = self._whole(args, "dy", -MAX_SHIFT, MAX_SHIFT, 0)
+        rotate = args.get("rotate", 0)
+        if rotate not in ROTATIONS_DEG or isinstance(rotate, bool):
+            raise ArgError("bad_args", f"rotate must be 0, 90, 180 or 270, got {rotate!r}")
+        mirror = args.get("mirror", False)
+        if not isinstance(mirror, bool):
+            raise ArgError("bad_args", f"mirror must be true or false, got {mirror!r}")
+        gd = await self.gamedata()
+        try:
+            out = geometry.transform(gd, plan, dx, dy, int(rotate), mirror)
+            result = {"status": "ok", **self._plan_result(gd, out)}
+            if mirror:
+                warnings = geometry.mirror_warnings(gd, plan)
+                if warnings:
+                    result["mirror_warnings"] = warnings
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        return result
+
+    async def _plan_tile(self, args: dict) -> dict:
+        plan = self._plan_arg(args)
+        copies = self._whole(args, "copies", 1, MAX_TILE_COPIES)
+        dx = self._whole(args, "dx", -MAX_SHIFT, MAX_SHIFT)
+        dy = self._whole(args, "dy", -MAX_SHIFT, MAX_SHIFT)
+        if dx == 0 and dy == 0:
+            raise ArgError("bad_args", "dx and dy can't both be 0: the copies would stack")
+        gd = await self.gamedata()
+        try:
+            seam = geometry.tiles_cleanly(gd, plan, dx, dy)
+            out = geometry.tile(gd, plan, copies, dx, dy)
+            return {"status": "ok", **self._plan_result(gd, out), "seam": seam}
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+
+    async def _plan_footprint(self, args: dict) -> dict:
+        plan = self._plan_arg(args)
+        gd = await self.gamedata()
+        try:
+            return {"status": "ok", **geometry.area(gd, plan)}
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+
     async def _notes_read(self, args: dict) -> dict:
         return {"status": "ok", "notes": self.run_record.notes_read()}
 
@@ -893,6 +1012,11 @@ class FactorioServer(MCPServer):
 Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
                                        "Required, not blank.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
+Plan = Annotated[dict[str, Any], Field(
+    description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, "
+                "direction?, item?}], \"lines\"?: [{item, from, to, direction?, "
+                "underground?}]}, at most 300 entries.")]
+Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
 
 
 def _declarations(server: FactorioServer) -> list[Callable]:
@@ -1434,8 +1558,69 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("calc_research", {k: v for k, v in args.items()
                                                              if v is not None}))
 
+    async def where(
+        name: Annotated[str, Field(description="Entity name, e.g. \"inserter\".")],
+        x: Coord, y: Coord,
+        direction: Annotated[str | None, Field(
+            description="north (default), east, south or west.")] = None,
+    ) -> str:
+        """Where an entity you might place would stand and what it would touch; no game time
+        passes, nothing is placed. position (snapped as the game snaps it), size as turned,
+        tiles ({x1, y1, x2, y2}: tile corners, x2 / y2 exclusive). Inserters: pickup_position /
+        drop_position and pickup_tile / drop_tile (an inserter faces the side it picks up
+        from). Mining drills: drop_position, drop_tile, mining_area. Poles: supply_area,
+        wire_reach. Belts: next_tiles. Undergrounds: max_underground_distance. Anything with
+        pipes: fluid_connections (position, outward direction, target tile, type, flow)."""
+        args = {"name": name, "x": x, "y": y, "direction": direction}
+        return dumps(await server.dispatch("where", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
+    async def plan_transform(
+        plan: Plan, dx: Shift = None, dy: Shift = None,
+        rotate: Annotated[int | None, Field(
+            description="Clockwise degrees: 0 (default), 90, 180 or 270.")] = None,
+        mirror: Annotated[bool | None, Field(
+            description="Flip east and west before turning (default false).")] = None,
+    ) -> str:
+        """Your plan moved, turned or mirrored; no game time passes, nothing is built. Turning
+        and mirroring happen in place (the plan's north-west corner stays), then the move by dx,
+        dy. Positions are snapped first as the game would; directions of belts, inserters,
+        drills and pipes' connections turn with the plan. Returns plan (build_plan's format)
+        and footprint. Buildings can't be flipped in the game: mirror_warnings lists those whose
+        drop, pickup or fluid connections would not land on the mirror image."""
+        args = {"plan": plan, "dx": dx, "dy": dy, "rotate": rotate, "mirror": mirror}
+        return dumps(await server.dispatch("plan_transform", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
+    async def plan_tile(
+        plan: Plan,
+        copies: Annotated[int, Field(description="How many copies, 1 to 50, the first where "
+                                                 "the plan is.")],
+        dx: Annotated[int, Field(description="Whole tiles between one copy and the next, "
+                                             "east positive.")],
+        dy: Annotated[int, Field(description="Whole tiles between one copy and the next, "
+                                             "south positive.")],
+    ) -> str:
+        """Copies of your plan side by side (each moved dx, dy from the one before), and a
+        check of the seam between two copies; no game time passes, nothing is built. plan
+        (build_plan's format, at most 300 entries), footprint, seam: ok (no overlaps),
+        overlaps (entries of the two copies on the same tiles), belts (a belt of one copy
+        running into the other: straight, side, head_on or blocked), gaps (a belt leaving
+        towards the other copy that meets nothing), poles (pairs within wire reach across the
+        seam, nearest pair), pipes (fluid connections meeting the other copy, connected or
+        not). Refs name entries as build_plan does, per copy."""
+        args = {"plan": plan, "copies": copies, "dx": dx, "dy": dy}
+        return dumps(await server.dispatch("plan_tile", args))
+
+    async def plan_footprint(plan: Plan) -> str:
+        """The ground your plan covers; no game time passes. bbox ({x1, y1, x2, y2}, tile
+        corners), width, height, area, covered (tiles its entities stand on), entities (lines
+        counted tile by tile, poles at their spacing) and how many of each name."""
+        return dumps(await server.dispatch("plan_footprint", {"plan": plan}))
+
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, calc_rates, calc_research, walk_to, mine, mine_area, craft, place,
+            pollution, finished, calc_rates, calc_research, where, plan_transform,
+            plan_tile, plan_footprint, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,
