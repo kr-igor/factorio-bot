@@ -830,7 +830,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         checks. Your character WALKS beside the line (walking speed, game time passes) whenever
         the next tile is out of build reach. Belts and walls on every tile; poles every
         report.spacing tiles (7 small, 9 medium) with one at each end, each wired to the one
-        before. PIPES GO UNDERGROUND: pipe-to-ground pairs up to 11 tiles apart (under anything,
+        before. PIPES GO UNDERGROUND: pipe-to-ground pairs up to 10 tiles apart, 9 tiles between (under anything,
         even water), plain pipe only where a pair can't go (report.segments says where and
         why); that costs pipe-to-ground (2 per pair), not pipe. You must hold enough for the
         whole line first (report.need / have), else blocked / no_item and nothing is built.
