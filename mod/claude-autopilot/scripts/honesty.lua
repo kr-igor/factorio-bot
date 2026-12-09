@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-18, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-19, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -132,6 +132,8 @@
 -- 18. checkpoint.lua: `game.server_save(name)` for ap_save, only under an "autopilot-" name
 --     (letters, digits, - and _: never one of the player's own saves) and only in a multiplayer
 --     game. It saves the game; changes nothing in the world, and does not unpause it.
+-- 19. checkpoint.lua: `game.speed` for ap_speed, the controller's game speed (0.25..4), never one
+--     of Claude's tools. Every action still takes its game ticks; only wall time changes.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

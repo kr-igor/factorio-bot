@@ -633,18 +633,41 @@ def test_ap_save_changes_nothing_and_keeps_the_game_paused(rt):
     assert snapshot(rt) == before and rt.game.tick_paused is True
 
 
+@pytest.mark.parametrize("speed", [0, 0.1, 4.5, 100, "fast", None, -1])
+def test_ap_speed_outside_its_range_is_refused(rt, speed):
+    before = snapshot(rt)
+    r = rt.invoke("ap_speed", {"speed": speed})
+    assert r["ok"] is False and r["error"] == "bad_args", r
+    assert rt.game.speed == 1 and snapshot(rt) == before
+
+
+def test_ap_speed_sets_the_game_speed_and_nothing_else(rt):
+    give(rt, coal=3)
+    before = snapshot(rt)
+    r = rt.invoke("ap_speed", {"speed": 4})
+    assert r["ok"] is True and r["before"] == 1 and r["speed"] == 4, r
+    assert rt.game.speed == 4 and snapshot(rt) == before and rt.game.tick_paused is True
+
+
+def test_ap_speed_is_not_a_claude_tool():
+    """The controller's command only: no MCP tool of the companion sends it."""
+    src = (MOD_ROOT.parent.parent / "companion" / "src" / "autopilot")
+    assert not any("ap_speed" in f.read_text() for f in src.rglob("*.py"))
+
+
 # ====================================================================== RCON only
 
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
-               "ap_pollution", "ap_tiles", "ap_finished", "ap_save"}
+               "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed"}
 
 # arguments that would change something if the command ran
 CHAT_ARGS = {
     "ap_act": {"command_id": "chat", "kind": "place",
                "args": {"item": "stone-furnace", "x": 3, "y": 0}},
     "ap_end": {"run_id": "RUN", "reason": "typed in chat"},
+    "ap_speed": {"speed": 4},
     "ap_start": {"run_id": "RUN"},
     "ap_cancel": {"command_id": "live"}, "ap_yield": {"command_id": "live"},
     "ap_continue": {"command_id": "live"}, "ap_status": {"command_id": "live"},
@@ -737,7 +760,7 @@ DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
 
 
 def audit_items(text=None):
-    """The audit list in honesty.lua: {key: text} for items 1-18, P and R."""
+    """The audit list in honesty.lua: {key: text} for items 1-19, P and R."""
     text = HONESTY.read_text() if text is None else text
     block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
     items, key = {}, None
@@ -795,7 +818,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 19)} | {"P", "R"}
+    assert set(items) == {str(i) for i in range(1, 20)} | {"P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

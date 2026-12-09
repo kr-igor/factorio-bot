@@ -53,4 +53,21 @@ function checkpoint.save(name)
   return {saved = name, tick = game.tick, paused = game.tick_paused}
 end
 
+-- ap_speed {speed}: the controller's game speed for a long run (the player allowed 4x on their
+-- client, 2026-12-09). Never one of Claude's tools (the companion exposes no tool for it); RCON
+-- only, like every ap_ command. 0.25 <= speed <= 4. Every action still takes its game ticks, so
+-- only wall time changes; ap_setup reports game_speed in the run's setup. Audit item 19.
+checkpoint.MIN_SPEED, checkpoint.MAX_SPEED = 0.25, 4
+
+function checkpoint.set_speed(speed)
+  local s = tonumber(speed)
+  if s == nil or s ~= s or s < checkpoint.MIN_SPEED or s > checkpoint.MAX_SPEED then
+    bridge.fail("bad_args", "speed must be a number from " .. checkpoint.MIN_SPEED .. " to " ..
+                checkpoint.MAX_SPEED)
+  end
+  local before = game.speed
+  game.speed = s  -- audit: 19
+  return {before = before, speed = game.speed, tick = game.tick}
+end
+
 return checkpoint

@@ -418,6 +418,11 @@ bridge.register("ap_save", function(args)
   return checkpoint.save(args.name)
 end)
 
+-- {speed}: the controller's game speed (checkpoint.set_speed: 0.25..4; never a Claude tool).
+bridge.register("ap_speed", function(args)
+  return checkpoint.set_speed(args.speed)
+end)
+
 local function args_table(args)
   local a = args.args
   if type(a) ~= "table" then bridge.fail("bad_args", "args must be an object") end
