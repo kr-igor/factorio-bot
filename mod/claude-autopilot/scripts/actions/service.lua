@@ -10,10 +10,10 @@
 --   stands).
 -- insert: {item = n | "fill" | {upto = n}}: n moves n into each target (fewer when the character
 --   holds fewer); "fill" offers one stack (the item's stack size) and the building keeps what
---   fits; {upto = n} tops up to n of the item in the building (its fuel, input and chest
+--   fits; {upto = n} tops up to n of the item in the building (its fuel, input, chest and ammo
 --   inventories). Items in name order, one transfer each.
 -- take: {items = [item, ...] | "all", inventory?}: take's own rules (default inventory output,
---   else chest; one transfer per item, or one for "all").
+--   else chest, else ammo; one transfer per item, or one for "all").
 -- keep: {item = n}: insert never lets the character's own count fall below n.
 -- on_short: "skip" (default) or "stop", for out_of_item: the character holds none of an insert
 --   item (or only `keep`). stop ends the command (blocked out_of_item when nothing moved, else
@@ -65,11 +65,12 @@ local MAX_ITEMS = 20        -- insert / take / keep entries
 local MAX_COUNT = 1000000
 local PER_TARGET_CAP = 60
 local WALK_TOLERANCE = 3    -- tiles: the walk to a stance's anchor ends within this
-local TAKE_INVENTORIES = {output = true, fuel = true, input = true, chest = true, any = true}
+local TAKE_INVENTORIES = {output = true, fuel = true, input = true, chest = true, ammo = true,
+                          any = true}
 local NOT_BUILDINGS = {tree = true, ["simple-entity"] = true, resource = true, character = true,
                        ["item-entity"] = true, corpse = true, ["character-corpse"] = true,
                        ["entity-ghost"] = true, ["tile-ghost"] = true, fish = true}
-local UPTO_CLASSES = {fuel = true, input = true, chest = true}
+local UPTO_CLASSES = {fuel = true, input = true, chest = true, ammo = true}
 
 local function round(v)
   return math.floor(v * 100 + 0.5) / 100
@@ -159,7 +160,7 @@ local function parse_take(v)
   end
   local out = {inventory = v.inventory, items = {}}
   if v.inventory ~= nil and not TAKE_INVENTORIES[v.inventory] then
-    return nil, "take.inventory must be output, fuel, input, chest or any"
+    return nil, "take.inventory must be output, fuel, input, chest, ammo or any"
   end
   if v.items == "all" then
     out.all = true
@@ -242,8 +243,8 @@ local function refusal(c, e, take)
   if take then
     local which = take.inventory
     if which == nil then
-      if not (have.output or have.chest) then
-        return e.name .. " has no output or chest: give take.inventory (it has " ..
+      if honesty.default_take_class(have) == nil then
+        return e.name .. " has no output, chest or ammo: give take.inventory (it has " ..
                table.concat(sorted_keys(have), ", ") .. ")"
       end
     elseif which ~= "any" and not have[which] then
@@ -461,7 +462,7 @@ end
 -- How many (of `item`, nil = any) the inventories take would take from hold.
 local function take_there(e, item, which)
   local have = classes_of(e)
-  if which == nil then which = have.output and "output" or "chest" end
+  if which == nil then which = honesty.default_take_class(have) or "chest" end
   local n = 0
   for _, inv in ipairs(honesty.entity_inventories(e)) do
     if which == "any" or inv.class == which then

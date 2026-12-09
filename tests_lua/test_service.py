@@ -372,7 +372,7 @@ def test_damage_interrupts_what_moved_stays_moved(rt):
     ({"targets": [70], "insert": {"coal": 1}, "keep": {"coal": -1}}, "keep.coal"),
     ({"targets": [70], "insert": {"coal": 1}, "on_short": "panic"}, "on_short"),
     ({"targets": [70], "insert": {"coal": 1}, "order": "random"}, "order"),
-    ({"targets": [90], "take": {"items": "all"}}, "no output or chest"),
+    ({"targets": [90], "take": {"items": "all"}}, "no output, chest or ammo"),
     ({"targets": {"area": {"x1": 0, "y1": 0, "x2": 300, "y2": 5}}, "insert": {"coal": 1}},
      "256"),
     ({"targets": {"area": {"x1": 5, "y1": 0, "x2": 0, "y2": 5}}, "insert": {"coal": 1}},
@@ -392,3 +392,26 @@ def test_a_tree_in_the_list_is_bad_args(rt):
     rt.add_entity(name="tree-01", type="tree", x=2, y=2, unit_number=96, half=0.4)
     r = svc(rt, targets=[70, 96], insert={"coal": 1})
     assert r["ok"] is False and "targets[2]" in r["detail"], r
+
+
+# ------------------------------------------------------------------ turrets (ammo)
+
+def test_upto_tops_turrets_up_with_magazines(rt):
+    give(rt, firearm_magazine=100)
+    low = rt.add_entity(name="gun-turret", type="ammo-turret", x=3, y=0, unit_number=60,
+                        half=0.9, inventories=[{"firearm-magazine": 5}])
+    ok = rt.add_entity(name="gun-turret", type="ammo-turret", x=-3, y=0, unit_number=61,
+                       half=0.9, inventories=[{"firearm-magazine": 25}])
+    before = total(rt, [low, ok])
+    svc(rt, targets=[60, 61], insert={"firearm-magazine": {"upto": 20}})
+    drive(rt)
+    r = rt.status("sv")["report"]
+    assert ent_items(low) == {"firearm-magazine": 20}, r
+    assert ent_items(ok) == {"firearm-magazine": 25}
+    assert r["moved_in"] == {"firearm-magazine": 15} and total(rt, [low, ok]) == before
+    # take from turrets: their default inventory is the ammo
+    svc(rt, "sv2", targets=[60, 61], take={"items": "all"})
+    drive(rt)
+    r = rt.status("sv2")["report"]
+    assert r["moved_out"] == {"firearm-magazine": 45}, r
+    assert ent_items(low) == {} and ent_items(ok) == {} and total(rt, [low, ok]) == before

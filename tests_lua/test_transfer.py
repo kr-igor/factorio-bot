@@ -248,7 +248,7 @@ def test_take_out_of_reach(rt):
 
 
 @pytest.mark.parametrize("args", [
-    {"unit_number": 71},                               # a drill has no output or chest
+    {"unit_number": 71},                               # a drill has no output, chest or ammo
     {"unit_number": 71, "inventory": "output"},
     {"unit_number": 70, "inventory": "modules"},
     {"unit_number": 70, "count": 3},                   # count without item
@@ -268,3 +268,58 @@ def test_take_fuel_from_a_drill(rt):
     d.inventories[1]["items"]["coal"] = 3
     s = run(rt, "take", unit_number=71, inventory="fuel")
     assert s["report"]["moved"] == {"coal": 3} and ent_items(d) == {}
+
+
+# ------------------------------------------------------------------ ammo (turrets, vehicles)
+
+def turret(rt, x=2, y=2, unit=60, inventories=None):
+    return rt.add_entity(name="gun-turret", type="ammo-turret", x=x, y=y, unit_number=unit,
+                         half=0.9, inventories=inventories or [])
+
+
+def test_magazines_into_a_gun_turret_and_back(rt):
+    give(rt, firearm_magazine=150)
+    t = turret(rt)
+    before = total(rt, t)
+    s = run(rt, "insert", "a", unit_number=60, item="firearm-magazine", count=30)
+    assert s["status"] == "finished" and s["report"]["moved"] == {"firearm-magazine": 30}
+    assert s["report"]["contents"] == {"ammo": {"firearm-magazine": 30}}
+    # one slot, stack 100: a click stops there; the rest stays with the character
+    s = run(rt, "insert", "b", unit_number=60, item="firearm-magazine", count=120)
+    r = s["report"]
+    assert s["status"] == "finished" and r["moved"] == {"firearm-magazine": 70}
+    assert r["short"] == 50 and r["short_reason"] == "not_accepted"
+    assert ent_items(t) == {"firearm-magazine": 100} and total(rt, t) == before
+    # take: a turret's default inventory is its ammo
+    s = run(rt, "take", "c", unit_number=60, item="firearm-magazine", count=40)
+    assert s["status"] == "finished" and s["report"]["inventory"] == "ammo"
+    assert s["report"]["moved"] == {"firearm-magazine": 40}
+    assert ent_items(t) == {"firearm-magazine": 60} and inv(rt) == {"firearm-magazine": 90}
+    s = run(rt, "take", "d", unit_number=60, inventory="ammo")
+    assert s["report"]["moved"] == {"firearm-magazine": 60} and ent_items(t) == {}
+    assert total(rt, t) == before
+
+
+def test_a_turret_takes_only_ammo_its_gun_fires(rt):
+    give(rt, iron_plate=10, rocket=5, coal=5)
+    t = turret(rt)
+    before = total(rt, t)
+    for i, item in enumerate(["iron-plate", "rocket", "coal"]):
+        s = run(rt, "insert", f"x{i}", unit_number=60, item=item, count=5)
+        assert (s["status"], s["reason"]) == ("blocked", "not_accepted"), s
+    assert ent_items(t) == {} and total(rt, t) == before
+
+
+def test_take_with_inventory_ammo_from_a_building_without_one_is_bad_args(rt):
+    furnace(rt, inventories=[{"coal": 2}])
+    r = rt.act("t1", "take", {"unit_number": 70, "inventory": "ammo"})
+    assert r["ok"] is False and r["error"] == "bad_args" and "no ammo" in r["detail"], r
+
+
+def test_a_cars_ammo_slot_and_trunk(rt):
+    c = rt.add_entity(name="car", type="car", x=2, y=2, unit_number=61, half=1.0,
+                      inventories=[{}, {"stone": 4}, {"firearm-magazine": 10}])
+    s = run(rt, "take", "a", unit_number=61)  # default: the trunk (chest)
+    assert s["report"]["inventory"] == "chest" and s["report"]["moved"] == {"stone": 4}
+    s = run(rt, "take", "b", unit_number=61, inventory="ammo")
+    assert s["report"]["moved"] == {"firearm-magazine": 10} and ent_items(c) == {}

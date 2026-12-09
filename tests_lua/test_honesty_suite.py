@@ -471,6 +471,46 @@ def test_take_more_than_exists(rt):
     refused(rt, "take", {"unit_number": 72, "item": "iron-plate", "count": 1}, "no_item", cid="t2")
 
 
+def gun_turret(rt, x=2, y=2, unit=60, inventories=None, force=None):
+    spec = dict(name="gun-turret", type="ammo-turret", x=x, y=y, unit_number=unit, half=0.9,
+                inventories=inventories or [])
+    if force:
+        spec["force"] = rt.lua.table_from({"name": force})
+    return rt.add_entity(**spec)
+
+
+@pytest.mark.parametrize("item", ["iron-plate", "rocket", "coal"])
+def test_ammo_goes_only_where_the_game_accepts_it(rt, item):
+    """A gun turret's slot takes only the ammo its gun fires (the game's insert decides): plates,
+    rockets and coal are refused, nothing moves."""
+    give(rt, **{item.replace("-", "_"): 10})
+    gun_turret(rt)
+    refused(rt, "insert", {"unit_number": 60, "item": item, "count": 10}, "not_accepted")
+
+
+def test_ammo_into_a_turret_out_of_reach_or_not_held(rt):
+    give(rt, firearm_magazine=5)
+    gun_turret(rt, x=14)
+    refused(rt, "insert", {"unit_number": 60, "item": "firearm-magazine", "count": 5},
+            "out_of_reach")
+    gun_turret(rt, unit=61)
+    refused(rt, "insert", {"unit_number": 61, "item": "firearm-magazine", "count": 6}, "no_item",
+            cid="c2")
+    gun_turret(rt, x=-2, unit=62, force="enemy")
+    bad_args(rt, "insert", {"unit_number": 62, "item": "firearm-magazine", "count": 1})
+
+
+def test_ammo_above_one_stack_in_a_turret(rt):
+    give(rt, firearm_magazine=250)
+    t = gun_turret(rt)
+    before = snapshot(rt)
+    rt.act("i", "insert", {"unit_number": 60, "item": "firearm-magazine", "count": 250})
+    s = rt.status("i")
+    assert s["status"] == "finished" and s["report"]["moved"] == {"firearm-magazine": 100}
+    assert int(t.inventories[1]["items"]["firearm-magazine"]) == 100
+    assert snapshot(rt) == before
+
+
 def test_insert_into_another_forces_building(rt):
     give(rt, coal=5)
     rt.add_entity(name="wooden-chest", type="container", x=2, y=0, unit_number=90, half=0.35,

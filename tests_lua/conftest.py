@@ -43,7 +43,7 @@ defines = {
   entity_status = { working = 1, normal = 2, no_power = 5, low_power = 9, no_ingredients = 18,
                     no_minable_resources = 21, missing_science_packs = 25,
                     waiting_for_source_items = 30, full_output = 32,
-                    waiting_for_space_in_destination = 38, no_fuel = 59 },
+                    waiting_for_space_in_destination = 38, no_ammo = 57, no_fuel = 59 },
   inventory = { character_corpse = 1 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
@@ -373,7 +373,15 @@ local SMELTABLE = { ["iron-ore"] = true, ["copper-ore"] = true, stone = true }
 local function fuel(n) return FUEL[n] == true end
 local function smeltable(n) return SMELTABLE[n] == true end
 local function anything() return true end
+-- a gun turret's (and a car's) guns fire bullets: only magazines go into their ammo slot
+local BULLETS = { ["firearm-magazine"] = true, ["piercing-rounds-magazine"] = true }
+local function bullets(n) return BULLETS[n] == true end
 INVENTORY_LAYOUT = {
+  -- 2.1.25 (measured): a gun turret has one inventory, turret_ammo, one slot
+  ["ammo-turret"] = { names = { "turret_ammo" }, slots = { 1 }, accepts = { bullets } },
+  -- a car: fuel 1, car_trunk 80, car_ammo 1, car_trash 0, burnt_result 0
+  car = { names = { "fuel", "car_trunk", "car_ammo" }, slots = { 1, 80, 1 },
+          accepts = { fuel, anything, bullets } },
   furnace = { names = { "fuel", "crafter_input", "crafter_output", "crafter_modules" },
               slots = { 1, 1, 1, 0 }, accepts = { fuel, smeltable }, overfill = { nil, 20 } },
   ["mining-drill"] = { names = { "fuel", "mining_drill_modules" }, slots = { 1, 0 },
@@ -1357,7 +1365,8 @@ for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wo
                           stone = 50, ["iron-gear-wheel"] = 100, blueprint = 1,
                           ["copper-plate"] = 100, ["copper-cable"] = 200, ["electronic-circuit"] = 200,
                           pipe = 100, ["stone-wall"] = 100, ["small-electric-pole"] = 50,
-                          ["medium-electric-pole"] = 50, ["pipe-to-ground"] = 50 }) do
+                          ["medium-electric-pole"] = 50, ["pipe-to-ground"] = 50,
+                          ["firearm-magazine"] = 100, rocket = 100 }) do
   local it = prototypes.item[name] or { name = name }
   it.stack_size = size
   prototypes.item[name] = it

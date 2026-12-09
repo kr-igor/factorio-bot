@@ -481,7 +481,7 @@ function observe.status_name(v)
 end
 
 -- {class = {item = count}}: the building's inventories by the classes insert / take use (fuel,
--- input, output, chest, trash).
+-- input, output, chest, ammo, trash).
 function observe.contents(entity)
   local out = {}
   for _, e in ipairs(honesty.entity_inventories(entity)) do
@@ -1127,7 +1127,11 @@ observe.ITEMS_PER_LANE_TILE = 4
 local MACHINE_TYPES = {["assembling-machine"] = true, furnace = true, ["mining-drill"] = true,
                        lab = true, boiler = true, generator = true, ["offshore-pump"] = true,
                        reactor = true, ["rocket-silo"] = true, pump = true, radar = true,
-                       beacon = true, ["burner-generator"] = true}
+                       beacon = true, ["burner-generator"] = true,
+                       -- turrets: working (armed, with ammo; 2.1.25 measured) or no_ammo, as
+                       -- alt-mode's no-ammo icon shows; a problem turret lists its ammo
+                       ["ammo-turret"] = true, ["artillery-turret"] = true,
+                       ["electric-turret"] = true, ["fluid-turret"] = true}
 local FINE_STATUSES = {working = true, normal = true}
 local BELT_TYPES = {"transport-belt", "underground-belt"}
 
@@ -1315,6 +1319,7 @@ function observe.area_status(force, surface, area)
             p.lacks = lab_lacks(force, inv.input)
           end
           if st == "full_output" and inv.output then p.full = inv.output end
+          if inv.ammo then p.ammo = inv.ammo end
           problems[#problems + 1] = p
         end
       end

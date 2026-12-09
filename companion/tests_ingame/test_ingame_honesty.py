@@ -356,6 +356,15 @@ def test_insert_above_one_stack_per_slot(h):
     assert totals(h) == before
 
 
+@pytest.mark.parametrize("item", ["iron-plate", "rocket", "coal"])
+def test_ammo_goes_only_where_the_game_accepts_it(h, item):
+    """A gun turret's slot takes only the ammo its gun fires: the game's insert refuses the
+    rest, nothing moves, no tick runs."""
+    setup(h, gun_turret=1, **{item.replace("-", "_"): 10})
+    unit = build(h, "g1", "gun-turret", 3, 3)
+    refused(h, "i1", "insert", {"unit_number": unit, "item": item, "count": 10}, "not_accepted")
+
+
 def test_take_from_a_building_out_of_reach(h):
     setup(h, wooden_chest=1, iron_plate=10)
     unit = build(h, "c1", "wooden-chest", 8.5, 0.5)

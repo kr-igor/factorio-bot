@@ -7,7 +7,7 @@ import time
 
 from test_ingame_actions import poll, start_run, teleport
 from test_ingame_place import h, inventory, place, stock  # noqa: F401  (h is a fixture)
-from test_ingame_actions import act, status
+from test_ingame_actions import act, status, wait_end
 
 ORE = (24, 24)  # a 2x2 iron-ore spot on seed 424242 (as in test_ingame_place)
 
@@ -194,3 +194,52 @@ def test_unknown_entity_is_bad_args(h):
         r = h.rcon("ap_act", {"command_id": cid, "kind": kind, "args": args})
         assert r["ok"] is False and r["error"] == "bad_args", r
     assert inventory(h) == {"coal": 5}
+
+
+# ------------------------------------------------------------------ turret ammo
+
+def test_gun_turret_magazines_in_and_out_then_service(h):
+    """A player puts magazines into a gun turret and takes them out by hand: insert / take /
+    service reach its ammo slot (turret_ammo, one slot of 100) as any other inventory."""
+    setup(h, gun_turret=2, firearm_magazine=200)
+    unit = build(h, "g", "gun-turret", 3, 3)
+    before = total(h, unit)
+    s = transfer(h, "i1", "insert", unit_number=unit, item="firearm-magazine", count=30)
+    print("turret insert", s)
+    assert s["status"] == "finished" and s["report"]["moved"] == {"firearm-magazine": 30}
+    assert s["report"]["contents"] == {"ammo": {"firearm-magazine": 30}}
+    s = transfer(h, "i2", "insert", unit_number=unit, item="firearm-magazine", count=100)
+    r = s["report"]
+    print("turret insert past the stack", s)
+    assert s["status"] == "finished" and r["moved"] == {"firearm-magazine": 70}
+    assert r["short"] == 30 and r["short_reason"] == "not_accepted"
+    assert contents(h, unit) == {"firearm-magazine": 100} and total(h, unit) == before
+    s = transfer(h, "t1", "take", unit_number=unit, item="firearm-magazine", count=40)
+    print("turret take", s)
+    assert s["status"] == "finished" and s["report"]["inventory"] == "ammo"
+    assert s["report"]["moved"] == {"firearm-magazine": 40}
+    assert contents(h, unit) == {"firearm-magazine": 60} and total(h, unit) == before
+
+    e = h.rcon("ap_entity", {"unit_number": unit})
+    assert e["ok"] is True and e["inventories"] == {"ammo": {"firearm-magazine": 60}}, e
+
+    unit2 = build(h, "g2", "gun-turret", -3, 3)
+    act(h, "s1", "service", {"targets": [unit, unit2],
+                             "insert": {"firearm-magazine": {"upto": 50}}})
+    s = wait_end(h, "s1")
+    r = s["report"]
+    print("turret service", s)
+    assert s["status"] == "finished", s
+    assert r["moved_in"] == {"firearm-magazine": 50} and r["served"] == 2
+    assert contents(h, unit) == {"firearm-magazine": 60}
+    assert contents(h, unit2) == {"firearm-magazine": 50}
+    a = h.rcon("ap_area_status", {"x1": -8, "y1": -2, "x2": 8, "y2": 8})
+    print("area_status", a)
+    assert a["ok"] is True and a["machines"]["gun-turret"] == {"working": 2}, a
+    act(h, "s2", "service", {"targets": [unit, unit2], "take": {"items": "all"}})
+    s = wait_end(h, "s2")
+    assert s["status"] == "finished" and s["report"]["moved_out"] == {"firearm-magazine": 110}, s
+    assert inventory(h) == {"firearm-magazine": 200}
+    a = h.rcon("ap_area_status", {"x1": -8, "y1": -2, "x2": 8, "y2": 8})
+    assert a["machines"]["gun-turret"] == {"no_ammo": 2}, a
+    assert {p["unit_number"] for p in a["problems"]} == {unit, unit2}

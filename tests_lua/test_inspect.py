@@ -58,6 +58,13 @@ def test_entity_drill_drop_position_and_by_position(rt):
     assert r["inventories"] == {}  # (lupa: an empty table) the fuel slot is empty
 
 
+def test_entity_gun_turret_shows_its_ammo(rt):
+    rt.add_entity(name="gun-turret", type="ammo-turret", x=2, y=2, unit_number=603, status=1,
+                  inventories=[{"firearm-magazine": 20}])
+    r = ok(unchanged(rt, lambda: rt.invoke("ap_entity", {"unit_number": 603})))
+    assert r["inventories"] == {"ammo": {"firearm-magazine": 20}}
+
+
 def test_entity_other_force_has_no_inventories(rt):
     rt.add_entity(name="wooden-chest", type="container", x=2, y=2, unit_number=602,
                   force={"name": "enemy"}, inventories=[{"wood": 5}])

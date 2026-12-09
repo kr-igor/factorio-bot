@@ -505,6 +505,18 @@ def test_area_status_counts_machines_and_says_what_problem_machines_lack(srt):
     assert r["area"] == {"x1": 0, "y1": 0, "x2": 20, "y2": 20} and "truncated" not in r
 
 
+def test_area_status_counts_turrets_armed_or_without_ammo(srt):
+    rt = srt
+    rt.add_entity(name="gun-turret", type="ammo-turret", x=3, y=3, unit_number=50,
+                  status=g(rt).status_of("working"), inventories=[{"firearm-magazine": 10}])
+    rt.add_entity(name="gun-turret", type="ammo-turret", x=7, y=3, unit_number=51,
+                  status=g(rt).status_of("no_ammo"))
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 10, "y2": 10})
+    assert r["machines"] == {"gun-turret": {"working": 1, "no_ammo": 1}}
+    assert [p["unit_number"] for p in r["problems"]] == [51]
+    assert r["problems"][0]["status"] == "no_ammo" and "ammo" not in r["problems"][0]
+
+
 def test_area_status_lab_lacks_the_current_researchs_packs(srt):
     rt = srt
     rt.world.queue = rt.lua.table_from(["logistics"])

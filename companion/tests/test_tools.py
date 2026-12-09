@@ -814,6 +814,24 @@ async def test_insert_then_take_round_trip_is_recorded(tools, fake_game, run):
     assert calls[1]["why"] == "need coal for the furnace"
 
 
+async def test_take_and_service_pass_the_ammo_inventory(tools, fake_game):
+    """A turret's (or vehicle's) ammo slots are an inventory take and service name: ammo."""
+    fake_game.set_outcome("take", "finished", None, ticks=0,
+                          report={"moved": {"firearm-magazine": 5}, "inventory": "ammo",
+                                  "ticks": 0})
+    r = await tools.call("take", {"unit_number": 103, "item": "firearm-magazine", "count": 5,
+                                  "inventory": "ammo", "why": "move magazines to the new turret"})
+    assert r["status"] == "finished", r
+    r = await tools.call("service", {"targets": [103], "take": {"items": "all",
+                                                                "inventory": "ammo"},
+                                     "why": "empty the old turrets"})
+    assert r["status"] != "error", r
+    assert fake_game.acts[0] == ("take", {"unit_number": 103, "item": "firearm-magazine",
+                                          "count": 5, "inventory": "ammo"})
+    assert fake_game.acts[1] == ("service", {"targets": [103],
+                                             "take": {"items": "all", "inventory": "ammo"}})
+
+
 @pytest.mark.parametrize("kind,reason", [("insert", "out_of_reach"), ("insert", "no_item"),
                                          ("insert", "not_accepted"), ("take", "full"),
                                          ("take", "no_item"), ("take", "out_of_reach")])

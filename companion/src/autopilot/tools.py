@@ -80,7 +80,7 @@ MAX_CRAFT_COUNT = 10000
 MAX_MINE_COUNT = 10000
 MAX_NOTES_BYTES = 16384  # the notebook, as UTF-8
 MAX_TRANSFER_COUNT = 1000000
-TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
+TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "ammo", "any")
 DIRECTIONS = ("north", "east", "south", "west")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
@@ -2255,9 +2255,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     ) -> str:
         """Put items from your inventory into one of your buildings: instant. Within reach: 10
         tiles to the building's edge. The game picks the slot as for a player's click: fuel (coal,
-        wood) into the fuel slot, ore into a furnace's input, anything into a chest; a slot
-        holds one stack (50 ore). finished: report.moved, report.contents after; if only part
-        went in, report.short and short_reason not_accepted. blocked (nothing moved):
+        wood) into the fuel slot, ore into a furnace's input, anything into a chest, ammo into a
+        turret's or vehicle's ammo slot (only ammo its gun fires: firearm-magazine into a
+        gun-turret); a slot holds one stack (50 ore, 100 magazines). finished: report.moved,
+        report.contents after; if only part went in, report.short and short_reason
+        not_accepted. blocked (nothing moved):
         out_of_reach, no_item (report.have), not_accepted (it takes none of that)."""
         return dumps(await server.dispatch("insert", {"unit_number": unit_number, "item": item,
                                                       "count": count, "why": why}))
@@ -2271,7 +2273,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                        "default all.")] = None,
         inventory: Annotated[str | None, Field(
             description="output (default for machines: the products), chest (default for "
-                        "chests), fuel, input or any.")] = None,
+                        "chests), ammo (default for turrets), fuel, input or any.")] = None,
     ) -> str:
         """Take items from one of your buildings into your inventory: instant. Within reach: 10
         tiles to the building's edge. From a furnace take the output (plates). A
@@ -2296,12 +2298,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="{item: n} puts n into each target (fewer when you hold fewer); "
                         "{item: \"fill\"} offers one stack and the building keeps what fits; "
                         "{item: {\"upto\": n}} tops each target up to n of that item (its "
-                        "fuel, input and chest inventories counted). Items go in name order, "
+                        "fuel, input, chest and ammo inventories counted). Items go in name "
+                        "order, "
                         "one transfer each.")] = None,
         take: Annotated[dict[str, Any] | None, Field(
             description="{\"items\": [item, ...] or \"all\", \"inventory\"?: output "
-                        "(default for machines), chest (default for chests), fuel, input or "
-                        "any}: as take does, one transfer per item (one for all).")] = None,
+                        "(default for machines), chest (default for chests), ammo (default "
+                        "for turrets), fuel, input or any}: as take does, one transfer per item (one for all).")] = None,
         keep: Annotated[dict[str, Any] | None, Field(
             description="{item: n}: insert never takes your own count of that item below "
                         "n.")] = None,
@@ -2428,7 +2431,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         """One entity in detail (within 64 tiles; no game time passes): entity_status (working,
         no_fuel, no_ingredients, full_output, waiting_for_space_in_destination,
         no_minable_resources, ...), recipe, crafting_progress, inventories (yours: fuel / input /
-        output / chest), burner {burning, remaining_mj}, drop_position / drop_target (where a
+        output / chest / ammo), burner {burning, remaining_mj}, drop_position / drop_target (where a
         drill or inserter puts items, and what takes them), pickup_position (an inserter's),
         mining_target, health. Only what your map shows (your buildings anywhere, anything else
         in a charted chunk).
@@ -2485,7 +2488,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         machines: {name: {status: count}} (working, no_ingredients, no_fuel, full_output,
         no_power, low_power, ...). problems: machines not working (at most 30; problems_total
         counts all) {unit_number, name, position, status, recipe, lacks (what two crafts need
-        that the input does not hold: {item: count}), full (output contents when full)}.
+        that the input does not hold: {item: count}), full (output contents when full), ammo
+        (a turret's ammo)}. Turrets count as machines: working (armed) or no_ammo.
         inserters: {status: count}. belts: counts of runs; runs (at most 20, backed up first,
         then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.

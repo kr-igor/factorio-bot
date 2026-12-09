@@ -26,15 +26,17 @@
 --
 -- Where insert puts items: the game's own LuaEntity.insert (honesty.insert_into), which chooses
 -- the inventory the way a player's insert does: fuel into the fuel slot, ore into a furnace's
--- input, recipe ingredients into an assembler, anything into a chest; capped so that no
+-- input, recipe ingredients into an assembler, anything into a chest, ammo its
+-- guns fire into a turret's (or vehicle's) ammo slots; capped so that no
 -- inventory holds more than its slots x the stack size (a player's click into a furnace's input
 -- stops at 50 iron ore; entity.insert alone put 70); what the cap sends back stays with the
 -- character and is reported like any other refusal: short_reason (or blocked reason)
 -- not_accepted, with report.capped = how many the cap sent back. take: from `inventory`
--- (output | fuel | input | chest | any; default output when the building has one, else chest).
+-- (output | fuel | input | chest | ammo | any; default output when the building has one, else
+-- chest, else ammo: a gun turret's magazines).
 --
 -- Report: {moved = {item = n}, contents = {fuel = {...}, input = {...}, output = {...},
--- chest = {...}} (the building after), target = {name, unit_number, position}, short?,
+-- chest = {...}, ammo = {...}} (the building after), target = {name, unit_number, position}, short?,
 -- short_reason?, stayed?, have?, detail? (blocked), ticks}.
 
 local honesty = require("scripts.honesty")
@@ -45,8 +47,9 @@ local transfer = {}
 local NOT_BUILDINGS = {tree = true, ["simple-entity"] = true, resource = true, character = true,
                        ["item-entity"] = true, corpse = true, ["character-corpse"] = true,
                        ["entity-ghost"] = true, ["tile-ghost"] = true, fish = true}
-local INVENTORIES = {output = true, fuel = true, input = true, chest = true, any = true}
-local ANY_ORDER = {"output", "chest", "input", "fuel", "trash"}
+local INVENTORIES = {output = true, fuel = true, input = true, chest = true, ammo = true,
+                     any = true}
+local ANY_ORDER = {"output", "chest", "input", "fuel", "ammo", "trash"}
 local MAX_COUNT = 1000000
 
 local function positive_int(v)
@@ -181,15 +184,16 @@ function take.start(ctx, args)
     if item == nil then return {error = "bad_args", detail = "count needs item"} end
   end
   if which ~= nil and not INVENTORIES[which] then
-    return {error = "bad_args", detail = "inventory must be output, fuel, input, chest or any"}
+    return {error = "bad_args", detail = "inventory must be output, fuel, input, chest, ammo "
+            .. "or any"}
   end
   local e, err = building(ctx, args)
   if e == nil then return err end
   local have_classes = classes_of(e)
   if which == nil then
-    which = (have_classes.output and "output") or (have_classes.chest and "chest") or nil
+    which = honesty.default_take_class(have_classes)
     if which == nil then
-      return {error = "bad_args", detail = e.name .. " has no output or chest; say which "
+      return {error = "bad_args", detail = e.name .. " has no output, chest or ammo; say which "
               .. "inventory: " .. class_list(have_classes)}
     end
   elseif which ~= "any" and not have_classes[which] then
