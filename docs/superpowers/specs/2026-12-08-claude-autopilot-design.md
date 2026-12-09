@@ -375,8 +375,18 @@ What 10/s means (Factorio 2.1 base recipes; to be re-checked with the ratio calc
 - A long run: many game hours and a long Claude session. Notes, resume after a context limit,
   and the run cap need to hold up; this is a real test of the companion too.
 
-Order of checkpoints: Milestone 2 (burner iron) → 3 (defence; the biters will come for a base
-this size) → 4 (planning tools; "red science at N/min") → 5 (robots) → **green science at 10/s**.
+Order (changed by the player, 2026-12-08, after Milestone 2): **green science at 10/s, with the
+research that needs, comes next; defence comes later.** So Milestone 4's planning tools
+(calculator, layout generator, router, validator) are built as part of the green-science
+milestone, with "red science at N/min" as its checkpoint on the way. Construction robots
+(Milestone 5) are not on the way: in 2.1 they need research beyond green science, so the
+build is `build_plan` driven by the planning tools. Then Milestone 3 (combat and defence), then
+the perimeter below.
+
+Risk accepted with this order: a ~30 MW base pollutes for many game hours; with the starting area
+at 300% the nearest nests are ~450 tiles out, but a pollution cloud that reaches them brings
+attacks before Claude has defences. Runs record pollution reach and any attack; a run lost to
+biters is a finding, not a bug.
 
 ### After that: secure the perimeter (set by the player, 2026-12-08)
 
