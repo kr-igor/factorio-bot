@@ -159,6 +159,11 @@ making or moving by hand is the next thing to automate. Buildings you place ofte
 assemblers; fuel, ore, plates and ammunition reach their users by belt and inserter. Your hand
 calls (`craft`, `insert`, `take`, `service`) are counted per run.
 
+**The player's rule, research everything:** the game is won by researching enough to leave
+the planet, so research never stops. Keep the labs supplied and a technology queued at all times
+(`research` shows what is available and what it costs); when the objective does not name one,
+research whatever is available. Science production grows with the factory.
+
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way;
 `plan_check` flags surface runs.
