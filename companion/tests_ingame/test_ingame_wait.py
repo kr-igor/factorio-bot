@@ -4,7 +4,8 @@ afterwards; autopilot-devtools fills them (dev_insert) and presses the take-back
 (dev_press_input). Smelting: an iron plate takes 192 ticks in a stone furnace (3.2 s, speed 1)."""
 import time
 
-from test_ingame_actions import act, poll, start_run, status, teleport, wait_end
+from test_ingame_actions import (act, end_any_run, open_ground, poll, start_run, status,
+                                 teleport, wait_end)
 from test_ingame_place import h, stock  # noqa: F401  (h is a fixture)
 from test_ingame_transfer import ORE, build
 
@@ -182,6 +183,48 @@ def test_data_recipe_iron_gear_wheel(h):
     assert "stone-furnace" in r["made_in"]
 
 
+DIRECTIONS = ("north", "east", "south", "west")
+
+
+def offset(e, key):
+    return {k: round(e[key][k] - e["position"][k], 2) for k in ("x", "y")}
+
+
+def test_data_offsets_match_placed_entities_in_every_direction(h):
+    """data's drop_offset / pickup_offset per direction (relative to the entity's centre) are
+    where a placed drill or inserter facing that way really drops and picks up."""
+    start, goal = open_ground(h)
+    stock(h, inserter=4, long_handed_inserter=4, burner_mining_drill=4)
+    start_run(h)
+    step = 1 if goal["x"] > start["x"] else -1
+    n = 0
+    for row, name in enumerate(("inserter", "long-handed-inserter")):
+        d = rcon_ok(h, "ap_data", {"entity": name})
+        print(name, d["pickup_offset"], d["drop_offset"])
+        for k, direction in enumerate(DIRECTIONS):
+            n += 1
+            unit = build(h, f"o{n}", name, start["x"] + step * 2 * (k + 1),
+                         start["y"] + (3 if row == 0 else -3), direction)
+            e = rcon_ok(h, "ap_entity", {"unit_number": unit})
+            assert e["direction"] == direction
+            assert offset(e, "drop_position") == d["drop_offset"][direction], (name, direction, e)
+            assert offset(e, "pickup_position") == d["pickup_offset"][direction], \
+                (name, direction, e)
+    end_any_run(h)
+    h.rcon("dev_remove", {"unit_numbers": h.built})
+    h.built.clear()
+    teleport(h, ORE[0], ORE[1] - 4)
+    start_run(h)
+    d = rcon_ok(h, "ap_data", {"entity": "burner-mining-drill"})
+    for direction in DIRECTIONS:
+        n += 1
+        unit = build(h, f"o{n}", "burner-mining-drill", ORE[0], ORE[1], direction)
+        e = rcon_ok(h, "ap_entity", {"unit_number": unit})
+        assert offset(e, "drop_position") == d["drop_offset"][direction], (direction, e)
+        h.rcon("dev_remove", {"unit_numbers": h.built})
+        h.built.clear()
+
+
 def test_data_entity_item_technology(h):
     setup(h)
     r = rcon_ok(h, "ap_data", {"entity": "pipe-to-ground"})
@@ -191,7 +234,7 @@ def test_data_entity_item_technology(h):
     print("drill", r)
     assert r["size"] == [2, 2] and r["mining_speed"] == 0.25 and r["energy_source"] == "burner"
     assert r["fuel_categories"] == ["chemical"]
-    assert r["drop_offset"] == {"x": -0.35, "y": -1.3}
+    assert r["drop_offset"]["north"] == {"x": -0.35, "y": -1.3}
     r = rcon_ok(h, "ap_data", {"entity": "stone-furnace"})
     print("furnace", r)
     assert r["crafting_speed"] == 1 and r["crafting_categories"] == ["smelting"]

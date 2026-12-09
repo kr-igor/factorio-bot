@@ -645,6 +645,21 @@ local function underground_distance(p)
   return best
 end
 
+-- A drill's drop or an inserter's pickup / drop vector, relative to the entity's centre, for each
+-- direction the entity can face. The prototype gives it facing north; facing east, south, west
+-- it turns clockwise by 90 degrees each step. Measured on 2.1.25 (test server): a burner drill
+-- at (24, 24) drops at (23.65, 22.7) north, (25.3, 23.65) east, (24.35, 25.3) south, (22.7,
+-- 24.35) west; an inserter at (3.5, 4.5) facing north picks up at (3.5, 3.5) and drops at
+-- (3.5, 5.7), facing east picks up at (6.5, 4.5) and drops at (4.3, 4.5): an inserter's
+-- direction is the side it picks up from.
+local function offsets_by_direction(v)
+  if v == nil then return nil end
+  local x, y = v.x or v[1], v.y or v[2]
+  if x == nil or y == nil then return nil end
+  local function p(a, b) return {x = (a == 0) and 0 or a, y = (b == 0) and 0 or b} end
+  return {north = p(x, y), east = p(-y, x), south = p(-x, -y), west = p(y, -x)}
+end
+
 -- An entity (building) prototype's player-relevant fields; nil, why when unknown.
 function observe.entity_data(name)
   local p = get(function() return prototypes.entity[name] end)
@@ -665,14 +680,12 @@ function observe.entity_data(name)
     out.mining_speed = ms
     out.resource_categories = sorted_keys(get(function() return p.resource_categories end))
     out.mining_area_radius = get(function() return p.mining_drill_radius end)
-    local v = get(function() return p.vector_to_place_result end)
-    if v ~= nil then out.drop_offset = {x = v[1] or v.x, y = v[2] or v.y} end
+    out.drop_offset = offsets_by_direction(get(function() return p.vector_to_place_result end))
   end
   if p.type == "inserter" then
-    local d = get(function() return p.inserter_drop_position end)
-    local k = get(function() return p.inserter_pickup_position end)
-    if d then out.drop_offset = {x = d[1] or d.x, y = d[2] or d.y} end
-    if k then out.pickup_offset = {x = k[1] or k.x, y = k[2] or k.y} end
+    out.drop_offset = offsets_by_direction(get(function() return p.inserter_drop_position end))
+    out.pickup_offset =
+      offsets_by_direction(get(function() return p.inserter_pickup_position end))
   end
   if out.energy_source == "burner" then
     out.fuel_categories = sorted_keys(get(function() return p.burner_prototype.fuel_categories end))

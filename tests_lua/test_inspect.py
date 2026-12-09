@@ -1,6 +1,7 @@
 """ap_entity, ap_data and ap_production against the fake world: reads only, no tick, the reply
 small."""
 import json
+import re
 
 import pytest
 
@@ -119,6 +120,32 @@ def test_data_item_and_entity_and_technology(rt):
     r = ok(rt.invoke("ap_data", {"technology": "automation"}))
     assert r["kind"] == "technology" and r["unlocks"] == ["assembling-machine-1"]
     assert r["researched"] is False
+
+
+def test_data_drill_and_inserter_offsets_for_every_direction(rt):
+    """Relative to the entity's centre, turned clockwise from the prototype's (north) vector: the
+    numbers measured on 2.1.25 (tests_ingame/test_ingame_wait.py places them and compares)."""
+    rt.lua.execute("""
+local d = prototypes.entity["burner-mining-drill"]
+d.mining_speed, d.mining_drill_radius = 0.25, 0.99
+d.resource_categories = { ["basic-solid"] = true }
+d.vector_to_place_result = { -0.35, -1.3 }
+local i = prototypes.entity["burner-inserter"]
+i.inserter_pickup_position, i.inserter_drop_position = { 0, -1 }, { 0, 1.2 }
+""")
+    r = ok(unchanged(rt, lambda: rt.invoke("ap_data", {"entity": "burner-mining-drill"})))
+    assert r["drop_offset"] == {"north": {"x": -0.35, "y": -1.3}, "east": {"x": 1.3, "y": -0.35},
+                                "south": {"x": 0.35, "y": 1.3}, "west": {"x": -1.3, "y": 0.35}}
+    assert "pickup_offset" not in r
+    r = ok(rt.invoke("ap_data", {"entity": "burner-inserter"}))
+    assert r["pickup_offset"] == {"north": {"x": 0, "y": -1}, "east": {"x": 1, "y": 0},
+                                  "south": {"x": 0, "y": 1}, "west": {"x": -1, "y": 0}}
+    assert r["drop_offset"] == {"north": {"x": 0, "y": 1.2}, "east": {"x": -1.2, "y": 0},
+                                "south": {"x": 0, "y": -1.2}, "west": {"x": 1.2, "y": 0}}
+    offsets = json.dumps([r["pickup_offset"], r["drop_offset"]])
+    assert not re.search(r"-0(\.0)?[,}]", offsets), offsets  # no negative zeros
+    r = ok(rt.invoke("ap_data", {"entity": "stone-furnace"}))
+    assert "drop_offset" not in r and "pickup_offset" not in r
 
 
 @pytest.mark.parametrize("args,says", [

@@ -65,7 +65,7 @@ def test_system_prompt_is_package_data_with_objective():
                  "not_accepted", "short_reason", "configure", "recipe_unavailable",
                  "set_research", "prerequisites_missing", "game_events", "trigger", "why",
                  "wait", "production", "build_plan", "place_line", "underground", "2.7",
-                 "notes_read"):
+                 "notes_read", "data", "drop_offset", "pickup_offset", "entity_status"):
         assert must in text
 
 

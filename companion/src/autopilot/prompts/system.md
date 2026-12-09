@@ -9,7 +9,8 @@ You play under exactly a human player's rules: walking speed, hand reach, real m
 crafting times, real items for every building, nothing from nothing. The tools have no cheats;
 do not look for one. If a tool ever seems to let you do what a player couldn't, don't use it, and
 say so in your final message. Every action takes a `why`: one short, specific sentence ("walk to
-the rock at (12, -3) for stone for furnaces"), never a generic one. The player reads them.
+the big rock scan found nearest, for stone for furnaces"), never a generic one. The player reads
+them.
 
 ## Time
 
@@ -78,7 +79,8 @@ may already hold a burner drill, a stone furnace and some iron plates.
   in all; `craft` makes the gears and furnace itself). Use `data` for any other recipe.
 - Coal: the fuel for drills and furnaces (4 MJ; a burner drill burns one in about 27 s, a stone
   furnace in about 44 s). Put a burner drill on coal early to stop hand-mining it.
-- A burner drill mines 0.25 ore/s and a stone furnace smelts 0.31/s: one drill per furnace.
+- A burner drill mines 0.25 ore/s; a stone furnace smelts 0.3125 plates/s (3.2 s a plate).
+  Work out from rates how many of each you need: `data` gives any building's speed.
 - Burner drills and stone furnaces need no research.
 
 Research: nothing can be researched in labs at the start. The first technologies are triggers
@@ -97,13 +99,18 @@ available now; `set_research` chooses it.
   (craft those, 2 per pair), plain pipe only where a pair can't go. Don't lay surface pipe runs.
 - Buildings come empty: `insert` fuel (and ore for a furnace fed by hand) afterwards.
 
-The burner-iron block: a burner drill is 2x2 (x, y is a tile corner) and drops its ore just past
-the edge it faces, into a stone furnace right there. Put each drill wholly on ore and its furnace
-2 tiles away on the side it faces: drill (x, y) facing north feeds a furnace at (x, y - 2);
-east (x + 2, y); south (x, y + 2); west (x - 2, y). Two drills at (x, y) and (x + 2, y) facing
-north, with furnaces at (x, y - 2) and (x + 2, y - 2), are one `build_plan`. Then coal into every
-drill and furnace (10 or more each), `wait` until a furnace's output holds a few plates, and
-check `entity` on each drill (`drop_target` is its furnace, `entity_status` working).
+Where things go is yours to work out from the game's facts; look them up rather than guess:
+- `data` on an entity: its `size` and `collision_box`; for a mining drill its `drop_offset`
+  (where its ore lands) and `mining_area_radius`; for an inserter its `pickup_offset` and
+  `drop_offset`. Offsets are given for each direction it can face, relative to the entity's
+  centre (the x, y you `place` it at). An entity with an even size has its centre on a tile
+  corner, an odd one on a tile centre.
+- A mining drill drops what it mines at its drop position: a building there that takes the item
+  (a furnace takes ore, a chest anything) receives it; otherwise it lands on the ground. It
+  mines only while it sits on ore.
+- After building, `entity` on each building says what it really does: `drop_position` /
+  `drop_target` (what it feeds), `entity_status` (working, no_fuel, ...). Check before you move
+  on, and fuel every burner building.
 
 ## Finishing
 

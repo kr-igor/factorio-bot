@@ -516,7 +516,7 @@ async def test_build_plan_schema(tools):
     assert schema["additionalProperties"] is False
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
-    assert "furnace" in d and "partial" in d
+    assert "partial" in d and "your own design" in d  # no example layout (no templates)
 
 
 @pytest.mark.parametrize("args, says", [

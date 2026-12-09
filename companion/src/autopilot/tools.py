@@ -792,8 +792,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float, Field(description="See x.")],
         why: Why,
         direction: Annotated[str | None, Field(
-            description="north (default), east, south or west: where it faces (a burner drill "
-                        "drops its ore on that side; a belt moves items that way).")] = None,
+            description="north (default), east, south or west: where it faces (a drill drops "
+                        "its ore on that side; a belt moves items that way; an inserter picks "
+                        "up on that side and drops on the opposite one). data gives each "
+                        "direction's drop_offset / pickup_offset.")] = None,
         entity: Annotated[str | None, Field(
             description="Only for an item that places more than one entity.")] = None,
     ) -> str:
@@ -853,9 +855,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Default false: short of items, nothing is built. true: build what your "
                         "items cover (in list order) and report the rest.")] = None,
     ) -> str:
-        """Build a layout of several buildings (and optional lines) by hand with one command,
-        e.g. a smelting block: burner drills on ore, each facing a stone furnace right in front
-        of it. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
+        """Build several buildings (and optional lines) of your own design by hand with one
+        command. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
         that no two entries overlap, and that you hold every item (else blocked / no_item with
         report.missing_items {item: how many more}, NOTHING built, unless partial). Then it
         places them one per tick, nearest first (report.order), and WALKS you to the next one
@@ -933,11 +934,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     ) -> str:
         """Set an assembling machine's recipe and / or turn a building: instant. Within reach:
         10 tiles to its edge. Furnaces choose their recipe from what you put in: never set one.
-        Turn drills (they drop ore in front), inserters (take from behind, drop in front),
-        belts. A recipe change hands back products and unused ingredients (report.returned).
-        finished: report.entity {name, recipe, direction}. blocked (nothing changed):
-        out_of_reach, recipe_unavailable (not researched, or not this machine's),
-        inventory_full, cannot_rotate."""
+        Turn drills (they drop ore on the side they face), inserters (they pick up on the side
+        they face and drop on the opposite one), belts. A recipe change hands back products and
+        unused ingredients (report.returned). finished: report.entity {name, recipe, direction}.
+        blocked (nothing changed): out_of_reach, recipe_unavailable (not researched, or not this
+        machine's), inventory_full, cannot_rotate."""
         args = {"unit_number": unit_number, "why": why, "recipe": recipe, "rotate": rotate}
         return dumps(await server.dispatch("configure", {k: v for k, v in args.items()
                                                          if v is not None}))
@@ -1009,7 +1010,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         no_fuel, no_ingredients, full_output, waiting_for_space_in_destination,
         no_minable_resources, ...), recipe, crafting_progress, inventories (yours: fuel / input /
         output / chest), burner {burning, remaining_mj}, drop_position / drop_target (where a
-        drill or inserter puts items: check a drill feeds its furnace), mining_target, health.
+        drill or inserter puts items, and what takes them), pickup_position (an inserter's),
+        mining_target, health.
         Use it to find out why a machine is not working."""
         args = {"unit_number": unit_number, "x": x, "y": y, "name": name}
         return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
@@ -1024,9 +1026,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         """Game facts a player can read in game (tooltips, Factoriopedia); exactly one name; no
         game time passes. recipe: seconds, ingredients, products, enabled (researched),
         hand_craftable, made_in. item: stack_size, place_result, fuel_value_mj, made_by.
-        entity: size, collision_box, crafting / mining speed, drop_offset, energy_source,
-        energy_usage_kw, max_underground_distance, wire_reach. technology: cost or trigger,
-        prerequisites, unlocks. Use it instead of guessing numbers."""
+        entity: size, collision_box, crafting / mining speed, mining_area_radius,
+        energy_source, energy_usage_kw, max_underground_distance, wire_reach,
+        supply_area_distance; drills: drop_offset, inserters: pickup_offset and drop_offset,
+        each as {north, east, south, west: {x, y}} for the direction it faces, relative to the
+        entity's centre (the x, y it is placed at). technology: cost or trigger, prerequisites,
+        unlocks. Use it instead of guessing numbers."""
         args = {"recipe": recipe, "item": item, "entity": entity, "technology": technology}
         return dumps(await server.dispatch("data", {k: v for k, v in args.items()
                                                     if v is not None}))
