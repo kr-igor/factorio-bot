@@ -40,15 +40,17 @@ server has no player.
   the run: the companion's own objective check (run_end.objective_check), dev_science_check over
   10 game minutes (rate >= 0.95 x target, every machine placed by the run), dev_pollution_report
   (also sampled during the run: pollution reach over time, attacks, losses); a sustained window
-  20 game minutes later (judge_sustained, informational: judge_sustained_rate_met is outside ok;
-  --sustained-gap-min); copy also: a copy of the module checked against the world (plan_check
-  with tiled, or plan_transform / plan_tile whose check came back ok; the method is named), and
-  the blueprint copy check (scenarios.py: Claude's module pasted at a free spot or
-  --paste-offset, revived, fed as the original is and powered by devtools; the paste alone
-  makes >= 0.95 x the module's design rate).
+  20 game minutes later (judge_sustained; judge_sustained_rate_met counts toward ok;
+  --sustained-gap-min, 0: no sustained window); copy also: a copy of the module checked
+  against the world (plan_check with tiled, or plan_transform / plan_tile whose check came
+  back ok; the method is named), and the blueprint copy check (scenarios.py: Claude's module
+  pasted at a free spot or --paste-offset, revived, fed as the original is and powered by
+  devtools; the paste alone makes >= 0.95 x the module's design rate).
 - --judge-only (science scenarios, with --from-save): the harness from the save and the judges
   alone, no daemon, no Claude, no new run (a run left in the save is ended first);
-  --module-plan, --lineage-id (default: the save's own, ap_setup). Summary:
+  --module-plan, --lineage-id (default: the save's own, ap_setup);
+  --sustained-informational keeps judge_sustained_rate_met out of ok (in the summary's
+  informational_checks), e.g. to look at a save whose supply is known to drift. Summary:
   e2e/<scenario>-judge-only-summary.json.
 
 Prints a JSON summary (tool calls with their whys, ticks, wall time, Claude's turns, how the run
@@ -555,10 +557,12 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
 def science_judges(h: Harness, scenario: str, summary: dict, checks: dict, calls: list[dict],
                    lineage_id: str | None, module_plan: str | None,
                    paste_offset: tuple[int, int] | None,
-                   sustained_gap_s: float | None = sc.SUSTAINED_GAP_S) -> None:
+                   sustained_gap_s: float | None = sc.SUSTAINED_GAP_S,
+                   sustained_informational: bool = False) -> None:
     """The science judges after a run (or on a save, --judge-only), into summary and checks:
-    judge (10 game minutes now), judge_sustained (another window sustained_gap_s later;
-    informational, outside ok), pollution; copy: the tiled check and the blueprint copy check."""
+    judge (10 game minutes now), judge_sustained (another window sustained_gap_s later; in ok,
+    or informational with sustained_informational), pollution; copy: the tiled check and the
+    blueprint copy check."""
     item = sc.SCIENCE[scenario][1]
     judge = sc.science_judge(h, scenario)
     summary["judge"] = judge
@@ -568,7 +572,8 @@ def science_judges(h: Harness, scenario: str, summary: dict, checks: dict, calls
     if sustained_gap_s is not None:
         sus = sc.sustained_judge(h, scenario, judge, gap_s=sustained_gap_s)
         summary["judge_sustained"] = sus
-        info["judge_sustained_rate_met"] = sus["rate_met"]
+        (info if sustained_informational else checks)["judge_sustained_rate_met"] = \
+            sus["rate_met"]
     summary["pollution"] = sc.pollution(h)
     if scenario != "copy":
         return
@@ -607,7 +612,8 @@ def lineage_calls(lineage_id: str | None) -> tuple[Path | None, list[dict]]:
 def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
                lineage_id: str | None = None, speed: float | None = None,
                paste_offset: tuple[int, int] | None = None,
-               sustained_gap_s: float | None = sc.SUSTAINED_GAP_S) -> dict:
+               sustained_gap_s: float | None = sc.SUSTAINED_GAP_S,
+               sustained_informational: bool = False) -> dict:
     """The judges alone on a save: the harness started from it, no daemon, no Claude, no run.
     The lineage id is the save's own (ap_setup without a proposal changes nothing), unless
     given; the tiled check reads the lineage's latest run's calls."""
@@ -637,7 +643,7 @@ def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
         run_dir, calls = lineage_calls(lineage)
         summary["calls_from"] = str(run_dir) if run_dir else None
         science_judges(h, scenario, summary, checks, calls, lineage, module_plan,
-                       paste_offset, sustained_gap_s)
+                       paste_offset, sustained_gap_s, sustained_informational)
         summary["checks"] = checks
         summary["ok"] = all(checks.values())
         return summary
@@ -678,6 +684,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sustained-gap-min", type=float, default=sc.SUSTAINED_GAP_S / 60,
                     help="science scenarios: game minutes from the judge's window to the "
                          "sustained one (default 20; 0 or less: no sustained window)")
+    ap.add_argument("--sustained-informational", action="store_true",
+                    help="--judge-only: keep judge_sustained_rate_met out of ok "
+                         "(informational_checks); without it the sustained window counts")
     ap.add_argument("--resume", metavar="RUN",
                     help="resume this capped or suspended run (harness running, paused in it)")
     ap.add_argument("--from-save", metavar="NAME",
@@ -694,6 +703,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--judge-only needs a science scenario and --from-save (no --fake, --resume)")
     if a.lineage_id and not a.judge_only:
         ap.error("--lineage-id is for --judge-only (a run reads its own)")
+    if a.sustained_informational and not a.judge_only:
+        ap.error("--sustained-informational is for --judge-only (a run's sustained window "
+                 "always counts)")
     gap = a.sustained_gap_min * 60 if a.sustained_gap_min > 0 else None
     wall, calls, game_min = (600, 40, None)
     if a.scenario in sc.SCIENCE:
@@ -711,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
     E2E_DIR.mkdir(parents=True, exist_ok=True)
     if a.judge_only:
         summary = judge_only(a.scenario, a.from_save, a.module_plan, a.lineage_id, a.speed,
-                             offset, gap)
+                             offset, gap, a.sustained_informational)
         out = E2E_DIR / f"{a.scenario}-judge-only-summary.json"
     else:
         summary = run(a.scenario, wall, calls, game_min, a.resume, a.from_save, a.speed,

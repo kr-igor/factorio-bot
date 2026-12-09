@@ -9,8 +9,8 @@ world afterwards (autopilot-devtools, never visible to Claude):
   Pass: rate >= target x 0.95 and every counted machine placed by the run.
 - the sustained judge: the same window again, starting SUSTAINED_GAP_S (20 game minutes) after
   the first one ends (`judge_sustained`): a factory that reached the rate for the companion's
-  check and then drifted (a supply running short) shows here. Informational for now:
-  `judge_sustained_rate_met` is in the summary's informational checks, not in ok.
+  check and then drifted (a supply running short) shows here. `judge_sustained_rate_met`
+  counts toward ok (e2e.py; `--judge-only --sustained-informational` keeps it informational).
 - `dev_pollution_report` at the end, and every POLLUTION_EVERY_S wall seconds during the run
   (pollution reach over time, spawners reached, attacks and losses, evolution).
 - copy only: Claude checked a copy of its module against the world (`tiled_check`: a plan_check
@@ -275,7 +275,7 @@ def sustained_judge(h, scenario: str, first: dict, gap_s: float = SUSTAINED_GAP_
                     seconds: float = JUDGE_S) -> dict:
     """The science judge again, its window starting `gap_s` game seconds after the first one's
     end: does the factory keep the rate (supply drift, belts running dry), or did it only reach
-    it for the companion's check? Informational (judge_sustained_rate_met, not in ok)."""
+    it for the companion's check? judge_sustained_rate_met, in ok (e2e.science_judges)."""
     start = int(first["end_tick"] + gap_s * 60)
     wait_tick(h, start, gap_s / game_speed(h) * 2 + 120)
     r = science_judge(h, scenario, seconds=seconds)

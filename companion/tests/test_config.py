@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from autopilot.config import Settings
@@ -51,3 +52,13 @@ def test_claude_model_setting(monkeypatch):
     assert Settings.from_env().claude_model == "claude-sonnet-5"
     monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "")
     assert Settings.from_env().claude_model is None
+
+
+def test_objective_sustain_gap_from_env():
+    assert Settings.from_env({}).objective_sustain_gap_min == 20
+    assert Settings.from_env({"AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN": "0"}
+                             ).objective_sustain_gap_min == 0
+    assert Settings.from_env({"AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN": "7.5"}
+                             ).objective_sustain_gap_min == 7.5
+    with pytest.raises(ValueError):
+        Settings.from_env({"AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN": "-1"})

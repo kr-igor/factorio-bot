@@ -5,9 +5,16 @@ Claude's word: when Claude ends its session with OBJECTIVE COMPLETE, the daemon 
 `ap_finished {recipe}` (the crafts every machine of the force on that recipe has finished since it
 was built) at the claim, lets the game run WINDOW_S game seconds with the mod's own `wait` action
 (yielded at the real-time cap and continued, as Claude's waits are), samples again, and passes the
-claim when
+window when
 
     (sum after - sum before) x products per craft  >=  rate x WINDOW_S x TOLERANCE
+
+A passed first window is followed by a gap (SUSTAIN_GAP_S by default, the daemon's
+Settings.objective_sustain_gap_min; 0: no second window) of the same `wait`s and a second window
+measured the same way: the claim passes when both do, so a factory that only reached the rate
+while its buffers lasted (a supply that cannot keep up) fails. Each window records the machines'
+statuses at its end; a failure names the machines that were not working (e.g. 8
+item_ingredient_shortage).
 
 Hand-crafted items are not in products_finished, so they never count; a machine taken away during
 the window takes its crafts with it (the sum only drops), one built during it counts from zero.
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from collections.abc import Callable
 from typing import Any
 
 from autopilot import protocol
@@ -30,6 +38,8 @@ from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
 
 WINDOW_S = 600          # 10 game minutes
+# the second window starts this long after the first ends (Settings.objective_sustain_gap_min)
+SUSTAIN_GAP_S = 1200    # 20 game minutes
 TOLERANCE = 0.95
 TICKS_PER_S = 60
 MAX_WAIT_TICKS = 36000  # wait.lua's MAX_TICKS
@@ -134,59 +144,61 @@ async def _run_ticks(game: GameClient, ticks: int, *, cap_s: float, poll_interva
     return result
 
 
-async def objective_check(game: GameClient, target: RateTarget, *, window_s: float = WINDOW_S,
-                          tolerance: float = TOLERANCE, cap_s: float = 120.0,
-                          poll_interval_s: float = 0.25, give_up_s: float = 5.0) -> dict:
-    """Sample, run the game window_s game seconds, sample again; the verdict.
-
-    status: "passed" / "failed" (measured), or "incomplete" (the window could not be run: the
-    run was taken back or ended, the game unreachable; `reason` says why; the claim is then
-    unverified)."""
-    out: dict[str, Any] = {"target": target.as_dict(), "window_s": window_s,
-                           "tolerance": tolerance}
-    try:
-        per_craft = await products_per_craft(game, target)
-        out["products_per_craft"] = per_craft or 1.0
-        before = await game.finished(target.recipe)
-    except GameError as e:
-        return {**out, "status": "incomplete", "reason": e.code, "detail": e.detail}
-    except RconUnavailable as e:
-        return {**out, "status": "incomplete", "reason": "game_unreachable", "detail": str(e)}
+async def _run_window(game: GameClient, target: RateTarget, ticks_wanted: int, before: dict,
+                      **kw) -> tuple[dict | None, dict, int | None, int]:
+    """Run the game `ticks_wanted` ticks from `before` (an ap_finished sample) with `wait`,
+    continued past yields; (problem or None, the last sample, its tick, waits). A problem is the
+    incomplete verdict's fields (reason, detail)."""
     t0 = before.get("tick")
-    out.update(claim_tick=t0, machines_at_claim=before.get("machines_total"),
-               finished_at_claim=before.get("sum"))
-    window_ticks = int(round(window_s * TICKS_PER_S))
     tick = t0 if isinstance(t0, int) else None
     after, waits = before, 0
     while True:
-        remaining = window_ticks if tick is None or t0 is None else window_ticks - (tick - t0)
+        remaining = ticks_wanted if tick is None or t0 is None else ticks_wanted - (tick - t0)
         if remaining <= 0:
             break
-        result = await _run_ticks(game, min(remaining, MAX_WAIT_TICKS), cap_s=cap_s,
-                                  poll_interval_s=poll_interval_s, give_up_s=give_up_s)
+        result = await _run_ticks(game, min(remaining, MAX_WAIT_TICKS), **kw)
         waits += 1
         status, reason = result.get("status"), result.get("reason")
         if status == "error" or (status not in (protocol.S_FINISHED,) and
                                  not (status == protocol.S_INTERRUPTED
                                       and reason in RETRY_REASONS)):
-            return {**out, "status": "incomplete", "reason": reason or status,
-                    "detail": result.get("detail"), "waits": waits}
+            return ({"reason": reason or status, "detail": result.get("detail")}, after, tick,
+                    waits)
         try:
             now = await game.finished(target.recipe)
         except (GameError, RconUnavailable) as e:
-            return {**out, "status": "incomplete", "reason": "finished_failed",
-                    "detail": str(e), "waits": waits}
+            return {"reason": "finished_failed", "detail": str(e)}, after, tick, waits
         new_tick = now.get("tick")
         if not isinstance(new_tick, int) or (tick is not None and new_tick <= tick):
             # the game did not move: don't loop on a wait that runs no time
-            return {**out, "status": "incomplete", "reason": "no_game_time", "waits": waits}
+            return {"reason": "no_game_time"}, after, tick, waits
         tick = new_tick
         after = now
         if t0 is None:
             break
+    return None, after, tick, waits
+
+
+async def _measure(game: GameClient, target: RateTarget, per_craft: float, window_s: float,
+                   tolerance: float, **kw) -> dict:
+    """One window: sample, run window_s game seconds, sample again; its verdict (passed /
+    failed / incomplete) with the machines' statuses at its end."""
+    try:
+        before = await game.finished(target.recipe)
+    except GameError as e:
+        return {"status": "incomplete", "reason": e.code, "detail": e.detail}
+    except RconUnavailable as e:
+        return {"status": "incomplete", "reason": "game_unreachable", "detail": str(e)}
+    t0 = before.get("tick")
+    out: dict[str, Any] = {"start_tick": t0, "machines_at_start": before.get("machines_total"),
+                           "finished_at_start": before.get("sum")}
+    problem, after, tick, waits = await _run_window(
+        game, target, int(round(window_s * TICKS_PER_S)), before, **kw)
+    if problem is not None:
+        return {**out, "status": "incomplete", **problem, "waits": waits}
     ticks = (tick - t0) if isinstance(tick, int) and isinstance(t0, int) else None
     crafts = int((after.get("sum") or 0) - (before.get("sum") or 0))
-    products = crafts * (per_craft or 1.0)
+    products = crafts * per_craft
     seconds = (ticks / TICKS_PER_S) if ticks else window_s
     need = needed(target, window_s, tolerance)
     m0, m1 = _machines(before), _machines(after)
@@ -205,18 +217,103 @@ async def objective_check(game: GameClient, target: RateTarget, *, window_s: flo
     return out
 
 
+async def objective_check(game: GameClient, target: RateTarget, *, window_s: float = WINDOW_S,
+                          tolerance: float = TOLERANCE, sustain_gap_s: float = 0,
+                          on_window: Callable[[dict], None] | None = None, cap_s: float = 120.0,
+                          poll_interval_s: float = 0.25, give_up_s: float = 5.0) -> dict:
+    """The first window right after the claim; when it passes and sustain_gap_s > 0, the game
+    runs sustain_gap_s more game seconds (`wait`, as the windows do) and a second window is
+    measured. Both must pass: a factory that reaches the rate on a full buffer and then starves
+    fails the second.
+
+    status: "passed" / "failed" (measured), or "incomplete" (a window or the gap could not be
+    run: the run was taken back or ended, the game unreachable; `reason` says why, `during` where;
+    the claim is then unverified). The top-level measurement fields (crafts, products,
+    measured_per_s, statuses, end_tick, ...) are the last window measured: the one that failed,
+    or the second (else first) when all passed; `windows` lists each window's own; `on_window`
+    is called with each window's result (n = 1, 2) as it ends."""
+    out: dict[str, Any] = {"target": target.as_dict(), "window_s": window_s,
+                           "tolerance": tolerance, "sustain_gap_s": sustain_gap_s,
+                           "windows": []}
+    kw = {"cap_s": cap_s, "poll_interval_s": poll_interval_s, "give_up_s": give_up_s}
+    try:
+        per_craft = await products_per_craft(game, target)
+    except RconUnavailable as e:
+        return {**out, "status": "incomplete", "reason": "game_unreachable", "detail": str(e),
+                "during": "window", "window": 1}
+    out["products_per_craft"] = per_craft or 1.0
+    n_windows = 2 if sustain_gap_s and sustain_gap_s > 0 else 1
+    for n in range(1, n_windows + 1):
+        if n > 1:
+            try:
+                before = await game.finished(target.recipe)
+            except (GameError, RconUnavailable) as e:
+                return {**out, "status": "incomplete", "reason": "finished_failed",
+                        "detail": str(e), "during": "gap"}
+            problem, _, tick, waits = await _run_window(
+                game, target, int(round(sustain_gap_s * TICKS_PER_S)), before, **kw)
+            out["gap"] = {"start_tick": before.get("tick"), "end_tick": tick, "waits": waits}
+            if problem is not None:
+                return {**out, "status": "incomplete", **problem, "during": "gap"}
+        w = {"n": n, **await _measure(game, target, per_craft or 1.0, window_s, tolerance, **kw)}
+        out["windows"].append(w)
+        if n == 1:
+            out.update(claim_tick=w.get("start_tick"), machines_at_claim=w.get("machines_at_start"),
+                       finished_at_claim=w.get("finished_at_start"))
+        if on_window is not None:
+            on_window(w)
+        if w["status"] == "incomplete":
+            return {**out, **{k: v for k, v in w.items() if k != "n"}, "during": "window",
+                    "window": n}
+        out.update({k: v for k, v in w.items() if k not in ("n", "start_tick",
+                                                              "machines_at_start",
+                                                              "finished_at_start")})
+        out["window"] = n
+        if w["status"] == "failed":
+            break
+    out["measured_per_s_by_window"] = [w.get("measured_per_s") for w in out["windows"]]
+    return out
+
+
+def _shortages(statuses: dict | None) -> str:
+    """'8 machines item_ingredient_shortage' for the statuses that hold a machine back."""
+    parts = [f"{n} machine{'s' if n != 1 else ''} {s}" for s, n in sorted(
+        (statuses or {}).items(), key=lambda kv: -kv[1]) if s not in ("working", "None")
+        and n]
+    return ", ".join(parts)
+
+
 def failure_text(check: dict) -> str:
-    """What Claude is told after a failed check (the resume prompt)."""
+    """What Claude is told after a failed check (the resume prompt): each window's rate and, when
+    machines were not working at the end of the failed window, how many and why."""
     t = check.get("target") or {}
     rate = t.get("per_s")
     measured = check.get("measured_per_s")
     secs = check.get("window_s", WINDOW_S)
+    windows = check.get("windows") or []
+    short = _shortages(check.get("statuses"))
+    tail = (f"Machines on that recipe now: {check.get('machines')} ({check.get('statuses')}). "
+            "The game is paused where the check ended. Find what holds production back "
+            "(area_status, power, finished), fix it, and say OBJECTIVE COMPLETE again when the "
+            "rate is there.")
+    if len(windows) >= 2 and windows[0].get("status") == "passed":
+        gap = check.get("sustain_gap_s") or 0
+        first = windows[0].get("measured_per_s")
+        return (f"Your objective was checked from the world and is NOT met yet: it held "
+                f"{first} per second in the first window ({secs / 60:g} game minutes after your "
+                f"claim) but only {measured} per second in the second ({secs / 60:g} game "
+                f"minutes, {gap / 60:g} game minutes after the first), "
+                f"{check.get('products')} {t.get('item')} finished by your machines on "
+                f"{t.get('recipe')} where {check.get('needed')} were needed "
+                f"({check.get('tolerance', TOLERANCE):.0%} of {rate:g} x {secs:g} s; "
+                "hand-crafted ones do not count)"
+                + (f"; at its end {short}" if short else "")
+                + ". The rate has to hold, not only while buffers last: the supply has to keep "
+                "up with the machines. " + tail)
     return (f"Your objective was checked from the world and is NOT met yet: over {secs / 60:g} "
             f"game minutes after your claim, your machines on {t.get('recipe')} finished "
             f"{check.get('products')} {t.get('item')} ({measured} per second; hand-crafted ones "
             f"do not count), and the objective needs {rate:g} per second "
             f"({check.get('needed')} in that time, {check.get('tolerance', TOLERANCE):.0%} of "
-            f"{rate:g} x {secs:g} s). Machines on that recipe now: {check.get('machines')} "
-            f"({check.get('statuses')}). The game is paused where the check ended. Find what "
-            "holds production back (area_status, power, finished), fix it, and say OBJECTIVE "
-            "COMPLETE again when the rate is there.")
+            f"{rate:g} x {secs:g} s)" + (f"; at its end {short}" if short else "") + ". "
+            + tail)

@@ -157,6 +157,10 @@ class FakeGame:
         self.dump_calls = 0
         self.multiplayer = True
         self.acts: list[tuple[str, dict]] = []
+        # called with the number of finished `wait`s so far after each one's effects (tests of
+        # the objective check change the factory between its windows)
+        self.on_wait = None
+        self.waits_done = 0
         self.commands: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
                                                "report": None} for k in KINDS}
@@ -760,6 +764,9 @@ class FakeGame:
                     e["_crafted"] = e.get("_crafted", 0.0) + e["crafts_per_s"] * (
                         rep.get("ticks") or 0) / 60
                     e["products_finished"] = int(e["_crafted"])
+            self.waits_done += 1
+            if self.on_wait is not None:
+                self.on_wait(self.waits_done)
             rep.setdefault("waited", rep.get("ticks") or 0)
             rep.setdefault("condition_met", True)
             if "ticks" in args:

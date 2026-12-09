@@ -238,16 +238,39 @@ def test_sustained_judge_starts_twenty_game_minutes_after_the_first(monkeypatch)
     assert sus["gap_s"] == 1200 and sus["target_per_s"] == 2.0
 
 
-def test_e2e_judges_keep_the_sustained_check_out_of_ok(monkeypatch):
+def test_e2e_judges_count_the_sustained_check_toward_ok(monkeypatch):
     import e2e
     monkeypatch.setattr(sc.time, "sleep", lambda s: None)
     h = FakeJudgeServer()
     monkeypatch.setattr(sc, "pollution", lambda h: {"total": 0})
     summary, checks = {}, {}
     e2e.science_judges(h, "green", summary, checks, [], None, None, None)
+    assert checks == {"judge_rate_met": True, "judge_machines_placed_by_run": True,
+                      "judge_sustained_rate_met": False}
+    assert summary["informational_checks"] == {}
+    assert summary["judge_sustained"]["rate_per_s"] == 0.7
+
+
+def test_e2e_judges_sustained_informational_keeps_it_out_of_ok(monkeypatch):
+    import e2e
+    monkeypatch.setattr(sc.time, "sleep", lambda s: None)
+    h = FakeJudgeServer()
+    monkeypatch.setattr(sc, "pollution", lambda h: {"total": 0})
+    summary, checks = {}, {}
+    e2e.science_judges(h, "green", summary, checks, [], None, None, None,
+                       sustained_informational=True)
     assert checks == {"judge_rate_met": True, "judge_machines_placed_by_run": True}
     assert summary["informational_checks"] == {"judge_sustained_rate_met": False}
-    assert summary["judge_sustained"]["rate_per_s"] == 0.7
+
+
+def test_e2e_judges_without_a_sustained_window(monkeypatch):
+    import e2e
+    monkeypatch.setattr(sc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sc, "pollution", lambda h: {"total": 0})
+    summary, checks = {}, {}
+    e2e.science_judges(FakeJudgeServer(), "green", summary, checks, [], None, None, None,
+                       sustained_gap_s=None)
+    assert "judge_sustained_rate_met" not in checks and "judge_sustained" not in summary
 
 
 @pytest.mark.parametrize("argv", [
@@ -255,6 +278,7 @@ def test_e2e_judges_keep_the_sustained_check_out_of_ok(monkeypatch):
     ["chop", "--judge-only", "--from-save", "s"],              # not a science scenario
     ["copy", "--judge-only", "--from-save", "s", "--fake"],
     ["copy", "--from-save", "s", "--lineage-id", "abcdefgh"],  # lineage without judge-only
+    ["copy", "--from-save", "s", "--sustained-informational"],  # informational: judge-only
 ])
 def test_judge_only_arguments(argv):
     import e2e
@@ -276,4 +300,4 @@ def test_judge_only_runs_no_claude(monkeypatch, tmp_path):
     assert e2e.main(["copy", "--judge-only", "--from-save", "autopilot-x", "--module-plan",
                      "m", "--lineage-id", "abcdefgh12", "--speed", "4"]) == 0
     assert (tmp_path / "copy-judge-only-summary.json").exists()
-    assert seen["args"] == ("copy", "autopilot-x", "m", "abcdefgh12", 4.0, None, 1200.0)
+    assert seen["args"] == ("copy", "autopilot-x", "m", "abcdefgh12", 4.0, None, 1200.0, False)

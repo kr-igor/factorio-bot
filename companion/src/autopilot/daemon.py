@@ -15,11 +15,14 @@ What each poll leads to:
 - Claude exits 0: ap_end(run_id, "claude_finished"), `run_end` with Claude's last message and
   whether it says OBJECTIVE COMPLETE / GIVING UP. A rate objective (judge.parse_objective) claimed
   complete is checked first (judge.objective_check: ap_finished at the claim and after 10 game
-  minutes of `wait`, run as a task while polling goes on; `objective_check` timeline entries):
+  minutes of `wait`; when that passes, again over a second 10-minute window starting
+  Settings.objective_sustain_gap_min (20) game minutes later, both must pass; run as a task while
+  polling goes on; `objective_check` timeline entries: start, one `window` per window, end):
   passed -> `run_end` claude_finished with the check; failed -> Claude's session is resumed with
   the measured rate (judge.failure_text) and the run goes on, up to MAX_FAILED_CHECKS failed
   checks (then `run_end` "objective_not_met"); incomplete (e.g. the game unreachable) ->
-  claude_finished with the check marked incomplete. Take back during the check ends the run.
+  claude_finished with the check marked incomplete. Take back during the check (either window or
+  the gap) ends the run, the check marked incomplete.
 - Claude exits non-zero: the run is suspended. The game stays paused and the mod's run stays
   `running`; `run_end` with reason "suspended", the session id and exit code; the log says how
   to resume (stop the companion, then `python -m autopilot resume <run>`). Take back still ends
@@ -562,13 +565,22 @@ class Daemon:
         a.session_id = info.session_id or a.session_id
         game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                           give_up_s=s.unreachable_give_up_s)
+        gap_s = max(0.0, s.objective_sustain_gap_min) * 60
         a.run.timeline.record("objective_check", stage="start", target=target.as_dict(),
-                              window_s=judge.WINDOW_S, tick=self.game.last_tick)
+                              window_s=judge.WINDOW_S, sustain_gap_s=gap_s,
+                              tick=self.game.last_tick)
         log.info("run %s: Claude says the objective is complete; checking %s at %g/s over %g "
-                 "game seconds", a.run.dir_name, target.item, target.per_s, judge.WINDOW_S)
+                 "game seconds%s", a.run.dir_name, target.item, target.per_s, judge.WINDOW_S,
+                 f", again {gap_s:g} game seconds later" if gap_s else "")
+
+        def on_window(w: dict) -> None:
+            a.run.timeline.record("objective_check", stage="window", **w)
+            log.info("run %s: objective check window %s %s (%s per second)", a.run.dir_name,
+                     w.get("n"), w.get("status"), w.get("measured_per_s"))
+
         a.check = asyncio.create_task(judge.objective_check(
-            game, target, cap_s=s.action_cap_s, poll_interval_s=s.poll_interval_s,
-            give_up_s=s.unreachable_give_up_s))
+            game, target, sustain_gap_s=gap_s, on_window=on_window, cap_s=s.action_cap_s,
+            poll_interval_s=s.poll_interval_s, give_up_s=s.unreachable_give_up_s))
 
     async def _check_done(self, a: ActiveRun) -> None:
         task, a.check = a.check, None

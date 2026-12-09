@@ -13,6 +13,8 @@ resume with `python -m autopilot resume <run> --max-...`), AUTOPILOT_CHECKPOINT_
 minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHECKPOINT_TECHS
 (comma-separated technologies whose research finishing saves a checkpoint; default: the green
 science path, CHECKPOINT_TECHS).
+Objective check (judge.py): AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN (game minutes from the end of the
+first 10-minute window to the start of the second; default 20; 0: one window only).
 
 `claude_bin` is the Claude Code executable: a path or name, or (in tests) a list such as
 [sys.executable, "fake_claude.py"]; the launcher puts it in front of the arguments.
@@ -59,6 +61,17 @@ def _positive(env: Mapping[str, str], key: str, kind: type) -> float | int | Non
     return value or None
 
 
+def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
+    """A float setting: unset or empty is the default; negative is an error."""
+    raw = env.get(key, "").strip()
+    if not raw:
+        return default
+    value = float(raw)
+    if value < 0:
+        raise ValueError(f"{key} must be >= 0, got {raw}")
+    return value
+
+
 @dataclass
 class Settings:
     rcon_host: str = "127.0.0.1"
@@ -80,6 +93,8 @@ class Settings:
     max_game_ticks: int | None = None
     checkpoint_game_min: float = 30
     checkpoint_techs: tuple[str, ...] = CHECKPOINT_TECHS
+    # The objective check's second window starts this many game minutes after the first (0: off).
+    objective_sustain_gap_min: float = 20
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -109,6 +124,8 @@ class Settings:
             "max_tool_calls": _positive(env, "AUTOPILOT_MAX_TOOL_CALLS", int),
             "max_game_ticks": _positive(env, "AUTOPILOT_MAX_GAME_TICKS", int),
             "checkpoint_game_min": float(env.get("AUTOPILOT_CHECKPOINT_GAME_MIN", "30")),
+            "objective_sustain_gap_min": _non_negative(env, "AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN",
+                                                       20.0),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

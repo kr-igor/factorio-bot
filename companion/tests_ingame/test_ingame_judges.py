@@ -5,7 +5,8 @@
   dev_revive_ghosts, set-up for the copy check) is not; the pasted module keeps its recipes and
   makes what the original makes (production doubles);
 - the companion's objective check (judge.objective_check) on the real game: `wait` through the
-  window, products_finished before and after, passed / failed against the target;
+  window, products_finished before and after, passed / failed against the target; with a gap,
+  the gap and a second window run with `wait` too, each window with its own statuses;
 - dev_pollution_report: attacks and losses counted from the enemy force's hits, polluted chunks
   and spawners standing in pollution;
 - the blueprint copy check (scenarios.blueprint_copy_check) on a module whose belt input crosses
@@ -242,13 +243,15 @@ def test_bad_args(h):
 
 
 def test_companion_objective_check_on_the_real_game(h, module):
-    async def check(per_s):
+    async def check(per_s, gap_s=0, seen=None):
         client = RconClient("127.0.0.1", h.rcon_port, h._password(), quiet_s=0.05)
         await client.connect()
         try:
             game = GameClient(client, poll_interval_s=0.05)
             return await objective_check(game, RateTarget(PACK, PACK, per_s, "test"),
-                                         window_s=60, cap_s=10, poll_interval_s=0.05)
+                                         window_s=60, sustain_gap_s=gap_s,
+                                         on_window=None if seen is None else seen.append,
+                                         cap_s=10, poll_interval_s=0.05)
         finally:
             await client.close()
 
@@ -265,6 +268,21 @@ def test_companion_objective_check_on_the_real_game(h, module):
     assert p["paused"] is True and p["tick"] >= t0 + 3600  # paused again after the window
     bad = asyncio.run(check(1.0))
     assert bad["status"] == "failed" and bad["needed"] == pytest.approx(57.0)
+    assert len(bad["windows"]) == 1  # a failed first window: no gap, no second window
+    # the sustained window: 30 game seconds after the first ends, measured the same way
+    seen = []
+    t1 = h.rcon("ap_poll", {})["tick"]
+    two = asyncio.run(check(0.2, gap_s=30, seen=seen))
+    print("sustained", two)
+    assert two["status"] == "passed" and [w["status"] for w in two["windows"]] == ["passed"] * 2
+    assert [w["n"] for w in seen] == [1, 2]
+    w1, w2 = two["windows"]
+    assert w1["ticks"] == w2["ticks"] == 3600
+    assert w2["start_tick"] - w1["end_tick"] >= 1800 and two["gap"]["end_tick"] == w2["start_tick"]
+    assert w2["measured_per_s"] == pytest.approx(N * PER_MACHINE, rel=0.15)
+    assert w2["statuses"] and two["window"] == 2
+    p = h.rcon("ap_poll", {})
+    assert p["paused"] is True and p["tick"] >= t1 + 2 * 3600 + 1800
 
 
 def test_pollution_report_counts_attacks_losses_and_polluted_spawners(h):
