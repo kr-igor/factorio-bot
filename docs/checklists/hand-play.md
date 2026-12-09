@@ -166,3 +166,11 @@ inventory and cursor, the building's contents, `ap_poll` tick), and say what was
 
 Seen: "Steam power finished" appeared during the session — the game's own trigger technology
 (craft 50 iron plates) firing from earlier smelting, not the mod.
+
+## Charting on the player's client (2026-12-08, clean save `autopilot-clean-98765`, mod at 1056bf1)
+
+| Check | Result |
+|---|---|
+| Revealed at the start | Chunks -7..6 on both axes (14×14, ~224 tiles each way); `pollution` radius 512: 196 charted, 295 uncharted |
+| Revealed around the walking character | Walked to (320, 6): exactly **2 chunks** charted beyond the character's chunk east, north and south. This matches `FOLLOW_CHUNKS = 2` in `ingame/e2e.py` and the in-game conftest |
+| `walk_to` far into unrevealed land | From (0,0) to (330,5) in one call: `blocked no_path` after 1 tick. 200 → 260 → 320 in steps: each finished, at about 0.148 tiles per tick. For long trips Claude walks to the edge of what it knows and goes on from there (Task 12's prompt should say so) |
