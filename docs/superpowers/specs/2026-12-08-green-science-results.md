@@ -79,3 +79,56 @@ All decisions were Claude's own; no templates were given.
 - **Leftovers:** the early burner drills and furnaces still stand, unfuelled and holding plates.
 - **End save for Checkpoint B:** `autopilot-red-605`, a copy of checkpoint 4, in the test server's
   saves. Lineage `8c9299dd…`, which holds the plans and notes.
+
+## Checkpoint B: green science at 1/s as one module, then a copy to 2/s
+
+### Green (`20261209T095713Z-run-186300-0`, from `autopilot-red-605`)
+
+Objective: "Automate green science (logistic science packs) at 1 per second as one copyable
+module, with the research it needs." Caps: 6 h, 1000 calls, 6 game hours.
+
+- **Result:** OBJECTIVE COMPLETE on the first run, in 192 calls and 28 min wall time.
+- **Objective check:** 600 packs in 600 game s from 12 machines = **1.00/s**. The judge agreed:
+  1.00/s with 12/12 machines working, all placed by the run.
+- **Research:** logistic-science-pack, then fast-inserter, in 3 labs fed by inserters from the
+  red-pack chests.
+- **Module:** `green_module`, 29×24 tiles.
+  - One input belt, with iron plates on the left lane and copper on the right.
+  - 7 assemblers for intermediates (cable, circuits, gears, inserters, belts), mostly passing parts
+    directly from machine to machine.
+  - 12 pack assemblers into chests, with poles on the edges.
+- **Supply:** the stored plans `iron_smelter` (11 drills, 18 furnaces, 5.5 plates/s) and
+  `copper_smelter`, plus 2 more boilers and 4 more engines (7.2 MW).
+- **Refused actions:** 11: walk_to no_path 3, build_plan no_item 3, build_plan out_of_reach 2,
+  build_plan cannot_place 1, mine_area unreachable 1, take no_item 1. No honesty complaints;
+  isolation ok.
+- **Pollution:** reach 253 tiles, evolution 0.051, no spawners in pollution, no attacks.
+
+### Copy (`20261209T102802Z-run-327163-0`, from `autopilot-green-186300`)
+
+Objective: "Place a second copy of your green science module and reach 2 per second." Caps: 2 h,
+300 calls.
+
+- **Result:** OBJECTIVE COMPLETE in 169 calls and 23 min wall time.
+- **Objective check:** 1200 packs in 600 game s from 24 machines = **2.00/s**. The judge agreed:
+  2.0/s.
+- **What Claude did:**
+  - Copied its module with `plan_transform` (dx 31), whose check was ok.
+  - Built a new iron smelter for the copy (12 drills, 18 furnaces).
+  - Added 3 copper drills and 5 furnaces, with a splitter sharing copper between the modules.
+  - Added a 5th boiler and 2 engines.
+- **Temporary hand work:** Claude fuelled the old burner drills by hand for building materials.
+  Nothing that makes packs depends on that.
+- **Judges, re-run with `--judge-only` on the end save after fixing them (2033773):**
+  - The tiled check passed by `plan_transform`.
+  - **Blueprint copy check:** the module was pasted to a free spot (dy 34), then fed and powered
+    the way the original is fed. The paste alone made **0.983/s** against a design rate of 1.0/s.
+    The module is copyable.
+  - **Sustained window, 20 game min later: 1.33/s.** 8 of 24 machines were short of ingredients,
+    and in the paste's window the original module made only 0.54/s. Claude had flagged the
+    cause itself: extending the old smelter's belt lets iron ore flow on to the new smelter, so
+    module A's last furnaces starve. **Finding:** the supply Claude built did not hold 2/s. The
+    10-minute check right after the claim doesn't catch that.
+- **Player-client copy check: deferred.** It would mean loading a 424242 test save in the player's
+  game. The fed-paste check above already shows the module copies and produces. Checkpoint D
+  builds modules in the player's own game, and the client paste check is done there.
