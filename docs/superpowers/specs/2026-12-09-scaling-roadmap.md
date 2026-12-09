@@ -55,6 +55,14 @@ falls as the base grows.
      each with its own context, notes and alerts.
    - They coordinate through notes, alerts and stored plans, never through hidden state.
    - Honesty still applies per agent: one character per agent, as in multiplayer.
+   - **Model tiers** (the player, 2026-12-09: "Claude may use fastest models for subagents, if the
+     task is not super complex"):
+     - The coordinator and design work use the strongest model: layouts, `plan_script`
+       programs, diagnosing failures.
+     - Routine, well-specified work goes to workers on the fastest model: service rounds,
+       building a stored plan, answering an alert with a known remedy, scouting.
+     - A worker that is blocked or unsure escalates to a stronger model instead of guessing.
+     - The scale measurements record the model per call, so savings and failures are measured.
 
 ## Guard rails (unchanged)
 
