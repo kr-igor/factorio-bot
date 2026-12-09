@@ -103,7 +103,8 @@ def test_power_module_checks_ok_builds_and_runs_powered(h, gd):
     else:
         pytest.fail(f"no clean spot at the pump {pump}: {json.dumps(tried)}")
     print("plan_check:", json.dumps(rep))
-    assert set(rep["counts"]) <= {"fuel_source_unknown", "belt_dead_end"}, rep
+    # the boiler's belt comes in from outside the plan: what it carries is unknown
+    assert set(rep["counts"]) <= {"fuel_lane_unknown", "belt_dead_end"}, rep
     assert rep["stats"]["pipes"] == {"plain": 0, "underground": 2}
     assert rep["stats"]["power"]["covered"] == rep["stats"]["power"]["electric"] == 2
 

@@ -49,6 +49,7 @@ TAKES = {"transport-belt", "underground-belt", "splitter", "container", "logisti
          "cargo-landing-pad", "agricultural-tower", "locomotive", "artillery-wagon"}
 FLUID_TYPES = {"pipe", "pipe-to-ground", "offshore-pump", "boiler", "generator", "storage-tank",
                "pump"}
+WORLD: dict = {"ref": "world"}  # a feeder standing in the world, not in the plan
 CLIFF_HALF = 2.0  # a cliff blocks about 4 x 4 tiles around its position (approximation)
 
 
@@ -107,6 +108,7 @@ class _World:
 
     def __init__(self, gd: GameData, world: dict | None):
         self.given = world is not None
+        self.raw = world
         world = world or {}
         self.water: set[tuple[int, int]] = set()
         for rects in (world.get("water") or {}).values():
@@ -870,36 +872,65 @@ def _power(gd, plan_parts, world, rep, stats) -> None:
 
 # ------------------------------------------------------------------ fuel
 
-def _fuel(gd, plan_parts, ends, rep, stats) -> None:
+def _fuel(gd, plan, plan_parts, ends, rep, stats, world, inputs, lanes_ok) -> None:
+    """The player's rule: every burner is fed by an inserter from a belt, and that belt carries
+    fuel. What a belt carries comes from flow's item tracing (lanes from drills, machines,
+    inserters and the plan's named `inputs`); a belt fed from outside the plan with nothing
+    named in inputs is unknown (a warning), a belt known to carry no fuel an error."""
+    from autopilot.planning import flow  # flow builds on this module's belt rules
     burners = [p for p in plan_parts if gd.entities[p["name"]].is_burner]
-    fed = 0
-    inserter_ends = list(ends.items())
+    carried: dict[str, set[str]] | None = None
+    if lanes_ok:
+        try:
+            carried = flow.pickup_items(gd, plan, inputs, world.raw if world.given else None)
+        except (ValueError, KeyError):
+            carried = None
+    by_id = {id(q): q for q in plan_parts}
+    fed = fuelled = unknown = 0
     for p in burners:
-        ok = False
+        feeders = []
         if _type(gd, p) == "inserter":
             src = ends.get(id(p), (None, None))[0]
-            ok = src is not None and _type(gd, src) in BELTS
+            if src is not None and _type(gd, src) in BELTS:
+                feeders.append(p)
         else:
-            for _, (src, dst) in inserter_ends:
-                if dst is p and src is not None and _type(gd, src) in BELTS:
-                    ok = True
-                    break
-        if ok:
-            fed += 1
-        else:
+            feeders = [by_id.get(k, WORLD) for k, (src, dst) in ends.items()
+                       if dst is p and src is not None and _type(gd, src) in BELTS]
+        if not feeders:
             rep.error("burner_not_fed", p, "no inserter feeds it fuel from a belt (the player's "
                       "rule: burners are fuelled by inserters from a belt, nothing by hand).")
-    if fed:
-        rep.warn("fuel_source_unknown", None, f"{fed} burner(s) take from a belt by inserter; "
-                 "whether that belt carries fuel is not checked yet.")
-    stats["burners"] = {"count": len(burners), "fed_from_belt": fed}
+            continue
+        fed += 1
+        fuels = {n for n, it in gd.items.items() if it.fuel_value_mj and
+                 set(it.fuel_categories) & set(gd.entities[p["name"]].fuel_categories)}
+        items: set[str] = set()
+        for q in feeders:  # a world inserter's belt: unknown
+            items |= carried.get(g._label(q), {"?"}) if carried is not None and q is not WORLD \
+                else {"?"}
+        if items & fuels:
+            fuelled += 1
+        elif "?" in items:
+            unknown += 1
+            known = ", ".join(sorted(items - {"?"}))
+            what = f"{known} and " if known else ""
+            rep.warn("fuel_lane_unknown", p, f"the belt its inserter takes from carries {what}"
+                     "items from outside the plan or from chests nothing fills: name what enters "
+                     "there in plan_check's inputs to have its fuel checked.")
+        else:
+            what = ", ".join(sorted(items)) or "nothing"
+            rep.error("burner_no_fuel", p, f"the belt its inserter takes from carries {what}, "
+                      "no fuel it burns (the player's rule: burners are fuelled from a belt).")
+    stats["burners"] = {"count": len(burners), "fed_from_belt": fed, "fuel_on_belt": fuelled,
+                        "fuel_unknown": unknown}
+
 
 
 # ------------------------------------------------------------------ entry points
 
-def validate(gd: GameData, plan: dict, world: dict | None = None) -> dict:
+def validate(gd: GameData, plan: dict, world: dict | None = None, inputs: Any = None) -> dict:
     """Check Claude's plan (build_plan's format), against `world` (ap_tiles as GameClient.tiles
-    merges it) when given. See the module docstring."""
+    merges it) when given; `inputs` (flow's format) say what enters the plan's belts and chests,
+    for the burners' fuel check. See the module docstring."""
     rep = _Report()
     w = _World(gd, world)
     parts = _plan_parts(gd, plan, w, rep)
@@ -912,7 +943,8 @@ def validate(gd: GameData, plan: dict, world: dict | None = None) -> dict:
     _belts(gd, parts, w, occ, rep, stats)
     _fluids(gd, parts, w, rep, stats)
     _power(gd, parts, w, rep, stats)
-    _fuel(gd, parts, ends, rep, stats)
+    lanes_ok = not any(f["code"] in ("unknown_entity", "bad_line") for f in rep.errors)
+    _fuel(gd, plan, parts, ends, rep, stats, w, inputs, lanes_ok)
     tiles = {t for p in parts for t in p["tiles"]}
     box = g._rect(list(tiles)) if tiles else None
     names: dict[str, int] = {}
@@ -947,8 +979,8 @@ def _copy_ref(ref: str, n_ent: int, n_line: int) -> str:
     return f"copy {1 if k <= n else 2}: {kind}[{k if k <= n else k - n}]{tail}"
 
 
-def validate_tiling(gd: GameData, plan: dict, dx: int, dy: int, world: dict | None = None
-                    ) -> dict:
+def validate_tiling(gd: GameData, plan: dict, dx: int, dy: int, world: dict | None = None,
+                    inputs: Any = None) -> dict:
     """Two copies of the plan, the second moved by (dx, dy), checked as one plan (with `world`
     when given), plus the seam: a trunk belt that leaves copy 1 towards copy 2 and meets nothing
     (seam_belt_gap), runs into copy 2 head-on or into a building (seam_belt_blocked) or from the
@@ -956,7 +988,11 @@ def validate_tiling(gd: GameData, plan: dict, dx: int, dy: int, world: dict | No
     (seam_poles_apart); pipes meeting without connecting (seam_pipe_not_connected). Refs read
     "copy k: entities[i]"."""
     two = g.tile(gd, plan, 2, dx, dy)
-    rep = validate(gd, two, world)
+    two_inputs = None
+    if inputs:
+        from autopilot.planning import flow
+        two_inputs = flow.tiled_inputs(gd, plan, inputs, 2, dx, dy)
+    rep = validate(gd, two, world, two_inputs)
     n_ent, n_line = len(plan.get("entities") or []), len(plan.get("lines") or [])
     for key in ("errors", "warnings"):
         for f in rep[key]:

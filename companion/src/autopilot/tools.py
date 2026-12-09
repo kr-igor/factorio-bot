@@ -32,7 +32,7 @@ from pydantic import Field
 from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient, _lists, error_result
-from autopilot.planning import geometry, rates, validate
+from autopilot.planning import flow, geometry, rates, validate
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -48,7 +48,7 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
-                  "plan_footprint", "plan_check")
+                  "plan_footprint", "plan_check", "plan_rates")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -57,6 +57,8 @@ MAX_CALC_TECHS = 30
 MAX_CALC_LABS = 1000
 MAX_SHIFT = 10000  # plan_transform / plan_tile: tiles a plan may move
 MAX_TILE_COPIES = 50
+MAX_RATE_INPUTS = 40  # plan_rates / plan_check: input entries
+MAX_INPUT_RATE = 10000.0  # items per second
 CHECK_MARGIN = 10  # plan_check: tiles of world fetched around the plan (pole reach 9, pickups)
 MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 5 ap_tiles blocks)
 RESULT_BYTES = 8000  # a planning result's JSON is kept under this
@@ -86,6 +88,7 @@ MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
+PLANNING_ENTITY_KEYS = PLAN_ENTITY_KEYS + ("recipe",)  # planning tools: the plan format's recipe
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
 # that, so the cap plus the unreachable give-up time must leave this much room.
@@ -217,16 +220,17 @@ def _line_args(args: dict) -> dict[str, Any]:
     return game_args
 
 
-def _plan_entity(i: int, e: Any) -> dict[str, Any]:
-    """build_plan's entities[i] (1-based, as the mod names them)."""
+def _plan_entity(i: int, e: Any, keys: tuple[str, ...] = PLAN_ENTITY_KEYS) -> dict[str, Any]:
+    """build_plan's entities[i] (1-based, as the mod names them); the planning tools also take
+    `recipe` (keys=PLANNING_ENTITY_KEYS)."""
     where = f"entities[{i}]"
     if not isinstance(e, dict):
         raise ArgError("bad_args", f"{where} must be an object {{name, x, y, direction?}}, "
                        f"got {e!r}")
-    extra = sorted(set(e) - set(PLAN_ENTITY_KEYS))
+    extra = sorted(set(e) - set(keys))
     if extra:
         raise ArgError("bad_args", f"{where}: unknown key(s) {', '.join(extra)}; an entity "
-                       f"takes {', '.join(PLAN_ENTITY_KEYS)}")
+                       f"takes {', '.join(keys)}")
     name = e.get("name")
     if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
         raise ArgError("bad_args", f"{where}: name must be an entity name like "
@@ -245,6 +249,11 @@ def _plan_entity(i: int, e: Any) -> dict[str, Any]:
         if not isinstance(e["item"], str) or not PROTOTYPE_NAME_RE.match(e["item"]):
             raise ArgError("bad_args", f"{where}: item must be an item name, got {e['item']!r}")
         out["item"] = e["item"]
+    if "recipe" in keys and _given(e, "recipe"):
+        if not isinstance(e["recipe"], str) or not PROTOTYPE_NAME_RE.match(e["recipe"]):
+            raise ArgError("bad_args", f"{where}: recipe must be a recipe name, got "
+                           f"{e['recipe']!r}")
+        out["recipe"] = e["recipe"]
     return out
 
 
@@ -346,7 +355,7 @@ class FactorioServer(MCPServer):
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
-            "plan_check": self._plan_check,
+            "plan_check": self._plan_check, "plan_rates": self._plan_rates,
         }
         self._gamedata: GameData | None = None
         tools = []
@@ -896,7 +905,8 @@ class FactorioServer(MCPServer):
         if entities is not None:
             if not isinstance(entities, list):
                 raise ArgError("bad_args", "plan.entities must be a list")
-            out["entities"] = [_plan_entity(i, e) for i, e in enumerate(entities, 1)]
+            out["entities"] = [_plan_entity(i, e, PLANNING_ENTITY_KEYS)
+                               for i, e in enumerate(entities, 1)]
         if lines is not None:
             if not isinstance(lines, list):
                 raise ArgError("bad_args", "plan.lines must be a list")
@@ -997,8 +1007,84 @@ class FactorioServer(MCPServer):
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
 
+    @staticmethod
+    def _inputs_arg(args: dict) -> dict | None:
+        """inputs {key: {item: per second, lane?} | [...]} as flow takes them, checked."""
+        if not _given(args, "inputs"):
+            return None
+        inputs = args["inputs"]
+        if not isinstance(inputs, dict) or not 1 <= len(inputs) <= MAX_RATE_INPUTS:
+            raise ArgError("bad_args", f"inputs must be an object of 1 to {MAX_RATE_INPUTS} "
+                           "entries {\"entities[3]\" | \"x,y\": {item: per second, lane?}}, "
+                           f"got {inputs!r}")
+        try:
+            parsed = flow.parse_inputs(inputs)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if len(parsed) > MAX_RATE_INPUTS:
+            raise ArgError("bad_args", f"at most {MAX_RATE_INPUTS} inputs in all")
+        for key, _, items in parsed:
+            for item, rate in items.items():
+                if not PROTOTYPE_NAME_RE.match(item):
+                    raise ArgError("bad_args", f"inputs[{key}]: item names like \"iron-plate\", "
+                                   f"got {item!r}")
+                if rate > MAX_INPUT_RATE:
+                    raise ArgError("bad_args", f"inputs[{key}].{item}: at most "
+                                   f"{MAX_INPUT_RATE:g} per second, got {rate!r}")
+        return inputs
+
+    async def _world_box(self, box: dict) -> dict:
+        x1, y1 = box["x1"] - CHECK_MARGIN, box["y1"] - CHECK_MARGIN
+        x2, y2 = box["x2"] + CHECK_MARGIN, box["y2"] + CHECK_MARGIN
+        if x2 - x1 > MAX_CHECK_SIDE or y2 - y1 > MAX_CHECK_SIDE:
+            raise ArgError("bad_args", f"the plan (with its {CHECK_MARGIN}-tile margin) spans "
+                           f"{x2 - x1} x {y2 - y1} tiles; the ground is read for at most "
+                           f"{MAX_CHECK_SIDE} per side: check it in parts")
+        return await self.game.tiles(x1, y1, x2, y2)
+
+    async def _plan_rates(self, args: dict) -> dict:
+        plan = self._plan_arg(args)
+        inputs = self._inputs_arg(args)
+        tiled = None
+        if _given(args, "tiled"):
+            t = args["tiled"]
+            if not isinstance(t, dict) or set(t) - {"copies", "dx", "dy"}:
+                raise ArgError("bad_args", f"tiled must be an object {{copies, dx, dy}} (copies "
+                               f"2 to {MAX_TILE_COPIES}, whole tiles from one copy to the "
+                               f"next), got {t!r}")
+            k = self._whole(t, "copies", 1, MAX_TILE_COPIES)
+            dx = self._whole(t, "dx", -MAX_SHIFT, MAX_SHIFT, 0)
+            dy = self._whole(t, "dy", -MAX_SHIFT, MAX_SHIFT, 0)
+            if dx == 0 and dy == 0:
+                raise ArgError("bad_args", "tiled: dx and dy can't both be 0: the copies would "
+                               "stack")
+            tiled = (k, dx, dy)
+        gd = await self.gamedata()
+        try:
+            whole = geometry.tile(gd, plan, tiled[0], *tiled[1:]) if tiled else plan
+            box = geometry.bbox(gd, whole)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if box is None:
+            raise ArgError("bad_args", "plan has no entities")
+        world = None
+        drills = any(gd.entities.get(e["name"]) is not None and
+                     gd.entities[e["name"]].type == "mining-drill"
+                     for e in plan.get("entities", []))
+        if drills:  # the ore under the drills
+            world = await self._world_box(box)
+        try:
+            if tiled:
+                result = flow.estimate_tiled(gd, plan, *tiled, inputs=inputs, world=world)
+            else:
+                result = flow.estimate(gd, plan, inputs, world)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        return {"status": "ok", **_fit_rates(result)}
+
     async def _plan_check(self, args: dict) -> dict:
         plan = self._plan_arg(args)
+        inputs = self._inputs_arg(args)
         tiled = None
         if _given(args, "tiled"):
             t = args["tiled"]
@@ -1019,18 +1105,12 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", str(e)) from None
         if box is None:
             raise ArgError("bad_args", "plan has no entities")
-        x1, y1 = box["x1"] - CHECK_MARGIN, box["y1"] - CHECK_MARGIN
-        x2, y2 = box["x2"] + CHECK_MARGIN, box["y2"] + CHECK_MARGIN
-        if x2 - x1 > MAX_CHECK_SIDE or y2 - y1 > MAX_CHECK_SIDE:
-            raise ArgError("bad_args", f"the plan (with its {CHECK_MARGIN}-tile margin) spans "
-                           f"{x2 - x1} x {y2 - y1} tiles; plan_check reads at most "
-                           f"{MAX_CHECK_SIDE} per side: check it in parts")
-        world = await self.game.tiles(x1, y1, x2, y2)
+        world = await self._world_box(box)
         try:
             if tiled:
-                result = validate.validate_tiling(gd, plan, *tiled, world=world)
+                result = validate.validate_tiling(gd, plan, *tiled, world=world, inputs=inputs)
             else:
-                result = validate.validate(gd, plan, world)
+                result = validate.validate(gd, plan, world, inputs)
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
         if world.get("truncated"):
@@ -1051,6 +1131,17 @@ class FactorioServer(MCPServer):
         return {"status": "ok", "chars": len(text)}
 
 
+def _fit_rates(result: dict) -> dict:
+    """Keep a rate estimate under RESULT_BYTES: shorten its lists from the end (belts, then
+    machines, copies, output points, warnings); the counts stay whole."""
+    for key in ("belts", "machines", "copies", "output_points", "inserters_at_cap", "warnings",
+                "inputs", "bottlenecks"):
+        while len(dumps(result)) > RESULT_BYTES and result.get(key):
+            result[key].pop()
+            result[f"{key}_listed"] = len(result[key])
+    return result
+
+
 def _fit(result: dict) -> dict:
     """Keep a validation result under RESULT_BYTES: drop listed findings from the end (warnings
     first); counts stay whole."""
@@ -1068,8 +1159,16 @@ Why = Annotated[str, Field(description="Why you take this action, in a short sen
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
 Plan = Annotated[dict[str, Any], Field(
     description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, "
-                "direction?, item?}], \"lines\"?: [{item, from, to, direction?, "
-                "underground?}]}, at most 300 entries.")]
+                "direction?, item?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
+                "underground?}]}, at most 300 entries. recipe: an assembling machine's recipe "
+                "(plan_rates needs it; build_plan doesn't take it yet: set it with configure).")]
+Inputs = Annotated[dict[str, Any] | None, Field(
+    description="What enters your plan: {key: {item: per second, lane?}} (or a list of those "
+                "per key). key: an entity of the plan (\"entities[3]\" or \"3\"), a line's tile "
+                "(\"lines[2] tile 4\") or a tile as \"x,y\". A chest given items is restocked "
+                "at that rate; a belt gets them at that tile on lane left, right or both "
+                "(default: half each; left and right looking along the belt); a drill mines the "
+                "ore named.")]
 Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
 
 
@@ -1678,6 +1777,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         tiled: Annotated[dict[str, int] | None, Field(
             description="{dx, dy}: also check two copies, the second moved dx, dy whole tiles, "
                         "and the seam between them.")] = None,
+        inputs: Inputs = None,
     ) -> str:
         """Check your plan before building it; no game time passes, nothing is built. Reads
         the ground around the plan that your map shows (water, ore, trees, rocks, cliffs, what
@@ -1690,16 +1790,44 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         side-loads, dead ends, loops, underground pairs), pipes (connections, fluids mixed,
         pipe-to-ground pairs; the player's rule: a straight surface run of more than 2 pipes
         where a pipe-to-ground pair fits is an error), power (supply areas, poles' wire reach,
-        a source), burners fed fuel by an inserter from a belt (the player's rule). With
-        tiled: the same for two copies, plus the seam (trunk belts lining up, poles within
-        reach). It reports problems; the design is yours."""
-        args = {"plan": plan, "tiled": tiled}
+        a source), burners fed fuel by an inserter from a belt that carries fuel (the
+        player's rule; what a belt carries is traced from drills, machines and your inputs:
+        a belt fed from outside the plan or a chest without inputs is unknown, a warning).
+        With tiled: the same for two copies, plus the seam (trunk belts lining up, poles
+        within reach). It reports problems; the design is yours."""
+        args = {"plan": plan, "tiled": tiled, "inputs": inputs}
         return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
+    async def plan_rates(
+        plan: Plan,
+        inputs: Inputs = None,
+        tiled: Annotated[dict[str, int] | None, Field(
+            description="{copies, dx, dy}: that many copies, each moved dx, dy whole tiles "
+                        "from the one before; inputs belong to the first copy, and a belt input "
+                        "the previous copy's belt runs into is fed by that belt (a shared "
+                        "trunk).")] = None,
+    ) -> str:
+        """What your plan makes per second once it runs steadily, fed your inputs; no game time
+        passes, nothing is built. A steady-state estimate, not a simulation: belts as two lanes
+        of half the belt's rate (side-loads fill the lane on their side; inserters drop on the
+        lane past the belt's middle, drills on the near lane), inserters at the throughput
+        measured in the game (hand size 1), machines at crafting speed over recipe time when
+        fed and emptied, burners as far as fuel reaches them, a lane carrying an item nothing
+        downstream takes clogs. Assumes power; fluids not modelled. Returns outputs (per item,
+        into chests nothing takes from, off belts leaving the plan), output_points, inputs
+        (given and drawn), machines (recipe, crafts_per_s, max_per_s, utilisation,
+        limited_by: full_speed, input, fuel, output, no_recipe, and the cause), belts (runs,
+        per lane: per_s, load, items), inserters_at_cap, bottlenecks (what holds machines
+        back and which), warnings. With tiled: copies (each copy's outputs) and
+        first_short_copy (where a shared trunk runs out). It reports; the design is yours."""
+        args = {"plan": plan, "inputs": inputs, "tiled": tiled}
+        return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
             pollution, finished, calc_rates, calc_research, where, plan_transform,
-            plan_tile, plan_footprint, plan_check, walk_to, mine, mine_area, craft, place,
+            plan_tile, plan_footprint, plan_check, plan_rates, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,

@@ -154,7 +154,7 @@ WARN = [
     ("pipe_surface_run_forced", {"entities": [  # a U: every other pipe connects sideways
         E("pipe", 0.5, 0.5), E("pipe", 1.5, 0.5), E("pipe", 2.5, 0.5),
         E("pipe", 0.5, 1.5), E("pipe", 2.5, 1.5)]}),
-    ("fuel_source_unknown", {"entities": [E("transport-belt", 0.5, -0.5, "east"),
+    ("fuel_lane_unknown", {"entities": [E("transport-belt", 0.5, -0.5, "east"),
                                           E("burner-inserter", 0.5, 0.5),
                                           E("stone-furnace", 1, 2.5)]}),
     ("drill_drops_on_ground", {"entities": [E("burner-mining-drill", 1, 1)]}),
