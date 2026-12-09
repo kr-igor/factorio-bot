@@ -1,4 +1,6 @@
--- mine {unit_number} | {x, y, name}, count?: mine a tree, rock or resource by hand.
+-- mine {unit_number} | {x, y, name}, count?: mine a tree, rock or resource by hand, or the
+-- character's own corpse (character-corpse: the game moves the items it holds into the
+-- character, as when a player mines their corpse).
 --
 -- Trees and rocks have no unit_number in 2.x (only entities with an owner do), so they are named
 -- by position and name, as scan reports them; the nearest entity of that name within 0.5 tiles
@@ -25,12 +27,19 @@ local targets = require("scripts.target")
 
 local mine = {interrupt_on = {"damaged"}}
 
-local MINABLE = {tree = true, ["simple-entity"] = true, resource = true}
+local MINABLE = {tree = true, ["simple-entity"] = true, resource = true,
+                 ["character-corpse"] = true}
 local NO_PROGRESS_TICKS = 120
 local finite = targets.finite
 
 local function product_names(target)
   local names = {}
+  if target.type == "character-corpse" then  -- what it holds
+    local id = defines.inventory and defines.inventory.character_corpse
+    local inv = id and target.get_inventory(id)
+    for _, it in pairs(inv and inv.get_contents() or {}) do names[#names + 1] = it.name end
+    return names
+  end
   local mp = target.prototype.mineable_properties
   for _, p in pairs(mp and mp.products or {}) do
     if p.type == nil or p.type == "item" then names[#names + 1] = p.name end
@@ -67,7 +76,7 @@ function mine.start(ctx, args)
   if target == nil then return {error = "bad_args", detail = why} end
   if not MINABLE[target.type] then
     return {error = "bad_args", detail = "cannot mine " .. target.name .. " (type " .. target.type ..
-            "): only trees, rocks and resources (pick up buildings with pickup)"}
+            "): only trees, rocks, resources and your corpse (pick up buildings with pickup)"}
   end
   local slot = ctx.slot
   local count = args.count
@@ -76,7 +85,8 @@ function mine.start(ctx, args)
       return {error = "bad_args", detail = "count (a positive integer) is required for resources"}
     end
   elseif count ~= nil and count ~= 1 then
-    return {error = "bad_args", detail = "count must be 1 (or left out) for trees and rocks"}
+    return {error = "bad_args", detail = "count must be 1 (or left out) for trees, rocks and "
+            .. "corpses"}
   end
   slot.target = target
   slot.resource = target.type == "resource"

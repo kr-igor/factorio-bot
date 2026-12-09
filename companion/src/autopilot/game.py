@@ -178,6 +178,15 @@ class GameClient:
         args = {} if radius is None else {"radius": radius}
         return await self._call(protocol.POLLUTION, args)
 
+    async def map(self, args: dict) -> dict:
+        """The map view: ore patches, enemy bases and the force's buildings over the charted
+        area (args: area or radius, types, page, resource)."""
+        reply = await self._call(protocol.MAP, args)
+        for key, lst in (("resources", "patches"), ("enemies", "bases")):
+            if isinstance(reply.get(key), dict):
+                _lists(reply[key], lst)
+        return reply
+
     async def finished(self, recipe: str) -> dict:
         """products_finished of every machine of the force on `recipe`, and their sum."""
         return _lists(await self._call(protocol.FINISHED, {"recipe": recipe}), "machines")

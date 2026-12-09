@@ -13,6 +13,8 @@
 --                entity_status = {unit_number, status}  a building's status is `status` (a
 --                                              defines.entity_status name: working, no_fuel,
 --                                              no_input_fluid, output_full, ...)
+--                respawned = true              the run's character exists (after a death: the
+--                                              game has respawned it)
 --   max_ticks  with until: give up after this many ticks (1..MAX_TICKS, default MAX_TICKS).
 --
 -- Refused with bad_args (nothing changed, no tick): neither or both of ticks / until, ticks or
@@ -21,6 +23,11 @@
 -- the character) or not of the character's force, entity_output on a building without an output
 -- or chest (a burner drill drops its ore on the ground or into the building in front),
 -- research_done = true with nothing being researched.
+--
+-- While the character is dead (runner.dead) wait is the one command that runs (while_dead): the
+-- game time a player spends waiting for the respawn. Then only ticks, respawned and
+-- research_done are taken (the others watch the character or a building near it); the command
+-- runs on through the respawn (report.respawned says whether the character is back).
 --
 -- Ends: finished (condition_met = true) when the condition holds - at once (no tick) when it
 -- already holds at the start; finished with reason max_ticks (condition_met = false) after
@@ -32,12 +39,13 @@
 local targets = require("scripts.target")
 local honesty = require("scripts.honesty")
 
-local wait = {interrupt_on = {"damaged"}}
+local wait = {interrupt_on = {"damaged"}, while_dead = true}
 
 wait.MAX_TICKS = 36000
 
 local CONDITIONS = {research_done = true, item_count = true, entity_output = true,
-                    entity_status = true}
+                    entity_status = true, respawned = true}
+local CONDITION_NAMES = "research_done, item_count, entity_output, entity_status or respawned"
 
 local function positive_int(v, max)
   return targets.finite(v) and v >= 1 and v == math.floor(v) and v <= max
@@ -98,8 +106,7 @@ end
 -- Checks `until`; fills slot.cond. Returns nil or a bad_args detail.
 local function parse_until(ctx, u)
   if type(u) ~= "table" then
-    return "until must be an object with one condition: research_done, item_count, "
-           .. "entity_output or entity_status"
+    return "until must be an object with one condition: " .. CONDITION_NAMES
   end
   local key, n = nil, 0
   for k in pairs(u) do
@@ -107,14 +114,19 @@ local function parse_until(ctx, u)
     key = k
   end
   if n ~= 1 or not CONDITIONS[key] then
-    return "until must hold exactly one condition: research_done, item_count, entity_output "
-           .. "or entity_status"
+    return "until must hold exactly one condition: " .. CONDITION_NAMES
   end
   local v = u[key]
   local cond = {kind = key}
   local slot = ctx.slot
-  if key == "research_done" then
-    local force = ctx.character.force
+  if ctx.character == nil and key ~= "research_done" and key ~= "respawned" then
+    return "your character is dead: while dead, wait takes ticks or until respawned (or "
+           .. "research_done)"
+  end
+  if key == "respawned" then
+    if v ~= true then return "respawned must be true" end
+  elseif key == "research_done" then
+    local force = ctx.force
     if v == true then
       local cur = force.current_research
       if cur == nil then
@@ -170,8 +182,10 @@ end
 -- The watched value now, and whether the condition holds; nil when the building is gone.
 local function check(ctx)
   local cond = ctx.slot.cond
-  if cond.kind == "research_done" then
-    local force = ctx.character.force
+  if cond.kind == "respawned" then
+    return ctx.character ~= nil, ctx.character ~= nil
+  elseif cond.kind == "research_done" then
+    local force = ctx.force
     local t = force.technologies[cond.technology]
     if t.researched then return "researched", true end
     local p = 0
@@ -199,6 +213,7 @@ end
 function wait.start(ctx, args)
   local slot = ctx.slot
   slot.waited = 0
+  if ctx.character == nil then slot.dead_start = true end
   if (args.ticks == nil) == (args["until"] == nil) then
     return {error = "bad_args", detail = "give ticks (1.." .. wait.MAX_TICKS .. ") or until "
             .. "(one condition), not both"}
@@ -260,6 +275,7 @@ end
 function wait.report(ctx)
   local slot = ctx.slot
   local r = {waited = slot.waited or 0, condition_met = slot.met == true}
+  if slot.dead_start then r.respawned = ctx.character ~= nil end
   if slot.ticks then
     r.wait_ticks = slot.ticks
   else

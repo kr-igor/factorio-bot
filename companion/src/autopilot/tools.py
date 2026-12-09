@@ -53,7 +53,7 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", 
                 "pickup", "pickup_many", "insert", "take", "service",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
-                     "area_status", "power", "pollution", "finished")
+                     "area_status", "power", "pollution", "finished", "map")
 NOTE_TOOLS = ("notes_read", "notes_write")
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
                   "plan_footprint", "plan_check", "plan_rates", "route", "plan_save", "plan_show",
@@ -85,7 +85,7 @@ DIRECTIONS = ("north", "east", "south", "west")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
 MAX_WAIT_TICKS = 36000  # the mod's cap: 10 game minutes
-WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status")
+WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status", "respawned")
 ENTITY_STATUS_RE = re.compile(r"^[a-z][a-z_]*$")
 DATA_KINDS = ("recipe", "item", "entity", "technology")
 PRODUCTION_SECONDS = (60, 600, 3600)
@@ -96,6 +96,9 @@ BUILT_LISTED = 30  # build_plan by name: built entries listed per call
 MAX_WORLD_BLOCKS = 100  # build_plan / plan_bill by name: ap_tiles blocks read around a plan
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
+MAP_TYPES = ("resources", "enemies", "buildings")
+MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
+MAX_MAP_PAGE = 10000
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
@@ -453,6 +456,10 @@ def _wait_condition(u: Any) -> dict[str, Any]:
                            f"\"iron-plate\", got {n!r}")
         return n
 
+    if key == "respawned":
+        if v is True:
+            return {key: True}
+        raise ArgError("bad_args", f"until.respawned must be true, got {v!r}")
     if key == "research_done":
         if v is True:
             return {key: True}
@@ -498,7 +505,7 @@ class FactorioServer(MCPServer):
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
             "area_status": self._area_status, "power": self._power,
-            "pollution": self._pollution, "finished": self._finished,
+            "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
@@ -552,6 +559,8 @@ class FactorioServer(MCPServer):
             if name in ACTION_TOOLS:
                 _check_why(args)
             result = await self._handlers[name](args)
+            if name in ACTION_TOOLS and result.get("reason") == "died":
+                result = await self._with_death(result)
         except _CapReached:
             result = self.guard.cap_result()
         except ArgError as e:
@@ -991,6 +1000,68 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"radius must be an integer from 1 to "
                                f"{MAX_POLLUTION_RADIUS}, got {radius!r}")
         return self._ok(await self.game.pollution(radius))
+
+    async def _map(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if corners:
+            if len(corners) != 4:
+                raise ArgError("bad_args", "an area needs all of x1, y1, x2, y2")
+            if _given(args, "radius"):
+                raise ArgError("bad_args", "give an area (x1, y1, x2, y2) or a radius, not both")
+            area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+            if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+                raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1")
+            if area["x2"] - area["x1"] > MAX_MAP_SIDE or area["y2"] - area["y1"] > MAX_MAP_SIDE:
+                raise ArgError("bad_args", f"the area is at most {MAX_MAP_SIDE} tiles per side")
+            game_args.update(area)
+        elif _given(args, "radius"):
+            r = args["radius"]
+            if not _is_number(r) or not 0 < r <= MAX_MAP_SIDE // 2:
+                raise ArgError("bad_args", f"radius must be a number from 1 to "
+                               f"{MAX_MAP_SIDE // 2}, got {r!r}")
+            game_args["radius"] = r
+            if _given(args, "x") or _given(args, "y"):
+                game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        elif _given(args, "x") or _given(args, "y"):
+            raise ArgError("bad_args", "x and y go with radius (the circle's centre)")
+        if _given(args, "types"):
+            types = args["types"]
+            if not isinstance(types, list) or not types or any(t not in MAP_TYPES
+                                                                for t in types):
+                raise ArgError("bad_args", f"types must be a list of {', '.join(MAP_TYPES)}, "
+                               f"got {types!r}")
+            game_args["types"] = list(dict.fromkeys(types))
+        if _given(args, "page"):
+            page = args["page"]
+            if not _is_int(page) or not 1 <= page <= MAX_MAP_PAGE:
+                raise ArgError("bad_args", f"page must be an integer from 1, got {page!r}")
+            game_args["page"] = page
+        if _given(args, "resource"):
+            res = args["resource"]
+            if not isinstance(res, str) or not PROTOTYPE_NAME_RE.match(res):
+                raise ArgError("bad_args", f"resource must be a resource name like "
+                               f"\"iron-ore\", got {res!r}")
+            game_args["resource"] = res
+        return self._ok(await self.game.map(game_args))
+
+    async def _with_death(self, result: dict) -> dict:
+        """An action ended because the character died: add the death state (observe_self while
+        dead) and what a player does next, as facts."""
+        try:
+            me = await self.game.observe_self()
+        except (GameError, RconUnavailable):
+            me = {}
+        dead = me.get("dead") if isinstance(me, dict) else None
+        if isinstance(dead, dict):
+            result["dead"] = dead
+        result["note"] = (
+            "Your character died. The game respawns you at the respawn point after "
+            "ticks_to_respawn game ticks; game time passes only while an action runs, so wait "
+            "(ticks, or until {\"respawned\": true}). Your corpse stays where you died and holds "
+            "the items you carried: walk to it and mine it (name character-corpse) to get them "
+            "back. observe_self lists your corpses (position and items).")
+        return result
 
     async def _finished(self, args: dict) -> dict:
         recipe = args.get("recipe")
@@ -1840,7 +1911,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def observe_self() -> str:
         """Your character: position, health, inventory, cursor, crafting queue, reach distances
         (reach.build 10, reach.resource / reach.mine about 2.7) and the game tick. No game time
-        passes."""
+        passes. corpses (when there are any): your character-corpses {position, items}.
+        While your character is dead: alive false and dead {ticks_to_respawn, respawn_position,
+        corpses}; the game respawns you after ticks_to_respawn game ticks, which pass only while
+        an action runs (wait). Other tools that need your character answer `dead` meanwhile."""
         return dumps(await server.dispatch("observe_self", {}))
 
     async def scan(
@@ -1880,11 +1954,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         unit_number: Annotated[int | None, Field(
             description="The entity's unit_number, when scan gave one.")] = None,
-        x: Annotated[float | None, Field(description="Position of the tree, rock or ore tile "
-                                                     "(with y and name), from scan.")] = None,
+        x: Annotated[float | None, Field(description="Position of the tree, rock, ore tile "
+                                                     "or corpse (with y and name), from scan or "
+                                                     "observe_self.")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
         name: Annotated[str | None, Field(description="Its name, e.g. iron-ore, tree-08, "
-                                                      "huge-rock.")] = None,
+                                                      "huge-rock, character-corpse.")] = None,
         count: Annotated[int | None, Field(
             description="Ore: how many to gain (required, 1 to 10000). Trees and rocks are mined "
                         "whole: leave it out.")] = None,
@@ -1895,7 +1970,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         finished: report.gained (a tree gives wood, a rock stone, ore its ore). blocked:
         out_of_reach (walk closer; nothing happened), depleted (that ore tile ran out: pick
         another tile of the patch), no_progress (usually your inventory is full), cannot_select.
-        interrupted / target_gone: it disappeared. Buildings are picked up with pickup."""
+        interrupted / target_gone: it disappeared. Buildings are picked up with pickup. Your own
+        character-corpse is mined the same way: the items it holds go into your inventory."""
         args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "name": name,
                 "count": count}
         return dumps(await server.dispatch("mine", {k: v for k, v in args.items()
@@ -2240,7 +2316,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "{\"item_count\": {\"name\", \"count\"}} (your inventory), "
                         "{\"entity_status\": {\"unit_number\", \"status\"}} (working, no_fuel, "
                         "no_ingredients, full_output, ...), {\"research_done\": true} (the "
-                        "current one) or {\"research_done\": \"<technology>\"}.")] = None,
+                        "current one), {\"research_done\": \"<technology>\"} or "
+                        "{\"respawned\": true} (you have a character again after dying; while "
+                        "dead only ticks, respawned and research_done are taken).")] = None,
         max_ticks: Annotated[int | None, Field(
             description="With until: give up after this many ticks (default and at most "
                         "36000 = 10 game minutes).")] = None,
@@ -2359,6 +2437,42 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         lost}. Game events attacked and pollution_at_spawner come by themselves."""
         args = {} if radius is None else {"radius": radius}
         return dumps(await server.dispatch("pollution", args))
+
+    async def map(
+        x1: Annotated[float | None, Field(description="An area: its left edge (with y1, x2, "
+                                                      "y2). Default: everything charted.")] = None,
+        y1: Annotated[float | None, Field(description="The area's top edge.")] = None,
+        x2: Annotated[float | None, Field(description="The area's right edge.")] = None,
+        y2: Annotated[float | None, Field(description="The area's bottom edge.")] = None,
+        radius: Annotated[float | None, Field(
+            description="Or a circle: tiles around you (or around x, y), 1 to 2048.")] = None,
+        x: Annotated[float | None, Field(description="The circle's centre (with y and "
+                                                     "radius); default: you.")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        types: Annotated[list[str] | None, Field(
+            description="Any of \"resources\", \"enemies\", \"buildings\" (default all "
+                        "three).")] = None,
+        page: Annotated[int | None, Field(
+            description="Page of the lists (20 per page, nearest first; default 1).")] = None,
+        resource: Annotated[str | None, Field(
+            description="Only this resource's patches, e.g. iron-ore.")] = None,
+    ) -> str:
+        """Your map, as the map screen shows it: only chunks your force has charted, never
+        unknown land; no game time passes. Distances are from you to the centre.
+        - resources: ore patches {name, tiles, amount, bbox, centre, distance, fluid? (crude
+          oil: tiles counts its wells)}, nearest first, 20 per page {total, page, pages};
+          by_name totals {patches, tiles, amount} per resource. Only the part of a patch in
+          charted chunks (and in the area) is counted.
+        - enemies: enemy bases in charted chunks {spawners, worms, centre, bbox, distance},
+          nearest first and paged the same way; spawners / worms totals.
+        - buildings: your own buildings {count, bbox, types (count per entity type)}.
+        - charted: {chunks, chunk_bbox, tile_bbox} of everything charted (chunks are 32 tiles);
+          with an area or radius also covered (charted chunks in it) and uncharted_chunks (in
+          it, not charted: unknown land, not empty land)."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "x": x, "y": y,
+                "types": types, "page": page, "resource": resource}
+        return dumps(await server.dispatch("map", {k: v for k, v in args.items()
+                                                   if v is not None}))
 
     async def finished(
         recipe: Annotated[str, Field(description="A recipe name, e.g. "
@@ -2671,7 +2785,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, calc_rates, calc_research, where, plan_transform,
+            pollution, finished, map, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,

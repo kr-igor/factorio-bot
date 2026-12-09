@@ -65,6 +65,101 @@ function runner.resolve()
   return player, character
 end
 
+-- Whether the run's character is dead and waiting to respawn: nil while it lives (or when there
+-- is no character for another reason), else {ticks_to_respawn, surface, force}. A player's death
+-- is the game's own: the run's player is connected, has no character and the game has scheduled
+-- the respawn (LuaPlayer.ticks_to_respawn). On the test server (no player) the test character's
+-- death and respawn are devtools' emulation, which tells the test interface (control.lua) when
+-- the new character comes (storage.test_respawn, read only with autopilot-devtools active).
+function runner.dead()
+  local r = run.current()
+  local idx = r.player_index
+  local player = nil
+  if type(idx) == "number" and idx >= 1 then player = game.get_player(idx) end
+  if player ~= nil and player.valid then
+    local c = player.character
+    if c ~= nil and c.valid then return nil end
+    if not player.connected then return nil end
+    local t = player.ticks_to_respawn
+    if t == nil then return nil end
+    return {ticks_to_respawn = t, surface = player.surface, force = player.force}
+  end
+  local tr = storage.test_respawn
+  if tr == nil or not (script.active_mods or {})["autopilot-devtools"] then return nil end
+  local tc = storage.test_character
+  if tc ~= nil and tc.valid then return nil end
+  return {ticks_to_respawn = math.max(0, tr.tick - game.tick), surface = tr.surface,
+          force = tr.force}
+end
+
+-- The run's force: the character's, else the player's, else (dead on the test server) the
+-- force the test character had.
+function runner.force(player, character, dead)
+  if character ~= nil and character.valid then return character.force end
+  if player ~= nil and player.valid then return player.force end
+  dead = dead or runner.dead()
+  return dead and dead.force or nil
+end
+
+-- Where the dead character respawns: the force's spawn position on the surface.
+function runner.respawn_position(dead)
+  local ok, p = pcall(function() return dead.force.get_spawn_position(dead.surface) end)
+  if ok and p then return {x = p.x, y = p.y} end
+  return {x = 0, y = 0}
+end
+
+local MAX_DEATHS = 10
+
+-- The run's character died at `entity`'s position: kept (storage.run_deaths, mod storage) so the
+-- corpse can be found, as a player sees their corpse on the map.
+local function record_death(entity)
+  local ok, surface, pos = pcall(function() return entity.surface, entity.position end)
+  if not ok then return end
+  local d = storage.run_deaths or {}
+  d[#d + 1] = {surface = surface, position = {x = pos.x, y = pos.y}, tick = game.tick}
+  while #d > MAX_DEATHS do table.remove(d, 1) end
+  storage.run_deaths = d
+end
+
+-- The corpses (character-corpse) of the run's character's deaths that are still there:
+-- {position, surface, tick_of_death, items = {name = count}}. A corpse holds what the character
+-- carried; mining it gives the items back. Reads only.
+function runner.corpses()
+  local out, seen = {}, {}
+  local inv_id = defines.inventory and defines.inventory.character_corpse
+  for _, d in ipairs(storage.run_deaths or {}) do
+    if d.surface ~= nil and d.surface.valid then
+      for _, k in pairs(d.surface.find_entities_filtered{type = "character-corpse",
+                                                         position = d.position, radius = 4}) do
+        local key = k.position.x .. "," .. k.position.y .. "," .. d.tick
+        if k.valid and not seen[key] and k.character_corpse_tick_of_death == d.tick then
+          seen[key] = true
+          local items = {}
+          local inv = inv_id and k.get_inventory(inv_id)
+          for _, it in pairs(inv and inv.get_contents() or {}) do
+            local q = it.quality
+            if type(q) == "table" then q = q.name end
+            local name = (q == nil or q == "normal") and it.name or (it.name .. "@" .. q)
+            items[name] = (items[name] or 0) + it.count
+          end
+          out[#out + 1] = {name = k.name, position = {x = k.position.x, y = k.position.y},
+                           surface = d.surface.name, tick_of_death = d.tick, items = items}
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- The text an action or observation gets while the character is dead.
+function runner.dead_detail(dead)
+  local p = runner.respawn_position(dead)
+  return "your character is dead: it respawns at the respawn point (" .. p.x .. ", " .. p.y ..
+         ") in " .. dead.ticks_to_respawn .. " ticks of game time; wait lets game time pass " ..
+         "(ticks, or until {respawned = true}); observe_self lists your corpse, which holds " ..
+         "your items: mine it to get them back"
+end
+
 local function event(cmd, name, reason, extra)
   local e = {tick = game.tick, event = name, reason = reason}
   if extra then for k, v in pairs(extra) do e[k] = v end end
@@ -72,8 +167,10 @@ local function event(cmd, name, reason, extra)
 end
 
 -- ctx.note(name, extra) adds an event to the command's event list.
+-- ctx.force is the run's force (the character's; while dead, as runner.force).
 local function make_ctx(cmd, player, character)
   return {player = player, character = character, slot = cmd.slot,
+          force = runner.force(player, character),
           note = function(name, extra) event(cmd, name, nil, extra) end}
 end
 
@@ -147,10 +244,18 @@ function runner.act(command_id, kind, args)
     refuse("busy", "command " .. live.command_id .. " is running")
   end
   local player, character = runner.resolve()
-  if character == nil then refuse("no_character", "the run's player has no character") end
+  local dead_start = false
+  if character == nil then
+    -- dead: only `wait` (game time passes until the respawn, as for a player)
+    local dead = runner.dead()
+    if dead == nil then refuse("no_character", "the run's player has no character") end
+    if not module.while_dead then refuse("dead", runner.dead_detail(dead)) end
+    dead_start = true
+  end
 
   local cmd = {command_id = command_id, kind = kind, args = args, status = "running",
-               events = {}, ticks = 0, slot = {}, started_tick = game.tick}
+               events = {}, ticks = 0, slot = {}, started_tick = game.tick,
+               dead_start = dead_start or nil}
   event(cmd, "started")
   local ctx = make_ctx(cmd, player, character)
   local res = guarded(cmd, ctx, module.start, ctx, args)
@@ -239,8 +344,13 @@ function runner.on_tick()
   if cmd == nil or cmd.status ~= "running" then return end
   local ctx = ctx_of(cmd)
   if ctx.character == nil then
-    finish(cmd, "interrupted", "died", nil, ctx)
-    return
+    -- a command started while dead (wait) runs on until the character is back; any other ends
+    if not cmd.dead_start or cmd.alive_seen then
+      finish(cmd, "interrupted", "died", nil, ctx)
+      return
+    end
+  elseif cmd.dead_start then
+    cmd.alive_seen = true
   end
   cmd.ticks = cmd.ticks + 1
   local res = guarded(cmd, ctx, kinds[cmd.kind].tick, ctx)
@@ -270,10 +380,10 @@ function runner.on_damaged(ev)
   if is_our_character(ev.entity) then finish(cmd, "interrupted", "damaged") end
 end
 
--- on_player_died (player_index) or on_entity_died (entity): the run's character died.
+-- on_player_died (player_index) or on_entity_died (entity): the run's character died. Its death
+-- place is kept for runner.corpses (on_entity_died: the entity is still valid then), and the live
+-- command ends interrupted / died.
 function runner.on_died(ev)
-  local cmd = data().live
-  if cmd == nil then return end
   local mine = false
   if ev.player_index ~= nil then
     mine = ev.player_index == run.current().player_index
@@ -284,8 +394,10 @@ function runner.on_died(ev)
       local player = runner.resolve()
       mine = player ~= nil and ev.entity ~= nil and player.character == ev.entity
     end
+    if mine and run.state() ~= "idle" then record_death(ev.entity) end
   end
-  if mine then finish(cmd, "interrupted", "died") end
+  local cmd = data().live
+  if cmd ~= nil and mine then finish(cmd, "interrupted", "died") end
 end
 
 -- A new run starts with no command history (ap_start): command ids are per run.

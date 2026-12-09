@@ -16,7 +16,8 @@ over and clear them (with game_events_dropped when set). Research: research_queu
 researched (a set), available_techs (ap_research's available list). ap_entity reads `entities`
 (with optional status / recipe / contents ...), ap_data `data` ((kind, name) -> fields),
 ap_production `production` (name -> (produced, consumed) within the window); ap_area_status /
-ap_power / ap_pollution the canned area_status_reply / power_reply / pollution_reply, ap_tiles
+ap_power / ap_pollution / ap_map the canned area_status_reply / power_reply / pollution_reply /
+map_reply (map_calls keeps ap_map's args), `dead` (a death state) makes ap_observe_self answer it, ap_tiles
 tiles_fn(area), ap_finished the `entities` with that recipe. ap_dump serves the committed
 prototype snapshot (tests/data/game-2.1.25.json) in three parts, with `researched` technologies
 researched and the recipes they unlock enabled (`dump_calls` counts the parts asked for). mine
@@ -153,6 +154,26 @@ class FakeGame:
         self.tiles_fn = lambda area: {"water": {}, "resources": {}, "obstacles": {},
                                       "cliffs": {}, "entities": {}, "entities_total": 0,
                                       "obstacles_total": 0}
+        # ap_map: the canned view (as the mod sends it: empty lists as {}); map_calls keeps args
+        self.map_reply: dict = {
+            "from": {"x": 0, "y": 0}, "surface": "nauvis",
+            "charted": {"chunks": 196, "chunk_bbox": {"left_top": {"x": -7, "y": -7},
+                                                      "right_bottom": {"x": 6, "y": 6}},
+                        "tile_bbox": {"left_top": {"x": -224, "y": -224},
+                                      "right_bottom": {"x": 224, "y": 224}}},
+            "chunks_read": 0,
+            "resources": {"total": 1, "page": 1, "pages": 1, "by_name": {
+                "iron-ore": {"patches": 1, "tiles": 731, "amount": 395000}},
+                "patches": [{"name": "iron-ore", "tiles": 731, "amount": 395000,
+                             "centre": {"x": 30.5, "y": 25.5}, "distance": 39.7,
+                             "bbox": {"left_top": {"x": 10, "y": 10},
+                                      "right_bottom": {"x": 50, "y": 40}}}]},
+            "enemies": {"total": 0, "page": 1, "pages": 1, "bases": {}, "spawners": 0,
+                        "worms": 0},
+            "buildings": {"count": 0, "types_total": 0, "types": {}}}
+        self.map_calls: list[dict] = []
+        # the character's death (tests set it): observe_self answers the death state
+        self.dead: dict | None = None
         self.saves: list[str] = []  # ap_save names
         self.lineage_id: str | None = None  # the game's lineage id (ap_setup keeps the first)
         self.dump_calls = 0
@@ -443,6 +464,10 @@ class FakeGame:
                 "entities": ents or {}, "entities_total": len(ents), "obstacles_total": 0}
 
     def _cmd_observe_self(self, args: dict) -> dict:
+        if self.dead is not None:
+            return {"alive": False, "health": 0, "position": dict(self.position),
+                    "dead": json.loads(json.dumps(self.dead)), "inventory": {},
+                    "crafting_queue": {}, "tick": self.tick}
         return {"position": dict(self.position), "health": self.health, "alive": self.alive,
                 "inventory": {k: v for k, v in self.inventory.items() if v},
                 "cursor": None, "crafting_queue": [],
@@ -960,6 +985,16 @@ class FakeGame:
             raise _BadArgs("radius must be a number from 1 to 2048")
         return {**json.loads(json.dumps(self.pollution_reply)), "radius": radius,
                 "tick": self.tick}
+
+    def _cmd_map(self, args: dict) -> dict:
+        self._require_run()
+        self.map_calls.append(dict(args))
+        types = args.get("types", ["resources", "enemies", "buildings"])
+        reply = json.loads(json.dumps(self.map_reply))
+        for k in ("resources", "enemies", "buildings"):
+            if k not in types:
+                reply.pop(k, None)
+        return {**reply, "tick": self.tick}
 
     def _cmd_tiles(self, args: dict) -> dict:
         self._require_run()

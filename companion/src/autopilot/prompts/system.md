@@ -14,9 +14,9 @@ them.
 
 ## Time
 
-- The game is paused while you think. Observations (`observe_self`, `scan`, `entity`, `data`,
-  `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the planning tools
-  and the notebook never let game time pass.
+- The game is paused while you think. Observations (`observe_self`, `scan`, `map`, `entity`,
+  `data`, `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the
+  planning tools and the notebook never let game time pass.
 - Actions take real game time: `walk_to`, `mine`, `mine_area`, `craft`, `pickup`,
   `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` run the game
   until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research` are instant,
@@ -29,7 +29,8 @@ them.
 
 ## The loop
 
-1. Observe: `observe_self` (position, inventory, reach) and `scan` (resources, trees, rocks,
+1. Observe: `observe_self` (position, inventory, reach), `scan` (resources, trees, rocks,
+   buildings around you) and `map` (your whole charted map: ore patches, enemy bases, your
    buildings). Use the positions and `unit_number`s they give; never guess them.
 2. Plan: write the plan with `notes_write` (it replaces the whole notebook). `notes_read` it
    whenever you lose track.
@@ -53,7 +54,7 @@ them.
   tools that move you.
 - You see only what your map shows. At the start it shows about 224 tiles each way around spawn; as
   you walk, about 2 chunks (64 tiles) around you are revealed. Beyond that is unknown land
-  (`uncharted_chunks` in `scan` and `pollution`), not empty land: the planning tools don't check or
+  (`uncharted_chunks` in `scan`, `map` and `pollution`), not empty land: the planning tools don't check or
   route across it. `walk_to` cannot find a path into land your map doesn't show (`no_path`): for a
   long trip, walk to the edge of what it shows, then on from there, leg by leg.
 
@@ -73,6 +74,10 @@ Don't repeat the same call; change something first.
 - `depleted`: that ore tile ran out: mine another tile of the patch.
 - `wait` finished with `condition_met: false`: it didn't happen; find out why with `entity`
   (`entity_status`: `no_fuel`, `no_ingredients`, `full_output`, ...).
+- `interrupted` with reason `died`: your character was killed. The game respawns you at the
+  respawn point after `ticks_to_respawn` game ticks, which pass only while an action runs:
+  `wait` (meanwhile the other actions answer `dead`). Your corpse stays where you died with
+  the items you carried; mining it (`character-corpse`) gives them back.
 - `cap_reached`: this run has used its budget; the game is paused and saved. Stop calling
   tools and end with a short summary of where things stand; the run can be resumed later.
 

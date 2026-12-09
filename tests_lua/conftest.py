@@ -44,6 +44,7 @@ defines = {
                     no_minable_resources = 21, missing_science_packs = 25,
                     waiting_for_source_items = 30, full_output = 32,
                     waiting_for_space_in_destination = 38, no_fuel = 59 },
+  inventory = { character_corpse = 1 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },
@@ -122,7 +123,7 @@ def require_mod(lua):
 FAKE_EVENTS = ["on_tick", "on_gui_click", "on_player_created", "on_player_joined_game",
                "on_player_removed", "on_script_path_request_finished", "on_entity_damaged",
                "on_entity_died", "on_player_died", "on_research_finished", "on_built_entity",
-               "script_raised_built"]
+               "script_raised_built", "on_chunk_charted"]
 
 FAKE_GAME_API = r"""
 fake = { commands = {}, events = {}, rcon_out = {}, logs = {}, interfaces = {} }

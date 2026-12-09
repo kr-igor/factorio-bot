@@ -76,7 +76,9 @@ def test_system_prompt_is_package_data_with_objective():
                  "plan_bill", "plan_list", "plan_show", "plan_delete", "plan_name", "tiled", "power_low", "uncharted", "no_path",
                  "16 KB", "cap_reached", "checkpoint", "picks up from", "the way items travel",
                  "electric-mining-drill", "steam-power", "electronics",
-                 "automation-science-pack", "scalable", "Pipes go underground"):
+                 "automation-science-pack", "scalable", "Pipes go underground",
+                 # the map and death (Checkpoint D)
+                 "map", "died", "respawn", "character-corpse"):
         assert must in text
 
 

@@ -27,6 +27,7 @@ runner.register("service", require("scripts.actions.service"))
 local checkpoint = require("scripts.checkpoint")
 local targets = require("scripts.target")
 local geom = require("scripts.geom")
+local map = require("scripts.map")
 
 local TAKE_BACK_INPUTS = {
   "autopilot-move-up", "autopilot-move-down", "autopilot-move-left", "autopilot-move-right",
@@ -91,6 +92,8 @@ script.on_event(defines.events.on_entity_died, function(ev)
   events.on_entity_died(ev)
 end)
 script.on_event(defines.events.on_player_died, runner.on_died)
+-- A chunk charted (again) for a force: map.lua's cached view of it is read again when stale.
+script.on_event(defines.events.on_chunk_charted, map.on_chunk_charted)
 
 ------------------------------------------------------------------------------ game events
 
@@ -170,18 +173,42 @@ bridge.register("ap_setup", function(args)
   return out
 end)
 
--- The run's player and character for observation commands; fails no_run / no_character.
+-- The run's player and character for observation commands, and the death state (runner.dead)
+-- while the character is dead; fails no_run / no_character.
 local function observed()
   if run.state() == "idle" then bridge.fail("no_run", "no run") end
   local player, character = runner.resolve()
-  if player == nil and character == nil then
+  local dead = nil
+  if character == nil then dead = runner.dead() end
+  if player == nil and character == nil and dead == nil then
     bridge.fail("no_character", "the run's player has no character")
   end
-  return player, character
+  return player, character, dead
 end
 
+-- The run's character for observations that look around it; while dead, fails `dead` with what
+-- to do (runner.dead_detail).
+local function observed_character()
+  local _, character, dead = observed()
+  if character == nil then
+    if dead ~= nil then bridge.fail("dead", runner.dead_detail(dead)) end
+    bridge.fail("no_character", "the run's player has no character")
+  end
+  return character
+end
+
+-- {}: the character's own state (observe.self), with `corpses` (runner.corpses) when the run's
+-- character left any; while dead, the death state instead (observe.dead_self: ticks to the
+-- respawn, the respawn point, the corpses and what they hold).
 bridge.register("ap_observe_self", function(args)
-  return observe.self(observed())
+  local player, character, dead = observed()
+  if character == nil and dead ~= nil then
+    return observe.dead_self(player, dead, runner.corpses(), runner.respawn_position(dead))
+  end
+  local out = observe.self(player, character)
+  local corpses = runner.corpses()
+  if #corpses > 0 then out.corpses = corpses end
+  return out
 end)
 
 bridge.register("ap_scan", function(args)
@@ -207,9 +234,7 @@ bridge.register("ap_scan", function(args)
       if known and not known[t] then bridge.fail("bad_args", "unknown entity type " .. t) end
     end
   end
-  local _, character = observed()
-  if character == nil then bridge.fail("no_character", "the run's player has no character") end
-  return observe.scan(character, radius, types)
+  return observe.scan(observed_character(), radius, types)
 end)
 
 -- {technology?}: the force's research (observe.research): current, progress, queue, what can be
@@ -219,8 +244,7 @@ bridge.register("ap_research", function(args)
   if name ~= nil and (type(name) ~= "string" or name == "") then
     bridge.fail("bad_args", "technology must be a technology name")
   end
-  local player, character = observed()
-  local force = (character or player).force
+  local force = runner.force(observed())
   local out, why = observe.research(force, name)
   if out == nil then bridge.fail("bad_args", why) end
   return out
@@ -233,8 +257,7 @@ end)
 -- (a player can't open another force's buildings). An entity the force can't see gets the same
 -- answer as no entity at all, so the reply never tells what is in an uncharted chunk.
 bridge.register("ap_entity", function(args)
-  local _, character = observed()
-  if character == nil then bridge.fail("no_character", "the run's player has no character") end
+  local character = observed_character()
   local e, why = targets.find({character = character}, args)
   if e ~= nil and not honesty.visible(character.force, character.surface, e) then
     if args.unit_number ~= nil then
@@ -257,9 +280,8 @@ end)
 -- {recipe | item | entity | technology}: what a player reads about a prototype in the game
 -- (crafting menu tooltips, Factoriopedia, the technology screen). Reads prototypes only.
 bridge.register("ap_data", function(args)
-  local player, character = observed()
-  local ctl = character or player
-  local out, why = observe.data(ctl.force, character, args)
+  local player, character, dead = observed()
+  local out, why = observe.data(runner.force(player, character, dead), character, args)
   if out == nil then bridge.fail("bad_args", why) end
   return out
 end)
@@ -290,8 +312,7 @@ end)
 -- {items?, fluids?, seconds? = 60 | 600 | 3600}: the force's production statistics on the
 -- character's surface (observe.production), as the production window (P) shows them.
 bridge.register("ap_production", function(args)
-  local _, character = observed()
-  if character == nil then bridge.fail("no_character", "the run's player has no character") end
+  local character = observed_character()
   local seconds = args.seconds
   if seconds == nil then seconds = 60 end
   if observe.PRECISION[seconds] == nil then
@@ -347,10 +368,12 @@ local function area_arg(args, max_side, whole)
   return a
 end
 
--- The run's character (or player) for observations that read the force's world.
+-- The run's character (or player) for observations that read the force's world; while dead on
+-- the test server (no player), nil with the dead character's force and surface.
 local function observer()
-  local player, character = observed()
+  local player, character, dead = observed()
   local ctl = character or player
+  if ctl == nil then return nil, dead.force, dead.surface end
   return ctl, ctl.force, ctl.surface
 end
 
@@ -411,6 +434,70 @@ bridge.register("ap_finished", function(args)
   if not ok or p == nil then bridge.fail("bad_args", "unknown recipe " .. recipe) end
   local _, force, surface = observer()
   return observe.finished(force, surface, recipe)
+end)
+
+-- {x1, y1, x2, y2}? | {radius, x?, y?}?, types?, page?, resource?: the map view (map.view): ore
+-- patches, enemy bases and the force's buildings over the charted area (or that part of it),
+-- nearest to the character first, paged. Reads only (mod storage: map.lua's per-chunk cache).
+bridge.register("ap_map", function(args)
+  local ctl, force, surface = observer()
+  local _, _, dead = observed()
+  local from
+  if ctl ~= nil then
+    from = ctl.position
+  else
+    from = runner.respawn_position(dead)
+  end
+  local view = {page = 1, kinds = {}}
+  local has_area = args.x1 ~= nil or args.y1 ~= nil or args.x2 ~= nil or args.y2 ~= nil
+  if has_area and args.radius ~= nil then
+    bridge.fail("bad_args", "give an area (x1, y1, x2, y2) or a radius (with x, y), not both")
+  end
+  if has_area then
+    view.area = area_arg(args, map.MAX_SIDE, false)
+  elseif args.radius ~= nil then
+    local r = args.radius
+    if not targets.finite(r) or r <= 0 or r > map.MAX_SIDE / 2 then
+      bridge.fail("bad_args", "radius must be a number from 1 to " .. (map.MAX_SIDE / 2))
+    end
+    view.radius = r
+    view.centre = {x = from.x, y = from.y}
+    if args.x ~= nil or args.y ~= nil then
+      if not (targets.finite(args.x) and targets.finite(args.y)) then
+        bridge.fail("bad_args", "x and y (the radius's centre) must both be numbers")
+      end
+      view.centre = {x = args.x, y = args.y}
+    end
+  elseif args.x ~= nil or args.y ~= nil then
+    bridge.fail("bad_args", "x and y go with radius (the centre of the circle)")
+  end
+  local types = args.types
+  if types == nil then types = {"resources", "enemies", "buildings"} end
+  if type(types) ~= "table" or #types == 0 then
+    bridge.fail("bad_args", "types must be a list of resources, enemies and / or buildings")
+  end
+  for _, t in pairs(types) do
+    if type(t) ~= "string" or not map.KINDS[t] then
+      bridge.fail("bad_args", "types must be a list of resources, enemies and / or buildings")
+    end
+    view.kinds[t] = true
+  end
+  if args.page ~= nil then
+    local p = args.page
+    if not targets.finite(p) or p < 1 or p ~= math.floor(p) then
+      bridge.fail("bad_args", "page must be a whole number (1, 2, ...)")
+    end
+    view.page = p
+  end
+  if args.resource ~= nil then
+    local name = args.resource
+    local ok, p = pcall(function() return prototypes.entity[name] end)
+    if type(name) ~= "string" or not ok or p == nil or p.type ~= "resource" then
+      bridge.fail("bad_args", "resource must be a resource name, e.g. iron-ore")
+    end
+    view.resource = name
+  end
+  return map.view(force, surface, from, view)
 end)
 
 -- {name}: save the game as `name` (checkpoint.lua: an "autopilot-" name, a multiplayer game
@@ -482,7 +569,19 @@ if script.active_mods["autopilot-devtools"] then
     -- forgets the surface's marks first; with no chunks given it only clears). Returns
     -- {marked = how many chunks are marked}.
     chart = function(surface, cx1, cy1, cx2, cy2, clear)
+      map.forget(surface, cx1, cy1, cx2, cy2, clear)
       return {marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)}
+    end,
+    -- devtools' respawn emulation (the test server has no player, so the game respawns no
+    -- one): the test character died and a new one comes at game tick `tick` (runner.dead: the
+    -- run's character is dead until then) ...
+    respawn_pending = function(tick, surface, force)
+      storage.test_respawn = {tick = tick, surface = surface, force = force}
+    end,
+    -- ... and here it is: the character the runner drives from now on.
+    set_character = function(character)
+      storage.test_character = character
+      storage.test_respawn = nil
     end,
     -- whether the player force has charted chunk (cx, cy) of `surface` as Claude's map sees it
     -- (the game's charting or the marks above): devtools' free-spot search for the blueprint

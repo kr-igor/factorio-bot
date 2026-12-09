@@ -96,9 +96,8 @@ local function pos_of(p) return p and {x = r2(p.x), y = r2(p.y)} or nil end
 -- The run's force, or nil when no run is running / no character.
 local function run_force()
   if run.state() ~= "running" then return nil end
-  local _, character = runner.resolve()
-  if character == nil or not character.valid then return nil end
-  return character.force
+  -- the character's force; while it is dead, the player's (runner.force)
+  return runner.force(runner.resolve())
 end
 
 local function push(e)

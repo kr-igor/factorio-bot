@@ -57,10 +57,12 @@ local function character_info(c)
 end
 
 local handlers = {}
+local respawn_tick -- the respawn emulation (below), from on_tick
 
 handlers.dev_ping = function(args)
+  local r = storage.dev_respawn
   return {tick = game.tick, paused = game.tick_paused, players = players_info(),
-          test_character = character_info(test_character())}
+          test_character = character_info(test_character()), respawn_at = r and r.tick or nil}
 end
 
 -- {x?, y?}: a player-less character entity for server-only tests (no test client can join while
@@ -75,6 +77,11 @@ handlers.dev_character = function(args)
     c = surface.create_entity{name = "character", position = pos, force = "player"}
     if not c then return {ok = false, error = "create_failed"} end
     storage.test_character = c
+    -- a pending respawn (below) is replaced by this character
+    storage.dev_respawn = nil
+    if remote.interfaces["claude-autopilot-test"] then
+      remote.call("claude-autopilot-test", "set_character", c)
+    end
   end
   return {character = character_info(c)}
 end
@@ -1828,6 +1835,7 @@ handlers.dev_hand_crafted = function()
 end
 
 script.on_event(defines.events.on_tick, function()
+  respawn_tick()
   craft_watch(true)
   measure_tick()
   follow_chart(false)
@@ -2022,8 +2030,50 @@ script.on_event(defines.events.on_entity_damaged, function(ev)
   end
 end)
 
+------------------------------------------------------------------------------ respawn emulation
+-- Test-only. A player's character that dies leaves a character-corpse holding its inventory (the
+-- game does that for the player-less test character too: measured on 2.1.25) and the player
+-- respawns at the force's spawn position after the respawn time (the character prototype's
+-- respawn_time: 10 s). The server has no player, so nothing respawns the test character: devtools
+-- does, honestly in time: when the test character dies, a new one is created at the spawn
+-- position once respawn_time of game time has passed (game time passes only while the game runs:
+-- the run's `wait`), and claude-autopilot's test interface is told both (respawn_pending, then
+-- set_character), so its runner sees a dead character and then the new one. The corpse is the
+-- game's own and is left alone.
+
+local function respawn_ticks(e)
+  local ok, t = pcall(function() return prototypes.entity[e.name].respawn_time end)
+  return math.floor(((ok and t) or 10) * 60 + 0.5)
+end
+
+local function on_test_character_died(e)
+  local at = game.tick + respawn_ticks(e)
+  storage.dev_respawn = {tick = at, surface = e.surface, force = e.force}
+  if autopilot_interface() then
+    remote.call(AUTOPILOT, "respawn_pending", at, e.surface, e.force)
+  end
+end
+
+respawn_tick = function()
+  local r = storage.dev_respawn
+  if r == nil or game.tick < r.tick then return end
+  storage.dev_respawn = nil
+  local surface, force = r.surface, r.force
+  if not (surface and surface.valid and force and force.valid) then return end
+  local spawn = force.get_spawn_position(surface)
+  local pos = surface.find_non_colliding_position("character", spawn, 32, 0.5) or spawn
+  local c = surface.create_entity{name = "character", position = pos, force = force}
+  if not c then
+    log("[autopilot-devtools] respawn: could not create the test character")
+    return
+  end
+  storage.test_character = c
+  if autopilot_interface() then remote.call(AUTOPILOT, "set_character", c) end
+end
+
 script.on_event(defines.events.on_entity_died, function(ev)
   local e = ev.entity
+  if e and e.valid and e == storage.test_character then on_test_character_died(e) end
   if not (e and e.valid) or e.force.name ~= "player" or not enemy_of_player(ev.force) then return end
   local a = attacks()
   a.lost = a.lost + 1

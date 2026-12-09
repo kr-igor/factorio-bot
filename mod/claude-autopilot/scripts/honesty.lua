@@ -176,6 +176,15 @@
 --     below, "what the map shows") and counts the rest only as uncharted chunks; the force's own
 --     buildings are always visible (area_status, power, finished read only those).
 --     test_chart_mark below writes mod storage only (the test interface's charted marks).
+--     map.lua (ap_map, the map view) reads the charted chunks' resources, enemy spawners and
+--     worms (find_entities_filtered per chunk, only chunks the force has charted: sight below)
+--     and the force's own buildings, and builds plain reply tables (fields such as amount);
+--     it writes mod storage only (storage.map_cache: what each charted chunk held when read,
+--     marked stale on on_chunk_charted, forgotten for the test interface's marks), nothing in
+--     the world. runner.lua's death state (runner.dead, runner.corpses: the player's
+--     ticks_to_respawn, the character-corpses at the run's death places and what they hold)
+--     reads only; storage.run_deaths (where the run's character died) and storage.test_respawn
+--     (devtools' respawn emulation, test server only) are mod storage.
 -- ==============================================================================
 
 local honesty = {}

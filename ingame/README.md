@@ -52,8 +52,17 @@ stop whatever was started.
 RCON-only commands (typed in chat they print `{"ok":false,"error":"rcon_only"}` and do nothing),
 one JSON line each:
 
-- `dev_ping` → tick, paused, players (index, name, connected, character position), test_character
-- `dev_character {x?,y?}` → creates/returns a player-less character entity on nauvis
+- `dev_ping` → tick, paused, players (index, name, connected, character position), test_character,
+  respawn_at (the tick a dead test character comes back, while one is pending)
+- `dev_character {x?,y?}` → creates/returns a player-less character entity on nauvis (a new one
+  replaces a pending respawn and is handed to claude-autopilot's runner)
+- Respawn emulation (always on, no command): when the test character dies the game leaves a
+  `character-corpse` with its inventory (it does so for a player-less character too, measured on
+  2.1.25), but with no player nothing respawns it. devtools creates a new test character at the
+  player force's spawn position once the character prototype's `respawn_time` (10 s = 600
+  ticks) of game time has passed, and tells claude-autopilot's test interface (`respawn_pending`
+  at the death, `set_character` at the respawn), so the run sees a dead character, then the new
+  one, as a player's run does (`tests_ingame/test_ingame_death.py`).
 - `dev_screenshot {path, player?, zoom?, position?, resolution?, show_gui?}` → `game.take_screenshot`
   for the test player only (`by_player`); the PNG is written by the client that renders it, to
   `client/script-output/<path>`. A headless server renders nothing.

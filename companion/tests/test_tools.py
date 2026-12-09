@@ -16,7 +16,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "pl
              "build_plan", "pickup", "mine_area", "pickup_many",
              "insert", "take", "service", "configure", "set_research", "wait",
              "entity", "data", "production",
-             "area_status", "power", "pollution", "finished",
+             "area_status", "power", "pollution", "finished", "map",
              "continue_command", "cancel",
              "notes_read", "notes_write", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
@@ -1200,7 +1200,7 @@ VALID = {
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
-    "finished": {"recipe": "iron-gear-wheel"},
+    "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
     "craft": {"recipe": "iron-gear-wheel", "count": 1},
     "place": {"item": "stone-furnace", "x": 3, "y": 0},
@@ -1560,3 +1560,78 @@ async def test_save_through_the_game_client(game, fake_game):
     with pytest.raises(GameError) as e:
         await game.save("autopilot-run-2")
     assert e.value.code == "not_multiplayer"
+
+
+# ------------------------------------------------------------------ map
+
+async def test_map_schema_and_args_passed(tools, fake_game):
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert set(listed["map"].input_schema["properties"]) == {
+        "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource"}
+    assert listed["map"].input_schema.get("required", []) == []
+    r = await tools.call("map", {})
+    assert r["status"] == "ok" and r["resources"]["patches"][0]["name"] == "iron-ore"
+    assert r["enemies"]["bases"] == []  # {} from the mod is a list again
+    assert fake_game.map_calls[-1] == {}
+    await tools.call("map", {"radius": 500, "x": 300, "y": -60, "types": ["resources"],
+                             "page": 2, "resource": "iron-ore"})
+    assert fake_game.map_calls[-1] == {"radius": 500, "x": 300, "y": -60,
+                                       "types": ["resources"], "page": 2,
+                                       "resource": "iron-ore"}
+    r = await tools.call("map", {"x1": -10, "y1": -10, "x2": 100, "y2": 50,
+                                 "types": ["enemies", "enemies"]})
+    assert "resources" not in r and "enemies" in r
+    assert fake_game.map_calls[-1] == {"x1": -10, "y1": -10, "x2": 100, "y2": 50,
+                                       "types": ["enemies"]}
+
+
+@pytest.mark.parametrize("args", [
+    {"x1": 0, "y1": 0, "x2": 10},                       # a corner missing
+    {"x1": 10, "y1": 0, "x2": 0, "y2": 10},             # x2 <= x1
+    {"x1": 0, "y1": 0, "x2": 5000, "y2": 10},           # too wide
+    {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "radius": 5},
+    {"radius": 0}, {"radius": 3000}, {"radius": "5"},
+    {"x": 1, "y": 2},                                   # a centre without a radius
+    {"radius": 10, "x": 1},                             # x without y
+    {"types": []}, {"types": ["ores"]}, {"types": "resources"},
+    {"page": 0}, {"page": 1.5},
+    {"resource": "Iron Ore"}, {"resource": 5},
+])
+async def test_map_bad_args_never_reach_the_game(tools, fake_game, args):
+    r = await tools.call("map", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.map_calls == []
+
+
+# ------------------------------------------------------------------ death
+
+async def test_wait_until_respawned_is_passed_and_checked(tools, fake_game):
+    r = await tools.call("wait", {"why": "respawn", "until": {"respawned": True}})
+    assert r["status"] == "finished"
+    assert fake_game.acts[-1] == ("wait", {"until": {"respawned": True}})
+    for bad in (False, 1, "yes", {}):
+        r = await tools.call("wait", {"why": "respawn", "until": {"respawned": bad}})
+        assert r["reason"] == "bad_args", bad
+
+
+async def test_an_action_that_ends_in_death_says_what_happened_and_what_to_do(tools, fake_game):
+    fake_game.set_outcome("walk_to", "interrupted", "died", 30)
+    fake_game.dead = {"ticks_to_respawn": 600, "respawn_position": {"x": 0, "y": 0},
+                      "corpses": [{"name": "character-corpse", "position": {"x": 40, "y": 3},
+                                   "items": {"iron-plate": 37}, "distance": 40.1}]}
+    r = await tools.call("walk_to", {"x": 50, "y": 3, "why": "towards the trees"})
+    assert (r["status"], r["reason"]) == ("interrupted", "died")
+    assert r["dead"]["ticks_to_respawn"] == 600
+    assert r["dead"]["corpses"][0]["items"] == {"iron-plate": 37}
+    assert "respawn" in r["note"] and "wait" in r["note"] and "character-corpse" in r["note"]
+    # other endings get no note
+    fake_game.set_outcome("walk_to", "blocked", "no_path", 0)
+    r = await tools.call("walk_to", {"x": 50, "y": 3, "why": "again"})
+    assert "note" not in r and "dead" not in r
+
+
+async def test_observe_self_while_dead(tools, fake_game):
+    fake_game.dead = {"ticks_to_respawn": 120, "respawn_position": {"x": 0, "y": 0},
+                      "corpses": []}
+    r = await tools.call("observe_self", {})
+    assert r["status"] == "ok" and r["alive"] is False and r["dead"]["ticks_to_respawn"] == 120

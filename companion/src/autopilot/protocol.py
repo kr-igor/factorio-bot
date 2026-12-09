@@ -30,9 +30,10 @@ TILES = "tiles"
 FINISHED = "finished"
 SAVE = "save"
 DUMP = "dump"
+MAP = "map"
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
-            SAVE, DUMP)
+            SAVE, DUMP, MAP)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
 
@@ -52,7 +53,7 @@ MINE_AREA, PICKUP_MANY = "mine_area", "pickup_many"
 SERVICE = "service"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind",
-               "not_multiplayer", "save_failed")
+               "not_multiplayer", "save_failed", "dead", "no_character")
 BAD_REPLY = "bad_reply"
 
 

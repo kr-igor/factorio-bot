@@ -102,6 +102,33 @@ function observe.self(player, character)
   }
 end
 
+-- The character is dead (runner.dead): what a player sees then. alive = false, dead =
+-- {ticks_to_respawn (game ticks; they pass only while a command such as wait runs),
+-- respawn_position, corpses = [{name, position, surface, tick_of_death, items, distance (from
+-- the respawn point)}]}: a player sees their corpse on the map; it holds what the character
+-- carried, and mining it gives the items back. position: the player's (where they died), or the
+-- respawn point when there is no player (the test server).
+function observe.dead_self(player, dead, corpses, respawn)
+  local pos = respawn
+  if player ~= nil and player.valid then
+    local ok, p = pcall(function() return player.position end)
+    if ok and p then pos = p end
+  end
+  for _, c in ipairs(corpses) do
+    c.distance = math.floor(geom.distance(respawn, c.position) * 10 + 0.5) / 10
+  end
+  return {
+    alive = false,
+    health = 0,
+    position = {x = pos.x, y = pos.y},
+    dead = {ticks_to_respawn = dead.ticks_to_respawn, respawn_position = respawn,
+            corpses = corpses},
+    inventory = {},
+    crafting_queue = {},
+    tick = game.tick,
+  }
+end
+
 observe.MAX_RADIUS = 64
 observe.PER_TYPE_CAP = 30   -- non-resource entities listed per type
 observe.NEAREST_N = 10      -- trees / rocks listed (the rest only counted)
