@@ -29,9 +29,10 @@ POLLUTION = "pollution"
 TILES = "tiles"
 FINISHED = "finished"
 SAVE = "save"
+DUMP = "dump"
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
-            SAVE)
+            SAVE, DUMP)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
 

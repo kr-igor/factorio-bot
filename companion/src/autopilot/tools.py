@@ -32,6 +32,8 @@ from pydantic import Field
 from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient, _lists, error_result
+from autopilot.planning import rates
+from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
 from autopilot.runs import Run
@@ -45,6 +47,13 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", 
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
+PLANNING_TOOLS = ("calc_rates", "calc_research")
+GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
+MAX_CALC_TARGETS = 10
+MAX_CALC_RATE = 10000.0  # items per second
+MAX_CALC_MAP = 40  # machines / recipes entries
+MAX_CALC_TECHS = 30
+MAX_CALC_LABS = 1000
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
 ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -327,7 +336,9 @@ class FactorioServer(MCPServer):
             "pollution": self._pollution, "finished": self._finished,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
+            "calc_rates": self._calc_rates, "calc_research": self._calc_research,
         }
+        self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self):
             tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
@@ -766,6 +777,102 @@ class FactorioServer(MCPServer):
 
     async def _cancel(self, args: dict) -> dict:
         return self._action_result(await self.game.cancel(self._current_command()))
+
+    # -------------------------------------------------------------- planning (pure, over GameData)
+
+    async def gamedata(self) -> GameData:
+        """The game's prototype facts for the planning tools: ap_dump, fetched once per run and
+        kept in the run dir (gamedata.json); fetched again when the force's researched count
+        (ap_research, one small call) differs from the kept dump's, since recipes' enabled and
+        technologies' researched flags change with research."""
+        count = (await self.game.research()).get("researched_count")
+        path = self.run_record.dir / GAMEDATA_FILE
+        if self._gamedata is None and path.exists():
+            try:
+                self._gamedata = GameData.load(path)
+            except (ValueError, OSError, KeyError, TypeError):
+                log.warning("unreadable %s: fetching the dump again", path)
+        gd = self._gamedata
+        if gd is None or (_is_int(count) and count != len(gd.researched())):
+            dump = await self.game.dump_prototypes()
+            path.write_text(json.dumps(dump, separators=(",", ":"), ensure_ascii=False),
+                            encoding="utf-8")
+            self._gamedata = gd = GameData.from_dump(dump)
+        return gd
+
+    @staticmethod
+    def _name_map(args: dict, key: str, what: str) -> dict[str, str] | None:
+        if not _given(args, key):
+            return None
+        m = args[key]
+        if not isinstance(m, dict) or not 1 <= len(m) <= MAX_CALC_MAP:
+            raise ArgError("bad_args", f"{key} must be an object of 1 to {MAX_CALC_MAP} entries "
+                           f"{{name: {what}}}, got {m!r}")
+        for k, v in m.items():
+            for n in (k, v):
+                if not isinstance(n, str) or not PROTOTYPE_NAME_RE.match(n):
+                    raise ArgError("bad_args", f"{key}: names like \"iron-gear-wheel\" "
+                                   f"(lowercase, dashes), got {n!r}")
+        return m
+
+    async def _calc_rates(self, args: dict) -> dict:
+        targets = args.get("targets")
+        if not isinstance(targets, dict) or not 1 <= len(targets) <= MAX_CALC_TARGETS:
+            raise ArgError("bad_args", f"targets must be an object of 1 to {MAX_CALC_TARGETS} "
+                           f"{{item: per second}}, got {targets!r}")
+        for item, rate in targets.items():
+            if not PROTOTYPE_NAME_RE.match(item):
+                raise ArgError("bad_args", f"targets: item names like \"iron-gear-wheel\", "
+                               f"got {item!r}")
+            if not _is_number(rate) or not 0 < rate <= MAX_CALC_RATE:
+                raise ArgError("bad_args", f"targets.{item} must be a number of items per "
+                               f"second above 0 and at most {MAX_CALC_RATE:g}, got {rate!r}")
+        kwargs: dict[str, Any] = {}
+        for key in ("smelter", "drill", "belt", "inserter", "fuel"):
+            if _given(args, key):
+                v = args[key]
+                if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
+                    raise ArgError("bad_args", f"{key} must be a name like \"stone-furnace\", "
+                                   f"got {v!r}")
+                kwargs[key] = v
+        machines = self._name_map(args, "machines", "crafting machine")
+        recipes = self._name_map(args, "recipes", "recipe")
+        gd = await self.gamedata()
+        try:
+            result = rates.calculate(gd, targets, machines, recipes=recipes, **kwargs)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        return {"status": "ok", **result}
+
+    async def _calc_research(self, args: dict) -> dict:
+        techs = args.get("technologies")
+        if not isinstance(techs, list) or not 1 <= len(techs) <= MAX_CALC_TECHS:
+            raise ArgError("bad_args", f"technologies must be a list of 1 to {MAX_CALC_TECHS} "
+                           f"technology names, got {techs!r}")
+        assume: list = []
+        if _given(args, "assume_researched"):
+            assume = args["assume_researched"]
+            if not isinstance(assume, list) or len(assume) > 300:
+                raise ArgError("bad_args", "assume_researched must be a list of technology "
+                               f"names, got {assume!r}")
+        for t in [*techs, *assume]:
+            if not isinstance(t, str) or not PROTOTYPE_NAME_RE.match(t):
+                raise ArgError("bad_args", f"technology names like \"automation\", got {t!r}")
+        labs = None
+        if _given(args, "labs"):
+            labs = args["labs"]
+            if not _is_int(labs) or not 1 <= labs <= MAX_CALC_LABS:
+                raise ArgError("bad_args", f"labs must be an integer from 1 to {MAX_CALC_LABS}, "
+                               f"got {labs!r}")
+        gd = await self.gamedata()
+        unknown = [t for t in [*techs, *assume] if t not in gd.technologies]
+        if unknown:
+            raise ArgError("bad_args", f"no technology named {', '.join(unknown)}")
+        try:
+            result = rates.research(gd, gd.researched() | set(assume), techs, labs=labs)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        return {"status": "ok", **result}
 
     async def _notes_read(self, args: dict) -> dict:
         return {"status": "ok", "notes": self.run_record.notes_read()}
@@ -1270,8 +1377,65 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         what worked, what is next. Long runs lose old context: keep what matters here."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
+    async def calc_rates(
+        targets: Annotated[dict[str, float], Field(
+            description="What to make: {item name: items per second}, 1 to 10 items.")],
+        machines: Annotated[dict[str, str] | None, Field(
+            description="Which building crafts what: {recipe category or recipe name: entity "
+                        "name}, e.g. {\"crafting\": \"assembling-machine-2\"}. A recipe name "
+                        "wins over its category. Default per category: its slowest "
+                        "building.")] = None,
+        recipes: Annotated[dict[str, str] | None, Field(
+            description="{item: recipe} for items made by a recipe not named after them "
+                        "(the result lists those under choose_recipe).")] = None,
+        smelter: Annotated[str | None, Field(
+            description="The smelting building (default stone-furnace).")] = None,
+        drill: Annotated[str | None, Field(
+            description="The mining drill (default electric-mining-drill).")] = None,
+        belt: Annotated[str | None, Field(
+            description="The belt for belt counts (default transport-belt).")] = None,
+        inserter: Annotated[str | None, Field(
+            description="The inserter for inserter counts: burner-inserter, inserter (default), "
+                        "long-handed-inserter or fast-inserter.")] = None,
+        fuel: Annotated[str | None, Field(
+            description="What furnaces, burner drills and boilers burn (default coal).")] = None,
+    ) -> str:
+        """Ratio calculator: what making items at a rate takes, every machine at full speed; no
+        game time passes. It counts, it doesn't place anything. Per recipe: crafts_per_s, the
+        machine, machines (exact) and machines_ceil, inserters per machine (in from a belt, out)
+        with the items they move. items: per item per_s, the recipe or raw (mined, pumped,
+        choose_recipe, no_recipe), belts and lanes. smelted_per_s (plates), raw_per_s, drills
+        (per ore, exact and ceil, coal for fuel included), power (watts per building kind at
+        full load with drain; steam engines, boilers, offshore pumps for it), fuel_per_s,
+        pollution_per_min, locked (recipes not researched yet). Numbers come from the game's
+        prototypes; inserter and drill rates were measured in the game (hand size 1)."""
+        args = {"targets": targets, "machines": machines, "recipes": recipes,
+                "smelter": smelter, "drill": drill, "belt": belt, "inserter": inserter,
+                "fuel": fuel}
+        return dumps(await server.dispatch("calc_rates", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
+    async def calc_research(
+        technologies: Annotated[list[str], Field(
+            description="The technologies you want, e.g. [\"automation-2\"].")],
+        assume_researched: Annotated[list[str] | None, Field(
+            description="Technologies to count as done besides what your force has "
+                        "researched.")] = None,
+        labs: Annotated[int | None, Field(
+            description="With this many labs: how many game seconds the research takes.")
+        ] = None,
+    ) -> str:
+        """What research toward technologies costs from what your force has researched; no game
+        time passes. order (every technology still needed, each after its prerequisites), packs
+        ({science pack: count}), lab_seconds (at lab speed 1), triggers (technologies unlocked by
+        doing something, not by labs) and with labs, game_seconds."""
+        args = {"technologies": technologies, "assume_researched": assume_researched,
+                "labs": labs}
+        return dumps(await server.dispatch("calc_research", {k: v for k, v in args.items()
+                                                             if v is not None}))
+
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, walk_to, mine, mine_area, craft, place,
+            pollution, finished, calc_rates, calc_research, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,

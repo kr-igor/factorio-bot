@@ -244,6 +244,32 @@ class GameClient:
         out["tick"] = self.last_tick
         return out
 
+    async def dump_prototypes(self, *, max_parts: int = 100) -> dict:
+        """Every part of ap_dump {what: "prototypes"}, merged: {game_version, counts, parts,
+        recipes, items, entities, technologies}, each section a {name: record} map (GameData's
+        input). Raises GameError(bad_reply) when the parts don't add up to the dump's counts."""
+        sections = ("recipes", "items", "entities", "technologies")
+        out: dict[str, Any] = {s: {} for s in sections}
+        part, parts = 1, 1
+        while part <= parts:
+            r = await self._call(protocol.DUMP, {"what": "prototypes", "part": part})
+            parts = r.get("parts") if isinstance(r.get("parts"), int) else 1
+            if parts > max_parts:
+                raise GameError(protocol.BAD_REPLY, f"ap_dump says {parts} parts")
+            out["game_version"], out["counts"] = r.get("game_version"), r.get("counts") or {}
+            for s in sections:
+                recs = r.get(s)
+                for rec in recs if isinstance(recs, list) else ():  # {} is an empty list
+                    if isinstance(rec, dict) and isinstance(rec.get("name"), str):
+                        out[s][rec["name"]] = rec
+            part += 1
+        for s in sections:
+            if len(out[s]) != out["counts"].get(s, 0):
+                raise GameError(protocol.BAD_REPLY, f"ap_dump {s}: got {len(out[s])}, the dump "
+                                f"counted {out['counts'].get(s)}")
+        out["parts"] = parts
+        return out
+
     async def save(self, name: str) -> dict:
         """game.server_save(name) through ap_save: {saved, tick, paused}. The name must start with
         protocol.SAVE_PREFIX (checked here too, before any RCON traffic); the mod refuses other

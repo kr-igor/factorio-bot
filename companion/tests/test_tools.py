@@ -9,7 +9,7 @@ import pytest
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
 from autopilot.rcon import RconClient
-from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
+from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, PLANNING_TOOLS, build_server
 from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
@@ -18,7 +18,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "pl
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished",
              "continue_command", "cancel",
-             "notes_read", "notes_write"}
+             "notes_read", "notes_write", "calc_rates", "calc_research"}
 
 
 def _tool_calls(run):
@@ -29,8 +29,8 @@ def _tool_calls(run):
 
 async def test_lists_exactly_the_game_tools_with_closed_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
-    assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | {
-        "notes_read", "notes_write"}
+    assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | set(
+        PLANNING_TOOLS) | {"notes_read", "notes_write"}
     for t in listed.values():
         assert t.description and t.input_schema.get("additionalProperties") is False
     walk = listed["walk_to"].input_schema

@@ -17,8 +17,10 @@ researched (a set), available_techs (ap_research's available list). ap_entity re
 (with optional status / recipe / contents ...), ap_data `data` ((kind, name) -> fields),
 ap_production `production` (name -> (produced, consumed) within the window); ap_area_status /
 ap_power / ap_pollution the canned area_status_reply / power_reply / pollution_reply, ap_tiles
-tiles_fn(area), ap_finished the `entities` with that recipe. mine by x, y and name
-finds the entity at exactly that position: a resource tile gives `count` of its name.
+tiles_fn(area), ap_finished the `entities` with that recipe. ap_dump serves the committed
+prototype snapshot (tests/data/game-2.1.25.json) in three parts, with `researched` technologies
+researched and the recipes they unlock enabled (`dump_calls` counts the parts asked for). mine
+by x, y and name finds the entity at exactly that position: a resource tile gives `count` of its name.
 
 RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
 packet (the srcds end-marker trick). Knobs: max_packet_body + packet_gap_s split a reply over
@@ -33,7 +35,10 @@ import json
 import math
 import re
 import struct
+from pathlib import Path
 from typing import Any
+
+SNAPSHOT = Path(__file__).parent / "data" / "game-2.1.25.json"
 
 TYPE_RESPONSE = 0
 TYPE_EXEC = 2
@@ -148,6 +153,7 @@ class FakeGame:
                                       "cliffs": {}, "entities": {}, "entities_total": 0,
                                       "obstacles_total": 0}
         self.saves: list[str] = []  # ap_save names
+        self.dump_calls = 0
         self.multiplayer = True
         self.acts: list[tuple[str, dict]] = []
         self.commands: dict[str, dict] = {}
@@ -848,6 +854,30 @@ class FakeGame:
                     for e in self.entities if e.get("recipe") == recipe]
         return {"recipe": recipe, "machines": machines or {}, "machines_total": len(machines),
                 "sum": sum(m["products_finished"] for m in machines), "tick": self.tick}
+
+    def _cmd_dump(self, args: dict) -> dict:
+        """ap_dump {what: "prototypes", part?}: the snapshot in three parts (recipes; items and
+        entities; technologies), as lists of records; the force's flags from `researched`."""
+        if args.get("what") != "prototypes":
+            raise _BadArgs('what must be "prototypes"')
+        part = args.get("part", 1)
+        if not isinstance(part, int) or not 1 <= part <= 3:
+            raise _BadArgs("part must be 1 to 3")
+        self.dump_calls += 1
+        snap = json.loads(SNAPSHOT.read_text())
+        techs = snap["technologies"]
+        enabled = {r for t in self.researched if t in techs for r in techs[t]["unlocks"]}
+        for t in techs.values():
+            t["researched"] = t["name"] in self.researched
+        for r in snap["recipes"].values():
+            r["enabled"] = r["enabled"] or r["name"] in enabled
+        sections = {1: ("recipes",), 2: ("items", "entities"), 3: ("technologies",)}[part]
+        out: dict[str, Any] = {"what": "prototypes", "part": part, "parts": 3,
+                               "game_version": snap["game_version"], "counts": snap["counts"],
+                               "tick": self.tick}
+        for sec in ("recipes", "items", "entities", "technologies"):
+            out[sec] = list(snap[sec].values()) if sec in sections else {}
+        return out
 
     def _cmd_save(self, args: dict) -> dict:
         """ap_save: the name kept in `saves` (no file); the mod's refusals."""
