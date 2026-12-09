@@ -9,15 +9,16 @@ Files: setup.json (the mod's ap_setup merged with Claude metadata, plus run_id, 
 started_at, dir_name and, when the mod reported active_mods, extra_mods; the companion adds the
 run's caps, start_tick and checkpoint settings, longrun.py), timeline.jsonl.
 
-Claude's notebook and stored plans (planning/plans.py) are kept per game lineage, not per run:
-setup.json's
+Claude's notebook, stored plans (planning/plans.py) and scripts (planning/script.py) are kept
+per game lineage, not per run: setup.json's
 `lineage_id` is the game's own id (created with the fresh map by the first ap_setup, kept in the
-game's storage, so every checkpoint save of that game carries it). The store lives in
-`<runs_dir>/lineages/<lineage_id>/plans/`, the notebook in `<runs_dir>/lineages/<lineage_id>/
-notes.md`: a run continuing that game (a resume, or a new run from one of its saves) sees them; a
-new fresh map has a new id, an empty store and an empty notebook; nothing is ever put there but
-what Claude wrote in that game. A run without a lineage id (a mod too old to give one) keeps
-both in its own directory (`<run>/plans/`, `<run>/notes.md`), seen by no other run.
+game's storage, so every checkpoint save of that game carries it). The plan store lives in
+`<runs_dir>/lineages/<lineage_id>/plans/`, the script store in `<runs_dir>/lineages/<lineage_id>/
+scripts/`, the notebook in `<runs_dir>/lineages/<lineage_id>/notes.md`: a run continuing that
+game (a resume, or a new run from one of its saves) sees them; a new fresh map has a new id,
+empty stores and an empty notebook; nothing is ever put there but what Claude wrote in that
+game. A run without a lineage id (a mod too old to give one) keeps all three in its own
+directory (`<run>/plans/`, `<run>/scripts/`, `<run>/notes.md`), seen by no other run.
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ log = logging.getLogger(__name__)
 TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails", "recycler"})  # built-in in 2.1
 OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
-LINEAGES_DIR, PLANS_DIR = "lineages", "plans"
+LINEAGES_DIR, PLANS_DIR, SCRIPTS_DIR = "lineages", "plans", "scripts"
 _MAX_SUFFIX = 100
 
 
@@ -96,6 +97,14 @@ class Run:
         if lid is None:
             return self.dir / PLANS_DIR
         return self.dir.parent / LINEAGES_DIR / lid / PLANS_DIR
+
+    @property
+    def scripts_dir(self) -> Path:
+        """Where this run's game keeps Claude's scripts: the same rule as plans_dir."""
+        lid = self.lineage_id
+        if lid is None:
+            return self.dir / SCRIPTS_DIR
+        return self.dir.parent / LINEAGES_DIR / lid / SCRIPTS_DIR
 
     @property
     def lineage_dir(self) -> Path | None:

@@ -6,7 +6,9 @@ The lineage id is created with the fresh map and carried by that game's saves, s
 a run from one of the game's checkpoint saves sees the plans, and a new fresh map starts with an
 empty store (the player's rule: Claude's own templates are fine, scoped to the game; nothing is
 ever preloaded from other games, the repo or the people running it). The store only holds what
-Claude saved (plan_save, or save_as on plan_transform / plan_tile / route).
+Claude saved (plan_save, or save_as on plan_transform / plan_tile / route / script_run). A plan
+saved from one of Claude's scripts carries `source: {script, params, code_sha256, plan_sha256}`
+(plan_source); deleting the script leaves the plan and its source as they are.
 
 Everything else here is pure and deterministic (no RCON, no clock): GameData, a plan (build_plan's
 format), the world (ap_tiles as GameClient.tiles merges it) and the character's inventory in,
@@ -45,6 +47,8 @@ MAX_STORED_ENTRIES = 2000  # entities + lines in one stored plan
 MAX_PLANS = 200  # plans in one lineage's store
 CHUNK_CAP = 300  # build_plan's cap per command (the mod's MAX_ENTRIES), lines expanded
 LIST_CAP = 20
+SOURCE_KEYS = ("script", "params", "code_sha256", "plan_sha256")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Entity types whose direction is part of "built as planned" (build_plan.lua's DIRECTED, plus
 # assembling machines with fluid boxes there too).
 DIRECTED = frozenset({"transport-belt", "underground-belt", "splitter", "inserter", "mining-drill",
@@ -80,8 +84,14 @@ class PlanStore:
         return self._path(name).is_file()
 
     def save(self, name: str, record: dict) -> dict:
-        """Store `record` ({plan, ...}) under `name` (replacing a plan of that name)."""
+        """Store `record` ({plan, source?, ...}) under `name` (replacing a plan of that name).
+        A `source` must be plan_source's form (ValueError otherwise)."""
         path = self._path(name)
+        if record.get("source") is not None:
+            src = record["source"]
+            if not isinstance(src, dict) or set(src) != set(SOURCE_KEYS):
+                raise ValueError(f"source must be {{{', '.join(SOURCE_KEYS)}}}")
+            record = {**record, "source": plan_source(**src)}
         if not path.exists() and len(self.names()) >= MAX_PLANS:
             raise ValueError(f"the store holds at most {MAX_PLANS} plans: delete some first")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -109,6 +119,32 @@ class PlanStore:
             return True
         except FileNotFoundError:
             return False
+
+
+def plan_source(script: str, params: dict, code_sha256: str, plan_sha256: str) -> dict:
+    """Where a stored plan came from when one of Claude's scripts made it: the script's name,
+    the params it ran with (defaults filled), and the sha256 of the code and of the plan.
+    Raises ValueError."""
+    if not isinstance(script, str) or not NAME_RE.match(script):
+        raise ValueError(f"source.script must be a script name, got {script!r}")
+    if not isinstance(params, dict):
+        raise ValueError(f"source.params must be an object, got {params!r}")
+    for k, v in (("code_sha256", code_sha256), ("plan_sha256", plan_sha256)):
+        if not isinstance(v, str) or not SHA256_RE.match(v):
+            raise ValueError(f"source.{k} must be a sha256 (64 hex digits), got {v!r}")
+    return {"script": script, "params": params, "code_sha256": code_sha256,
+            "plan_sha256": plan_sha256}
+
+
+def source_of(record: dict) -> dict | None:
+    """A stored plan's source (plan_source's form), or None for a plan no script made."""
+    src = record.get("source")
+    if not isinstance(src, dict) or set(src) != set(SOURCE_KEYS):
+        return None
+    try:
+        return plan_source(**src)
+    except ValueError:
+        return None
 
 
 def summary(gd: GameData, plan: dict) -> dict:

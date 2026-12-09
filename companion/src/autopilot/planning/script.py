@@ -18,6 +18,11 @@ Always on, whatever `layers` says: the parent watchdog (wall clock, resident mem
 through libproc's proc_pid_rusage, the stdout cap) and the emptied environment and private
 working directory. The child runs in its own session and is killed by process group, by PID.
 
+Also here: canonical_plan / plan_sha256 (a script's plan in build_plan's format, on the 0.5
+grid, hashed over compact sorted-key JSON), check_schema / check_params (the small params_schema
+format of our own) and ScriptStore (Claude's scripts by name, one JSON file per script, in the
+game lineage's directory: runs.Run.scripts_dir).
+
 `layers` exists only for the escape tests. tools.py never passes it (a test checks).
 
 Interpreter flags: `-s -S -B -P`, not `-I`. `-I` implies `-E`, which ignores PYTHONHASHSEED, and
@@ -45,8 +50,10 @@ import ctypes.util
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import platform
+import re
 import shutil
 import signal
 import sys
@@ -55,6 +62,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from autopilot.planning import plans
+from autopilot.planning.geometry import DIRECTIONS
 from autopilot.planning.sandbox import gate
 
 RUNNER_VERSION = "1"
@@ -659,3 +668,413 @@ def reference_text() -> str:
     if len(text.encode("utf-8")) > REFERENCE_CAP:
         raise AssertionError(f"plankit's reference is over {REFERENCE_CAP} bytes")
     return text
+
+
+# --- the canonical plan ------------------------------------------------------------------------------
+
+ENTITY_KEYS = plans.ENTRY_KEYS                                   # build_plan's, plus recipe
+LINE_KEYS = ("item", "from", "to", "direction", "underground")    # build_plan's lines
+UG_TYPES = ("input", "output")                                    # an underground belt's end
+GRID_EPS = 1e-6           # a coordinate this close to the 0.5 grid is snapped onto it
+MAX_COORD = 1_000_000     # tiles from the map's origin (the game's own map limit)
+_PROTO_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
+
+
+class BadResult(ValueError):
+    """A script's plan is not build_plan's format (the run's reason is `bad_result`)."""
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _short(v: Any) -> str:
+    return repr(v)[:60]
+
+
+def _on_grid(v: Any, where: str) -> int | float:
+    if not _is_num(v):
+        raise BadResult(f"{where} must be a finite number, got {_short(v)}")
+    if abs(v) > MAX_COORD:
+        raise BadResult(f"{where} = {_short(v)} is beyond {MAX_COORD} tiles")
+    half = round(v * 2)
+    if abs(v - half / 2) > GRID_EPS:
+        raise BadResult(f"{where} = {_short(v)} is off the 0.5 grid (a tile centre is n + 0.5, "
+                        f"a tile corner n)")
+    out = half / 2
+    return int(out) if out == int(out) else out
+
+
+def _proto(v: Any, where: str, what: str) -> str:
+    if not isinstance(v, str) or not _PROTO_RE.match(v):
+        raise BadResult(f"{where} must be {what} name (lowercase, dashes), got {_short(v)}")
+    return v
+
+
+def _direction(v: Any, where: str) -> str:
+    if v not in DIRECTIONS:
+        raise BadResult(f"{where} must be one of {', '.join(DIRECTIONS)}, got {_short(v)}")
+    return v
+
+
+def _unknown_keys(entry: dict, keys: tuple[str, ...], where: str, what: str) -> None:
+    extra = sorted(str(k) for k in entry if k not in keys)
+    if extra:
+        raise BadResult(f"{where}: unknown key(s) {', '.join(_short(k) for k in extra[:5])}; "
+                        f"{what} takes {', '.join(keys)}")
+
+
+def _canon_entity(e: dict, where: str) -> dict:
+    _unknown_keys(e, ENTITY_KEYS, where, "an entity")
+    if "name" not in e or "x" not in e or "y" not in e:
+        raise BadResult(f"{where} needs name, x and y")
+    out: dict[str, Any] = {"name": _proto(e["name"], f"{where}.name", "an entity"),
+                           "x": _on_grid(e["x"], f"{where}.x"),
+                           "y": _on_grid(e["y"], f"{where}.y")}
+    if e.get("direction") is not None:
+        out["direction"] = _direction(e["direction"], f"{where}.direction")
+    if e.get("item") is not None:
+        out["item"] = _proto(e["item"], f"{where}.item", "an item")
+    if e.get("type") is not None:
+        if e["type"] not in UG_TYPES:
+            raise BadResult(f"{where}.type must be input or output (an underground belt's end), "
+                            f"got {_short(e['type'])}")
+        out["type"] = e["type"]
+    if e.get("recipe") is not None:
+        out["recipe"] = _proto(e["recipe"], f"{where}.recipe", "a recipe")
+    return out
+
+
+def _canon_point(p: Any, where: str) -> dict:
+    if not isinstance(p, dict) or set(p) != {"x", "y"}:
+        raise BadResult(f"{where} must be {{x, y}}, got {_short(p)}")
+    return {"x": _on_grid(p["x"], f"{where}.x"), "y": _on_grid(p["y"], f"{where}.y")}
+
+
+def _canon_line(line: dict, where: str) -> dict:
+    _unknown_keys(line, LINE_KEYS, where, "a line")
+    if "item" not in line or "from" not in line or "to" not in line:
+        raise BadResult(f"{where} needs item, from and to")
+    out: dict[str, Any] = {"item": _proto(line["item"], f"{where}.item", "an item"),
+                           "from": _canon_point(line["from"], f"{where}.from"),
+                           "to": _canon_point(line["to"], f"{where}.to")}
+    if line.get("direction") is not None:
+        out["direction"] = _direction(line["direction"], f"{where}.direction")
+    if line.get("underground") is not None:
+        if not isinstance(line["underground"], bool):
+            raise BadResult(f"{where}.underground must be true or false, got "
+                            f"{_short(line['underground'])}")
+        out["underground"] = line["underground"]
+    return out
+
+
+def canonical_plan(raw: Any, limits: Limits = LIMITS) -> dict:
+    """A script's plan as build_plan takes it: {entities, lines} with only build_plan's keys
+    (an entity's recipe included; a key set to None is left out), every coordinate snapped to
+    the 0.5 grid (it must lie within GRID_EPS of it), directions and underground ends
+    validated, entries in the order the script gave them. Raises BadResult naming the first
+    bad entry (1-based, as build_plan names them). Names are checked against the game later
+    (plan_check), not here."""
+    why = check_plan_shape(raw, limits)
+    if why:
+        raise BadResult(why)
+    return {"entities": [_canon_entity(e, f"entities[{i}]")
+                         for i, e in enumerate(raw.get("entities") or [], 1)],
+            "lines": [_canon_line(ln, f"lines[{j}]")
+                      for j, ln in enumerate(raw.get("lines") or [], 1)]}
+
+
+def plan_sha256(plan: dict) -> str:
+    """The sha256 of a (canonical) plan's compact sorted-key JSON."""
+    return sha256_text(canonical_json(plan))
+
+
+# --- params_schema and params -------------------------------------------------------------------
+
+PARAM_TYPES = ("int", "number", "str", "bool", "list")
+SCHEMA_KEYS = ("type", "default", "min", "max", "choices", "doc")
+PARAM_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+PARAM_DOC_CHARS = 200     # a parameter's doc (Claude's own note)
+CHOICES_MAX = 50          # values in one parameter's choices
+SCRIPT_DOC_CHARS = 300    # a script's doc (Claude's own note)
+
+
+def _check_value(spec: dict, v: Any, where: str) -> Any:
+    """`v` as the parameter's type (an int given as 3.0 becomes 3), within min / max / choices.
+    Raises ValueError."""
+    t = spec["type"]
+    if t == "int":
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        if not isinstance(v, int) or isinstance(v, bool):
+            raise ValueError(f"{where} must be an int, got {_short(v)}")
+    elif t == "number":
+        if not _is_num(v):
+            raise ValueError(f"{where} must be a finite number, got {_short(v)}")
+    elif t == "str":
+        if not isinstance(v, str):
+            raise ValueError(f"{where} must be a string, got {_short(v)}")
+    elif t == "bool":
+        if not isinstance(v, bool):
+            raise ValueError(f"{where} must be true or false, got {_short(v)}")
+    else:  # list
+        if not isinstance(v, list):
+            raise ValueError(f"{where} must be a list, got {_short(v)}")
+        for i, x in enumerate(v):
+            if not (isinstance(x, (str, bool)) or _is_num(x)):
+                raise ValueError(f"{where}[{i}] must be a number, a string or a bool, got "
+                                 f"{_short(x)}")
+    if spec.get("min") is not None and v < spec["min"]:
+        raise ValueError(f"{where} = {_short(v)} is below its min {spec['min']}")
+    if spec.get("max") is not None and v > spec["max"]:
+        raise ValueError(f"{where} = {_short(v)} is above its max {spec['max']}")
+    if spec.get("choices") is not None and v not in spec["choices"]:
+        raise ValueError(f"{where} = {_short(v)} is not one of its choices "
+                         f"{', '.join(_short(c) for c in spec['choices'][:10])}")
+    return v
+
+
+def check_schema(schema: Any, limits: Limits = LIMITS) -> dict | None:
+    """A params_schema checked: {param: {type, default?, min?, max?, choices?, doc?}}, at most
+    `limits.params_keys` parameters; min / max only for int and number; choices a list of
+    values of the type (not for bool or list); a default must pass its own rules. None stays
+    None (params then pass through). Returns the schema with only these keys; raises
+    ValueError."""
+    if schema is None:
+        return None
+    if not isinstance(schema, dict):
+        raise ValueError("params_schema must be an object {param: {type, default?, min?, max?, "
+                         "choices?, doc?}}")
+    if len(schema) > limits.params_keys:
+        raise ValueError(f"params_schema has {len(schema)} parameters; at most "
+                         f"{limits.params_keys}")
+    out: dict[str, dict] = {}
+    for name, spec in schema.items():
+        if not isinstance(name, str) or not PARAM_NAME_RE.match(name):
+            raise ValueError(f"params_schema: a parameter name is a letter then up to 39 "
+                             f"letters, digits and _, got {_short(name)}")
+        where = f"params_schema.{name}"
+        if not isinstance(spec, dict):
+            raise ValueError(f"{where} must be an object {{type, ...}}, got {_short(spec)}")
+        extra = sorted(str(k) for k in spec if k not in SCHEMA_KEYS)
+        if extra:
+            raise ValueError(f"{where}: unknown key(s) {', '.join(_short(k) for k in extra[:5])};"
+                             f" a parameter takes {', '.join(SCHEMA_KEYS)}")
+        t = spec.get("type")
+        if t not in PARAM_TYPES:
+            raise ValueError(f"{where}.type must be one of {', '.join(PARAM_TYPES)}, got "
+                             f"{_short(t)}")
+        rec: dict[str, Any] = {"type": t}
+        for k in ("min", "max"):
+            if spec.get(k) is None:
+                continue
+            if t not in ("int", "number"):
+                raise ValueError(f"{where}.{k} applies to int and number only")
+            if not _is_num(spec[k]):
+                raise ValueError(f"{where}.{k} must be a finite number, got {_short(spec[k])}")
+            rec[k] = spec[k]
+        if "min" in rec and "max" in rec and rec["min"] > rec["max"]:
+            raise ValueError(f"{where}: min {rec['min']} is above max {rec['max']}")
+        if spec.get("choices") is not None:
+            ch = spec["choices"]
+            if t in ("bool", "list"):
+                raise ValueError(f"{where}.choices applies to int, number and str only")
+            if not isinstance(ch, list) or not ch or len(ch) > CHOICES_MAX:
+                raise ValueError(f"{where}.choices must be a list of 1 to {CHOICES_MAX} values")
+            rec["choices"] = [_check_value({"type": t}, c, f"{where}.choices[{i}]")
+                              for i, c in enumerate(ch)]
+        if spec.get("doc") is not None:
+            if not isinstance(spec["doc"], str) or len(spec["doc"]) > PARAM_DOC_CHARS:
+                raise ValueError(f"{where}.doc must be a string of at most {PARAM_DOC_CHARS} "
+                                 f"characters")
+            rec["doc"] = spec["doc"]
+        if "default" in spec:
+            rec["default"] = _check_value(rec, spec["default"], f"{where}.default")
+        out[name] = rec
+    try:
+        canonical_json(out)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"params_schema is not plain JSON: {e}") from None
+    return out
+
+
+def check_params(schema: dict | None, params: Any, limits: Limits = LIMITS) -> dict:
+    """`params` checked against a params_schema (as check_schema returns it): types, min / max
+    and choices checked, defaults filled, unknown names refused, a parameter without a default
+    required. Without a schema the params pass through as given. Either way the params are a
+    plain JSON object of at most `limits.params_keys` keys and `limits.params_bytes` bytes.
+    Returns the params (defaults filled); raises ValueError."""
+    params = {} if params is None else params
+    if not isinstance(params, dict):
+        raise ValueError(f"params must be an object, got {_short(params)}")
+    if schema is None:
+        out = dict(params)
+    else:
+        unknown = sorted(str(k) for k in params if k not in schema)
+        if unknown:
+            raise ValueError(f"unknown param(s) {', '.join(_short(k) for k in unknown[:5])}; "
+                             f"this script takes {', '.join(schema) or 'none'}")
+        out = {}
+        for name, spec in schema.items():
+            if name in params:
+                out[name] = _check_value(spec, params[name], f"params.{name}")
+            elif "default" in spec:
+                out[name] = spec["default"]
+            else:
+                raise ValueError(f"params.{name} is required (it has no default)")
+    if len(out) > limits.params_keys:
+        raise ValueError(f"params has {len(out)} keys; at most {limits.params_keys}")
+    try:
+        text = canonical_json(out)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"params are not plain JSON: {e}") from None
+    if len(text.encode("utf-8")) > limits.params_bytes:
+        raise ValueError(f"params are over {limits.params_bytes} bytes of JSON")
+    return out
+
+
+def params_sha256(params: dict) -> str:
+    return sha256_text(canonical_json(params))
+
+
+# --- the script store -----------------------------------------------------------------------------
+
+RUNS_KEPT = 10            # runs kept on a script's record (script_show shows the last 5)
+LIST_CAP = 20             # scripts listed by listing() (then scripts_total)
+RUN_KEYS = ("params", "params_sha256", "plan_sha256", "entities", "check_ok", "saved_as", "tick",
+            "code_sha256", "facts_sha256", "runner_version")
+HASH_KEYS = ("code_sha256", "facts_sha256", "runner_version")  # what can change a plan
+
+
+class ScriptStore:
+    """Claude's scripts by name in one directory (the game lineage's: runs.Run.scripts_dir).
+    The same name rules as PlanStore, one JSON file per script, atomic writes, a private (0700)
+    directory, and no cap on the number of scripts (the player, 2026-12-09). Only what Claude
+    saved in this game is ever here. A record:
+    {name, code, params_schema, doc, code_sha256, saved_tick, runner_version, runs: [last 10]}.
+    The store checks sizes and formats; the AST gate is the caller's (script_save)."""
+
+    def __init__(self, root: Path, limits: Limits = LIMITS):
+        self.root = Path(root)
+        self.limits = limits
+
+    @staticmethod
+    def check_name(name: Any) -> str:
+        if not isinstance(name, str) or not plans.NAME_RE.match(name):
+            raise ValueError(f"a script name is 1 to 64 lowercase letters, digits, - and _ "
+                             f"(starting with a letter or digit), got {name!r}")
+        return name
+
+    def _path(self, name: str) -> Path:
+        return self.root / f"{self.check_name(name)}.json"
+
+    def names(self) -> list[str]:
+        if not self.root.is_dir():
+            return []
+        return sorted(p.stem for p in self.root.glob("*.json") if plans.NAME_RE.match(p.stem))
+
+    def exists(self, name: str) -> bool:
+        return self._path(name).is_file()
+
+    def _write(self, rec: dict) -> None:
+        path = self._path(rec["name"])
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)  # mkdir's mode is masked by umask
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(rec, separators=(",", ":"), ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+
+    def save(self, name: str, code: str, params_schema: Any = None, doc: Any = None,
+             saved_tick: int | None = None) -> tuple[dict, bool]:
+        """Store a script under `name`, replacing one of that name (its runs are kept, so a
+        re-run after an edit can tell its plan changed). Returns (record, replaced). Raises
+        ValueError for a bad name, code (not UTF-8 text, over the code limit, a NUL byte),
+        params_schema or doc."""
+        self.check_name(name)
+        code, err = _check_inputs(code, {}, self.limits)
+        if err:
+            raise ValueError(err["error"]["message"])
+        schema = check_schema(params_schema, self.limits)
+        if doc is not None and (not isinstance(doc, str) or len(doc) > SCRIPT_DOC_CHARS):
+            raise ValueError(f"doc must be a string of at most {SCRIPT_DOC_CHARS} characters")
+        try:
+            old: dict | None = self.load(name)
+        except KeyError:
+            old = None
+        rec = {"name": name, "code": code, "params_schema": schema, "doc": doc,
+               "code_sha256": sha256_text(code), "saved_tick": saved_tick,
+               "runner_version": runner_version(),
+               "runs": list(old["runs"]) if old else []}
+        self._write(rec)
+        return rec, old is not None
+
+    def load(self, name: str) -> dict:
+        """The record of `name`; KeyError when there is none (or it is unreadable)."""
+        path = self._path(name)
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            raise KeyError(name) from None
+        if not isinstance(rec, dict) or not isinstance(rec.get("code"), str):
+            raise KeyError(name)
+        if not isinstance(rec.get("runs"), list):
+            rec["runs"] = []
+        return rec
+
+    def delete(self, name: str) -> bool:
+        try:
+            self._path(name).unlink()
+            return True
+        except FileNotFoundError:
+            return False
+
+    def record_run(self, name: str, entry: dict) -> dict:
+        """Append one script_run of the stored script `name`, keeping the last RUNS_KEPT. Only
+        RUN_KEYS are kept: params, params_sha256 (computed from params when absent),
+        plan_sha256, entities, check_ok, saved_as, tick, and the hashes that can change a plan
+        (code_sha256, facts_sha256, runner_version). Returns the record; KeyError when there is
+        no such script."""
+        rec = self.load(name)
+        run = {k: entry[k] for k in RUN_KEYS if entry.get(k) is not None}
+        if "params_sha256" not in run and isinstance(run.get("params"), dict):
+            run["params_sha256"] = params_sha256(run["params"])
+        rec["runs"] = (rec["runs"] + [run])[-RUNS_KEPT:]
+        self._write(rec)
+        return rec
+
+    def listing(self, cap: int = LIST_CAP) -> dict:
+        """{scripts: [{name, doc, bytes, params (the schema's names, or None without one),
+        last_run_tick}] for the first `cap` names; scripts_total when there are more}."""
+        names = self.names()
+        out = []
+        for name in names[:cap]:
+            try:
+                rec = self.load(name)
+            except (KeyError, OSError):
+                continue
+            runs = rec["runs"]
+            schema = rec.get("params_schema")
+            out.append({"name": name, "doc": rec.get("doc"),
+                        "bytes": len(rec["code"].encode("utf-8")),
+                        "params": list(schema) if isinstance(schema, dict) else None,
+                        "last_run_tick": runs[-1].get("tick") if runs else None})
+        res: dict[str, Any] = {"scripts": out}
+        if len(names) > cap:
+            res["scripts_total"] = len(names)
+        return res
+
+
+def last_run(record: dict, params: dict) -> dict | None:
+    """The record's latest run with these params (compared by their canonical hash), or None."""
+    want = params_sha256(params)
+    for r in reversed(record.get("runs") or []):
+        if r.get("params_sha256") == want:
+            return r
+    return None
+
+
+def changed_hashes(before: dict, now: dict) -> list[str]:
+    """Which of code_sha256, facts_sha256 and runner_version differ between two runs (only
+    those both carry)."""
+    return [k for k in HASH_KEYS if before.get(k) and now.get(k) and before[k] != now[k]]

@@ -268,3 +268,41 @@ direction constants and arithmetic (`turn`, `opposite`, `step`), coordinates (`c
 - **`child.py`: a plankit error's traceback line names the function the script called** (its
   first plankit frame), not plankit's innermost private helper, and does not repeat the name
   the message already starts with: `plankit.entity: unknown entity name 'asembling-machine-2'`.
+
+## Task 4: storage per lineage, params, canonical plans
+
+`planning/script.py` gains `canonical_plan` / `plan_sha256`, `check_schema` / `check_params`
+and `ScriptStore` (with `last_run` and `changed_hashes` for `differs_from_last`); `runs.py`
+gains `Run.scripts_dir` (`<runs_dir>/lineages/<lineage_id>/scripts/`, or `<run>/scripts/`
+without a lineage); `timeline.py` the kinds `script_saved` and `script_deleted`;
+`planning/plans.py` `plan_source` / `source_of`, and `PlanStore.save` checks a record's
+`source`. Tests: `test_planning_script.py`, `test_runs.py`, `test_planning_plans.py`,
+`test_timeline.py`.
+
+**No cap on the number of scripts** (the player, 2026-12-09): the store saves 225 scripts in a
+test (past the plan store's 200), and `listing()` returns 20 with `scripts_total`. Only
+per-script sizes are bounded: code 16 KB, 30 parameters, a parameter's doc 200 characters, 50
+choices, the script's doc 300 characters, 10 runs kept on its record. The plan store's own cap
+(200 plans) is unchanged.
+
+### Departures from the plan's text, and why
+
+- **`plan_show` returning `source`, and `_save_plan` storing it, wait for Task 5:** both are in
+  `tools.py`, which Task 5 changes. Task 4 gives them `plans.source_of(record)` and a
+  `PlanStore` that refuses a malformed `source`.
+- **`canonical_plan` is a step after `run()`, not inside it.** `run()`'s `plan_sha256` stays
+  over the raw `{entities, lines}` (Task 2's escape and determinism tests return non-plan
+  entries on purpose). `script_run` (Task 5) canonicalises, then takes `plan_sha256` of the
+  canonical plan; a `BadResult` is the `bad_result` reason.
+- **Canonical form:** a key set to `None` is left out; a whole coordinate becomes an int (`2.0`
+  and `2` are one plan, `-0` is `0`); coordinates beyond 1 000 000 tiles are refused; names are
+  checked for form only (against the game by `plan_check`).
+- **A run entry carries more than the plan lists:** besides params, `plan_sha256`, entities,
+  `check_ok`, `saved_as` and tick, it keeps `params_sha256`, `code_sha256`, `facts_sha256` and
+  `runner_version`, so `differs_from_last` can name the hash that changed. Saving a script
+  again keeps its runs for the same reason.
+- **params_schema rules the plan left open:** a parameter without a default is required; an
+  int given as `3.0` is taken as `3`; `min` / `max` apply to int and number, `choices` to int,
+  number and str; parameter names are a letter then up to 39 letters, digits and `_`.
+- **`ScriptStore.save` checks sizes and formats** (code, schema, doc); the AST gate stays with
+  `script_save` (Task 5), so the store never parses code.

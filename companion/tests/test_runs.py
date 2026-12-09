@@ -143,3 +143,28 @@ def test_open_by_run_id_orders_suffixes_numerically(tmp_path):
     runs = [Run.create(tmp_path, "run-1", f"n{i}", {}, {}, now=T0) for i in range(11)]
     assert runs[-1].dir_name.endswith("_11")
     assert Run.open(tmp_path, "run-1").dir == runs[-1].dir
+
+
+def test_scripts_dir_follows_the_lineage_like_plans_dir(tmp_path):
+    lid = "c" * 32
+    a = Run.create(tmp_path, "run-1", "x", {"lineage_id": lid}, {}, now=T0)
+    assert a.scripts_dir == tmp_path / "lineages" / lid / "scripts"
+    assert a.scripts_dir.parent == a.plans_dir.parent == a.lineage_dir
+    assert Run.open(tmp_path, a.dir_name).scripts_dir == a.scripts_dir           # a resume
+    from_save = Run.create(tmp_path, "run-7", "x", {"lineage_id": lid}, {}, now=T1)
+    assert from_save.scripts_dir == a.scripts_dir                                # a checkpoint
+    other = Run.create(tmp_path, "run-1", "x", {"lineage_id": "d" * 32}, {}, now=T1)
+    assert other.scripts_dir != a.scripts_dir                                    # a fresh map
+    none = Run.create(tmp_path, "run-1", "x", {"seed": 1}, {}, now=T1)
+    assert none.scripts_dir == none.dir / "scripts"                              # no lineage
+    bad = Run.create(tmp_path, "run-1", "x", {"lineage_id": "../../etc"}, {}, now=T1)
+    assert bad.scripts_dir == bad.dir / "scripts"
+    assert not a.scripts_dir.exists()          # made by the store on the first save only
+
+
+def test_script_kinds_are_timeline_kinds(tmp_path):
+    r = Run.create(tmp_path, "run-1", "x", {}, {}, now=T0)
+    r.timeline.record("script_saved", name="col", bytes=120, code_sha256="a" * 64)
+    r.timeline.record("script_deleted", name="col")
+    kinds = [e["kind"] for e in _entries(r)]
+    assert kinds[-2:] == ["script_saved", "script_deleted"]

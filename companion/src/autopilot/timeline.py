@@ -5,7 +5,9 @@ Every entry has `ts` (ISO 8601, UTC) and `kind`. A `tool_call` carries `tool`, `
 reported when a session started (session id, actual model, Claude Code version, tools);
 `run_resume` marks a suspended run relaunched with `python -m autopilot resume`. `plan_saved` /
 `plan_deleted` record changes to Claude's plan store (name, entries, entities, check; the plan
-itself is in the store and, when given inline, in the tool_call's args). Long runs
+itself is in the store and, when given inline, in the tool_call's args). `script_saved` /
+`script_deleted` record changes to Claude's script store (name, bytes, code_sha256; the code
+itself is in the store and in the script_save tool_call's args). Long runs
 (longrun.py): `checkpoint` (n, name, reason, tick, ok / error, the notebook's text, usage),
 `notes_snapshot` (the notebook every 50 calls), `summary` (calls, wall_s, game_ticks, tokens every
 100 calls), `compaction` (Claude Code compacted its history: the stream's event fields),
@@ -25,7 +27,7 @@ from typing import Any
 
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
-         "isolation", "objective_check")
+         "isolation", "objective_check", "script_saved", "script_deleted")
 
 
 def utc_now_iso() -> str:

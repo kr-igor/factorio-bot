@@ -83,6 +83,43 @@ def test_two_lineages_never_see_each_others_plans(tmp_path):
     assert bad.lineage_id is None and bad.plans_dir == bad.dir / "plans"
 
 
+SHA_A, SHA_B = "a" * 64, "0123456789abcdef" * 4
+
+
+def test_a_plan_from_a_script_keeps_its_source(tmp_path):
+    s = P.PlanStore(tmp_path)
+    src = {"script": "col", "params": {"rows": 4}, "code_sha256": SHA_A, "plan_sha256": SHA_B}
+    s.save("col-4", {"plan": grid(2, 1), "source": src})
+    rec = s.load("col-4")
+    assert rec["source"] == src and P.source_of(rec) == src
+    assert P.plan_source(**src) == src
+    s.save("hand", {"plan": grid(1, 1)})                     # a plan no script made
+    assert "source" not in s.load("hand") and P.source_of(s.load("hand")) is None
+    s.save("col-4", {"plan": grid(1, 1), "source": None})    # replaced by hand: no source
+    assert P.source_of(s.load("col-4")) is None
+
+
+@pytest.mark.parametrize("src, says", [
+    ({"script": "Col", "params": {}, "code_sha256": SHA_A, "plan_sha256": SHA_B},
+     "source.script"),
+    ({"script": "col", "params": [], "code_sha256": SHA_A, "plan_sha256": SHA_B},
+     "source.params"),
+    ({"script": "col", "params": {}, "code_sha256": "abc", "plan_sha256": SHA_B},
+     "source.code_sha256"),
+    ({"script": "col", "params": {}, "code_sha256": SHA_A, "plan_sha256": SHA_B.upper()},
+     "source.plan_sha256"),
+    ({"script": "col", "params": {}, "code_sha256": SHA_A}, "source must be"),
+    ({"script": "col", "params": {}, "code_sha256": SHA_A, "plan_sha256": SHA_B, "x": 1},
+     "source must be"),
+    ("col", "source must be"),
+])
+def test_a_bad_source_is_refused(tmp_path, src, says):
+    with pytest.raises(ValueError, match=says):
+        P.PlanStore(tmp_path).save("p", {"plan": grid(1, 1), "source": src})
+    assert P.PlanStore(tmp_path).names() == []
+    assert P.source_of({"source": src}) is None
+
+
 # ------------------------------------------------------------------ progress and chunks
 
 def test_progress_reads_what_stands_as_planned(gd):

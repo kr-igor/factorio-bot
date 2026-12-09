@@ -1,9 +1,12 @@
-"""plan_script's parent side: the AST gate, the plan shape check, limits and hashes (Task 2).
+"""plan_script's parent side: the AST gate, the plan shape check, limits and hashes (Task 2);
+the canonical plan, params_schema and params, and the script store (Task 4).
 
-The escape suite (every layer on its own) is tests/test_sandbox_escape.py.
+The escape suite (every layer on its own) is tests/test_sandbox_escape.py. The scripts here are
+test-author fixtures under companion/tests/; Claude never sees them.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -280,3 +283,312 @@ async def test_facts_reach_plankit_not_the_script(tmp_path):
     res = await script.run("def layout(p):\n    return {'entities': [{'x': facts}]}\n",
                            {}, {"secret": 1})
     assert res["reason"] == "script_error" and res["error"]["kind"] == "NameError"
+
+
+# --- Task 4: the canonical plan ----------------------------------------------------------------------
+
+def test_canonical_plan_snaps_float_noise_and_keeps_only_build_plans_keys():
+    raw = {"lines": [{"underground": True, "to": {"y": 4.0000004, "x": 0.5},
+                      "from": {"x": 0.49999999, "y": 0}, "item": "transport-belt",
+                      "direction": None}],
+           "entities": [{"y": 2.0000001, "x": 1.4999999, "name": "assembling-machine-2",
+                         "recipe": "iron-gear-wheel", "direction": "east", "item": None},
+                        {"name": "underground-belt", "x": -3.5, "y": 0.5, "type": "input",
+                         "direction": "south"},
+                        {"name": "wooden-chest", "x": 7, "y": -0.0}]}
+    plan = script.canonical_plan(raw)
+    assert plan == {
+        "entities": [{"name": "assembling-machine-2", "x": 1.5, "y": 2, "direction": "east",
+                      "recipe": "iron-gear-wheel"},
+                     {"name": "underground-belt", "x": -3.5, "y": 0.5, "direction": "south",
+                      "type": "input"},
+                     {"name": "wooden-chest", "x": 7, "y": 0}],
+        "lines": [{"item": "transport-belt", "from": {"x": 0.5, "y": 0},
+                   "to": {"x": 0.5, "y": 4}, "underground": True}]}
+    assert isinstance(plan["entities"][0]["y"], int)       # 2.0000001 -> 2, not 2.0
+    assert json.dumps(plan["entities"][2]["y"]) == "0"      # no -0
+
+
+def test_canonical_plan_keeps_the_scripts_order_and_hashes_key_order_free():
+    a = {"entities": [{"name": "inserter", "x": 2.5, "y": 0.5},
+                      {"name": "inserter", "x": 0.5, "y": 0.5}]}
+    b = {"lines": [], "entities": [{"y": 0.5, "x": 2.5, "name": "inserter"},
+                                   {"y": 0.5000000001, "name": "inserter", "x": 0.5}]}
+    pa, pb = script.canonical_plan(a), script.canonical_plan(b)
+    assert [e["x"] for e in pa["entities"]] == [2.5, 0.5]   # not sorted
+    assert pa == pb and script.plan_sha256(pa) == script.plan_sha256(pb)
+    assert script.plan_sha256(pa) == script.sha256_text(script.canonical_json(pa))
+    swapped = {"entities": list(reversed(pa["entities"])), "lines": []}
+    assert script.plan_sha256(swapped) != script.plan_sha256(pa)  # order is part of the plan
+    one = script.canonical_plan({"entities": [{"name": "wooden-chest", "x": 1.0, "y": 1.5}]})
+    other = script.canonical_plan({"entities": [{"name": "wooden-chest", "x": 1, "y": 1.5}]})
+    assert script.plan_sha256(one) == script.plan_sha256(other)  # 1.0 and 1 are one plan
+
+
+@pytest.mark.parametrize("raw, says", [
+    ({"entities": [{"name": "inserter", "x": 0.3, "y": 0.5}]}, "entities[1].x = 0.3 is off the"),
+    ({"entities": [{"name": "inserter", "x": 0.5, "y": 0.50001}]}, "entities[1].y"),
+    ({"entities": [{"name": "inserter", "x": 0.5, "y": 0.5},
+                   {"name": "inserter", "x": 0.5, "y": 0.5, "dir": "east"}]},
+     "entities[2]: unknown key(s) 'dir'"),
+    ({"entities": [{"name": "inserter", "x": 0.5, "y": 0.5, "direction": "up"}]},
+     "entities[1].direction must be one of north"),
+    ({"entities": [{"name": "inserter", "x": 0.5, "y": 0.5, "direction": 2}]},
+     "entities[1].direction"),
+    ({"entities": [{"name": "Inserter", "x": 0.5, "y": 0.5}]}, "entities[1].name"),
+    ({"entities": [{"name": "inserter", "x": True, "y": 0.5}]}, "entities[1].x must be a finite"),
+    ({"entities": [{"name": "inserter", "x": "1", "y": 0.5}]}, "entities[1].x must be a finite"),
+    ({"entities": [{"name": "inserter", "x": 2e6, "y": 0.5}]}, "beyond"),
+    ({"entities": [{"name": "inserter", "y": 0.5}]}, "entities[1] needs name, x and y"),
+    ({"entities": [{"name": "underground-belt", "x": 0.5, "y": 0.5, "type": "in"}]},
+     "entities[1].type must be input or output"),
+    ({"entities": [{"name": "assembling-machine-1", "x": 1.5, "y": 1.5, "recipe": 5}]},
+     "entities[1].recipe"),
+    ({"lines": [{"item": "pipe", "from": {"x": 0.5, "y": 0.5}}]}, "lines[1] needs item, from"),
+    ({"lines": [{"item": "pipe", "from": {"x": 0.5, "y": 0.5}, "to": {"x": 0.5, "y": 3.25}}]},
+     "lines[1].to.y = 3.25 is off"),
+    ({"lines": [{"item": "pipe", "from": [0.5, 0.5], "to": {"x": 0.5, "y": 3}}]},
+     "lines[1].from must be {x, y}"),
+    ({"lines": [{"item": "pipe", "from": {"x": 0.5, "y": 0.5, "z": 0},
+                 "to": {"x": 0.5, "y": 3}}]}, "lines[1].from must be {x, y}"),
+    ({"lines": [{"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 3},
+                 "underground": "yes"}]}, "lines[1].underground must be true or false"),
+    ({"lines": [{"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 3}, "n": 1}]},
+     "lines[1]: unknown key(s) 'n'"),
+    ({"entities": [], "other": []}, "unexpected keys"),
+    ([], "must return a dict"),
+    ({"entities": [{"name": "wooden-chest", "x": 0.5, "y": 0.5}] * 2001}, "at most 2000"),
+])
+def test_canonical_plan_refuses_with_the_first_bad_entry_named(raw, says):
+    with pytest.raises(script.BadResult) as e:
+        script.canonical_plan(raw)
+    assert says in str(e.value)
+
+
+# --- Task 4: params_schema and params ----------------------------------------------------------------
+
+SCHEMA = {"rows": {"type": "int", "default": 4, "min": 1, "max": 40, "doc": "a note"},
+          "rate": {"type": "number", "min": 0.5},
+          "fuel": {"type": "str", "choices": ["coal", "wood"], "default": "coal"},
+          "flip": {"type": "bool", "default": False},
+          "names": {"type": "list", "default": []}}
+
+
+def test_check_schema_keeps_a_good_schema():
+    assert script.check_schema(None) is None
+    assert script.check_schema(SCHEMA) == SCHEMA
+    assert script.check_schema({}) == {}
+    assert script.check_schema({"n": {"type": "int", "default": 3.0}}) == \
+        {"n": {"type": "int", "default": 3}}
+
+
+@pytest.mark.parametrize("schema, says", [
+    ([], "params_schema must be an object"),
+    ({f"p{i}": {"type": "int"} for i in range(31)}, "at most 30"),
+    ({"1x": {"type": "int"}}, "a parameter name"),
+    ({"a b": {"type": "int"}}, "a parameter name"),
+    ({"x" * 41: {"type": "int"}}, "a parameter name"),
+    ({"n": "int"}, "params_schema.n must be an object"),
+    ({"n": {"type": "float"}}, "params_schema.n.type must be one of int, number"),
+    ({"n": {}}, "params_schema.n.type"),
+    ({"n": {"type": "int", "step": 2}}, "unknown key(s) 'step'"),
+    ({"n": {"type": "str", "min": 1}}, "min applies to int and number only"),
+    ({"n": {"type": "int", "max": "9"}}, "max must be a finite number"),
+    ({"n": {"type": "int", "min": 5, "max": 2}}, "min 5 is above max 2"),
+    ({"n": {"type": "bool", "choices": [True]}}, "choices applies to int, number and str"),
+    ({"n": {"type": "int", "choices": []}}, "choices must be a list of 1 to 50"),
+    ({"n": {"type": "int", "choices": list(range(51))}}, "choices must be a list of 1 to 50"),
+    ({"n": {"type": "int", "choices": [1, "2"]}}, "choices[1] must be an int"),
+    ({"n": {"type": "int", "doc": "x" * 201}}, "doc must be a string of at most 200"),
+    ({"n": {"type": "int", "default": 0, "min": 1}}, "params_schema.n.default = 0 is below"),
+    ({"n": {"type": "str", "default": "oil", "choices": ["coal"]}}, "not one of its choices"),
+    ({"n": {"type": "list", "default": [[1]]}}, "default[0] must be a number, a string"),
+])
+def test_check_schema_refuses(schema, says):
+    with pytest.raises(ValueError) as e:
+        script.check_schema(schema)
+    assert says in str(e.value)
+
+
+def test_check_params_fills_defaults_and_checks_every_rule():
+    schema = script.check_schema(SCHEMA)
+    assert script.check_params(schema, {"rate": 0.75}) == \
+        {"rows": 4, "rate": 0.75, "fuel": "coal", "flip": False, "names": []}
+    got = script.check_params(schema, {"rows": 40.0, "rate": 2, "fuel": "wood", "flip": True,
+                                       "names": ["a", 1, 2.5, True]})
+    assert got == {"rows": 40, "rate": 2, "fuel": "wood", "flip": True,
+                   "names": ["a", 1, 2.5, True]}
+    assert isinstance(got["rows"], int)
+
+
+@pytest.mark.parametrize("params, says", [
+    ({}, "params.rate is required"),
+    ({"rate": 1, "cols": 3}, "unknown param(s) 'cols'"),
+    ({"rate": 1, "rows": 0}, "params.rows = 0 is below its min 1"),
+    ({"rate": 1, "rows": 41}, "above its max 40"),
+    ({"rate": 1, "rows": 2.5}, "params.rows must be an int"),
+    ({"rate": 1, "rows": True}, "params.rows must be an int"),
+    ({"rate": 1, "rows": "3"}, "params.rows must be an int"),
+    ({"rate": float("nan")}, "params.rate must be a finite number"),
+    ({"rate": float("inf")}, "params.rate must be a finite number"),
+    ({"rate": 0.25}, "below its min 0.5"),
+    ({"rate": 1, "fuel": "oil"}, "not one of its choices"),
+    ({"rate": 1, "fuel": 3}, "params.fuel must be a string"),
+    ({"rate": 1, "flip": 1}, "params.flip must be true or false"),
+    ({"rate": 1, "names": "a"}, "params.names must be a list"),
+    ({"rate": 1, "names": [{"x": 1}]}, "params.names[0] must be a number, a string or a bool"),
+    ({"rate": 1, "names": [None]}, "params.names[0]"),
+    ({"rate": 1, "names": ["x" * 5000]}, "over 4096 bytes"),
+    ([1], "params must be an object"),
+])
+def test_check_params_refuses(params, says):
+    with pytest.raises(ValueError) as e:
+        script.check_params(script.check_schema(SCHEMA), params)
+    assert says in str(e.value)
+
+
+def test_check_params_without_a_schema_passes_them_through_bounded():
+    assert script.check_params(None, None) == {}
+    assert script.check_params(None, {"any": [1, {"x": "y"}]}) == {"any": [1, {"x": "y"}]}
+    with pytest.raises(ValueError, match="at most 30"):
+        script.check_params(None, {f"k{i}": i for i in range(31)})
+    with pytest.raises(ValueError, match="over 4096 bytes"):
+        script.check_params(None, {"s": "x" * 4100})
+    with pytest.raises(ValueError, match="not plain JSON"):
+        script.check_params(None, {"s": float("nan")})
+    with pytest.raises(ValueError, match="not plain JSON"):
+        script.check_params(None, {"s": {1, 2}})
+    assert script.check_params({}, {}) == {}
+    with pytest.raises(ValueError, match="this script takes none"):
+        script.check_params({}, {"x": 1})
+
+
+# --- Task 4: the script store ----------------------------------------------------------------------
+
+CODE = "def layout(params):\n    return {'entities': [], 'lines': []}\n"
+
+
+def test_store_round_trip(tmp_path):
+    s = script.ScriptStore(tmp_path / "scripts")
+    assert s.names() == [] and s.listing() == {"scripts": []}
+    rec, replaced = s.save("col-a", CODE, SCHEMA, "a note", saved_tick=120)
+    assert replaced is False
+    assert rec == {"name": "col-a", "code": CODE, "params_schema": SCHEMA, "doc": "a note",
+                   "code_sha256": script.sha256_text(CODE), "saved_tick": 120,
+                   "runner_version": script.runner_version(), "runs": []}
+    assert s.load("col-a") == rec and s.exists("col-a") and not s.exists("col-b")
+    assert s.names() == ["col-a"]
+    assert oct((tmp_path / "scripts").stat().st_mode)[-3:] == "700"
+    assert not list((tmp_path / "scripts").glob("*.tmp"))
+    assert s.delete("col-a") is True and s.delete("col-a") is False
+    with pytest.raises(KeyError):
+        s.load("col-a")
+
+
+def test_store_keeps_runs_across_an_edit_and_only_the_last_ten(tmp_path):
+    s = script.ScriptStore(tmp_path)
+    s.save("m", CODE)
+    for i in range(12):
+        s.record_run("m", {"params": {"n": i}, "plan_sha256": "a" * 64, "entities": i,
+                           "check_ok": True, "saved_as": None, "tick": i,
+                           "code_sha256": script.sha256_text(CODE), "facts_sha256": "f" * 64,
+                           "runner_version": script.runner_version(), "printed": "dropped"})
+    rec = s.load("m")
+    assert [r["tick"] for r in rec["runs"]] == list(range(2, 12))
+    assert "saved_as" not in rec["runs"][0] and "printed" not in rec["runs"][0]
+    assert rec["runs"][0]["params_sha256"] == script.params_sha256({"n": 2})
+    edited = CODE.replace("[]", "[ ]", 1)
+    rec2, replaced = s.save("m", edited, None, None, saved_tick=99)
+    assert replaced is True and rec2["code"] == edited and len(rec2["runs"]) == 10
+    with pytest.raises(KeyError):
+        s.record_run("nope", {"params": {}})
+
+
+def test_last_run_and_changed_hashes(tmp_path):
+    s = script.ScriptStore(tmp_path)
+    s.save("m", CODE)
+    base = {"plan_sha256": "1" * 64, "code_sha256": "c" * 64, "facts_sha256": "f" * 64,
+            "runner_version": "1+py3.11.18"}
+    s.record_run("m", {**base, "params": {"b": 1, "a": 2}, "tick": 1})
+    s.record_run("m", {**base, "params": {"a": 3}, "tick": 2})
+    rec = s.load("m")
+    assert script.last_run(rec, {"a": 2, "b": 1})["tick"] == 1   # key order free
+    assert script.last_run(rec, {"a": 9}) is None
+    now = {**base, "code_sha256": "d" * 64}
+    assert script.changed_hashes(rec["runs"][0], now) == ["code_sha256"]
+    assert script.changed_hashes(rec["runs"][0], {**now, "runner_version": "2+py3.12"}) == \
+        ["code_sha256", "runner_version"]
+    assert script.changed_hashes(rec["runs"][0], base) == []
+
+
+@pytest.mark.parametrize("name", ["", "Big", "../x", "a/b", "a.json", "x" * 65, 5, None, "-a"])
+def test_store_refuses_bad_names(tmp_path, name):
+    with pytest.raises(ValueError, match="a script name"):
+        script.ScriptStore(tmp_path / "s").save(name, CODE)
+    assert not (tmp_path / "s").exists()
+
+
+@pytest.mark.parametrize("code, schema, doc, says", [
+    ("x" * 16385, None, None, "at most 16384"),
+    ("a = 1\x00", None, None, "NUL"),
+    (b"\xff", None, None, "not UTF-8"),
+    (5, None, None, "code must be a string"),
+    (CODE, {"n": {"type": "float"}}, None, "params_schema.n.type"),
+    (CODE, None, "x" * 301, "doc must be a string of at most 300"),
+    (CODE, None, 7, "doc must be a string"),
+])
+def test_store_refuses_bad_scripts(tmp_path, code, schema, doc, says):
+    with pytest.raises(ValueError) as e:
+        script.ScriptStore(tmp_path / "s").save("m", code, schema, doc)
+    assert says in str(e.value)
+    assert not (tmp_path / "s").exists()
+
+
+def test_store_has_no_cap_on_the_number_of_scripts(tmp_path):
+    from autopilot.planning import plans
+    s = script.ScriptStore(tmp_path)
+    n = plans.MAX_PLANS + 25                       # past the plan store's cap
+    for i in range(n):
+        s.save(f"s{i:03d}", CODE, doc=f"n{i}", saved_tick=i)
+    assert len(s.names()) == n
+    listing = s.listing()
+    assert len(listing["scripts"]) == script.LIST_CAP == 20 and listing["scripts_total"] == n
+    assert listing["scripts"][0] == {"name": "s000", "doc": "n0", "bytes": len(CODE),
+                                     "params": None, "last_run_tick": None}
+    assert not hasattr(script, "MAX_SCRIPTS")
+
+
+def test_listing_shows_params_and_the_last_run(tmp_path):
+    s = script.ScriptStore(tmp_path)
+    s.save("m", CODE, SCHEMA)
+    s.record_run("m", {"params": {"rate": 1}, "tick": 77})
+    assert s.listing() == {"scripts": [{"name": "m", "doc": None, "bytes": len(CODE),
+                                        "params": list(SCHEMA), "last_run_tick": 77}]}
+
+
+def test_an_unreadable_record_is_no_script(tmp_path):
+    s = script.ScriptStore(tmp_path)
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "nocode.json").write_text('{"name": "nocode"}', encoding="utf-8")
+    for name in ("bad", "nocode"):
+        with pytest.raises(KeyError):
+            s.load(name)
+    assert s.listing() == {"scripts": []}
+
+
+def test_two_lineages_never_see_each_others_scripts(tmp_path):
+    from autopilot.runs import Run
+    runs = tmp_path / "runs"
+    a1 = Run.create(runs, "run-1", "o", {"lineage_id": "a" * 32}, {})
+    b = Run.create(runs, "run-1", "o", {"lineage_id": "b" * 32}, {})   # a new fresh map
+    a2 = Run.create(runs, "run-9", "o", {"lineage_id": "a" * 32}, {})  # from a's checkpoint
+    old = Run.create(runs, "run-1", "o", {"seed": 1}, {})               # no lineage id
+    script.ScriptStore(a1.scripts_dir).save("module", CODE)
+    assert script.ScriptStore(b.scripts_dir).names() == []
+    assert script.ScriptStore(old.scripts_dir).names() == []
+    assert script.ScriptStore(a2.scripts_dir).names() == ["module"]
+    resumed = Run.open(runs, a1.dir_name)                               # a resume
+    assert script.ScriptStore(resumed.scripts_dir).names() == ["module"]
+    script.ScriptStore(old.scripts_dir).save("own", CODE)
+    assert script.ScriptStore(a2.scripts_dir).names() == ["module"]
+    assert script.ScriptStore(b.scripts_dir).names() == []
