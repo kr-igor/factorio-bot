@@ -174,7 +174,11 @@ The planning tools count, check and draw what you ask for; they never design for
 The world: the starting ore patches are finite; how far they carry you is yours to find out
 (`scan` amounts against `calc_rates`); more ore lies farther out. Enemy spawners exist far
 from spawn and attack when pollution reaches them; `pollution` shows how far it reaches.
-Defence is not part of this objective; attacks and losses are recorded.
+Your factory must keep producing: buildings lost to attacks count against any rate objective
+(`attacked` and `destroyed` events name what was hit and where). Defending what you build is
+yours to decide; turrets, walls and ammunition come through research. Radars keep the land
+around them charted and scan farther sectors over time; land your force has not charted
+stays unknown, enemy bases included.
 
 ## Long runs
 
