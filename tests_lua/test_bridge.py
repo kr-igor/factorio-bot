@@ -131,6 +131,23 @@ def test_setup_lists_extra_mods():
     assert m.invoke("ap_setup", "{}")["active_mods"]["AutoSwitchTechs"] == "1.2.3"
 
 
+def test_setup_keeps_the_first_lineage_id_it_is_given(lua_mod):
+    out = lua_mod.invoke("ap_setup", "{}")
+    assert "lineage_id" not in out                       # a fresh map has none
+    out = lua_mod.invoke("ap_setup", '{"lineage_id": "abcdef0123456789"}')
+    assert out["lineage_id"] == "abcdef0123456789" and out["lineage_new"] is True
+    out = lua_mod.invoke("ap_setup", '{"lineage_id": "ffffffff00000000"}')
+    assert out["lineage_id"] == "abcdef0123456789" and "lineage_new" not in out
+    assert lua_mod.invoke("ap_setup", "{}")["lineage_id"] == "abcdef0123456789"
+
+
+@pytest.mark.parametrize("bad", ['"short"', '"has space in it"', '"../../etc/passwd"', "5",
+                                 '"' + "x" * 65 + '"'])
+def test_setup_ignores_a_bad_lineage_proposal(lua_mod, bad):
+    out = lua_mod.invoke("ap_setup", '{"lineage_id": ' + bad + '}')
+    assert out["ok"] is True and "lineage_id" not in out
+
+
 def test_setup_works_in_any_state(lua_mod):
     lua_mod.run.request(1, "x")
     assert lua_mod.invoke("ap_setup", "{}")["ok"] is True

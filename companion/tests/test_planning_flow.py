@@ -371,10 +371,14 @@ async def test_plan_rates_bad_args(tools, args, match):
     assert r["status"] == "error" and r["reason"] == "bad_args" and match in r["detail"], r
 
 
-async def test_build_plan_still_refuses_a_recipe(tools):
+async def test_build_plan_passes_a_recipe_to_the_mod(tools, fake_game):
     r = await tools.call("build_plan", {"entities": [E("assembling-machine-2", 0.5, 0.5,
                                                        recipe="iron-gear-wheel")],
                                         "why": "test"})
+    assert r["status"] == "finished", r
+    assert fake_game.acts[-1][1]["entities"][0]["recipe"] == "iron-gear-wheel"
+    r = await tools.call("build_plan", {"entities": [E("assembling-machine-2", 0.5, 0.5,
+                                                       recipe=3)], "why": "test"})
     assert r["status"] == "error" and "recipe" in r["detail"]
 
 

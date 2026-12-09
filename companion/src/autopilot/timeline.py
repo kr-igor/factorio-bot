@@ -3,8 +3,10 @@
 Every entry has `ts` (ISO 8601, UTC) and `kind`. A `tool_call` carries `tool`, `args`, `why`,
 `result`, `tick_before`, `tick_after`, `duration_s`. `claude_init` records what Claude Code
 reported when a session started (session id, actual model, Claude Code version, tools);
-`run_resume` marks a suspended run relaunched with `python -m autopilot resume`. Values JSON can't encode are written with
-str() rather than failing the run.
+`run_resume` marks a suspended run relaunched with `python -m autopilot resume`. `plan_saved` /
+`plan_deleted` record changes to Claude's plan store (name, entries, entities, check; the plan
+itself is in the store and, when given inline, in the tool_call's args). Values JSON can't
+encode are written with str() rather than failing the run.
 """
 from __future__ import annotations
 
@@ -14,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume")
+KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
+         "plan_saved", "plan_deleted")
 
 
 def utc_now_iso() -> str:

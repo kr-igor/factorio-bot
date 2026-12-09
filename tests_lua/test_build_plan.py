@@ -454,3 +454,150 @@ def test_typed_underground_takes_the_fallback_with_a_player_attached(rt):
     assert len(rt.player.builds) == 1  # the belt only
     assert {b["name"]: b.get("type") for b in s["report"]["built"]} == {
         "underground-belt": "output", "transport-belt": None}
+
+
+# ------------------------------------------------------------------ skip_built, recipes (resume)
+
+def test_plan_sent_again_skips_what_is_built_and_needs_no_items(rt):
+    give(rt, "burner-mining-drill", 2)
+    give(rt, "stone-furnace", 2)
+    plan(rt, entities=BLOCK)
+    rt.run_ticks(10)
+    assert rt.status("B")["status"] == "finished"
+    creates = len(rt.world.creates)
+    tick = rt.game.tick
+    plan(rt, "B2", entities=BLOCK)                      # nothing held any more
+    s = rt.status("B2")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert lst(r["built"]) == [] and lst(r["remaining"]) == [] and r["need"] in ({}, [])
+    assert sorted(x["index"] for x in r["skipped"]) == [1, 2, 3, 4]
+    assert all(x["unit_number"] > 0 for x in r["skipped"])
+    assert len(rt.world.creates) == creates and rt.game.tick == tick   # nothing placed twice
+    assert len(entities(rt, "burner-mining-drill")) == 2
+
+
+def test_resume_after_cancel_builds_only_the_rest(rt):
+    give(rt, "stone-furnace", 3)
+    ents = [{"name": "stone-furnace", "x": 2, "y": 2}, {"name": "stone-furnace", "x": 4, "y": 2},
+            {"name": "stone-furnace", "x": 40, "y": 2}]
+    plan(rt, entities=ents)
+    walk_started(rt)
+    rt.invoke("ap_cancel", {"command_id": "B"})
+    assert len(entities(rt, "stone-furnace")) == 2 and count(rt, "stone-furnace") == 1
+    plan(rt, "B2", entities=ents)
+    drive(rt)
+    s = rt.status("B2")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert [b["index"] for b in r["built"]] == [3]
+    assert sorted(x["index"] for x in r["skipped"]) == [1, 2]
+    assert r["need"] == {"stone-furnace": 1}
+    assert len(entities(rt, "stone-furnace")) == 3 and count(rt, "stone-furnace") == 0
+
+
+def test_skip_built_false_places_again_and_is_refused(rt):
+    give(rt, "stone-furnace", 2)
+    plan(rt, entities=[{"name": "stone-furnace", "x": 4, "y": 2}])
+    rt.run_ticks(3)
+    plan(rt, "B2", entities=[{"name": "stone-furnace", "x": 4, "y": 2}], skip_built=False)
+    rt.run_ticks(3)
+    s = rt.status("B2")
+    assert (s["status"], s["reason"]) == ("blocked", "cannot_place"), s
+    assert "skipped" not in s["report"]
+
+
+def test_a_drill_facing_another_way_is_not_built_as_planned(rt):
+    give(rt, "burner-mining-drill", 2)
+    give(rt, "stone-furnace", 1)
+    plan(rt, entities=[BLOCK[0], BLOCK[2]])
+    rt.run_ticks(5)
+    # the furnace's direction doesn't matter (not DIRECTED): skipped; the drill's does
+    plan(rt, "B2", entities=[{**BLOCK[0], "direction": "east"},
+                             {**BLOCK[2], "direction": "west"}])
+    rt.run_ticks(5)
+    s = rt.status("B2")
+    assert [x["index"] for x in s["report"]["skipped"]] == [2]
+    assert (s["status"], s["reason"]) == ("blocked", "cannot_place"), s
+    assert s["report"]["failed"]["index"] == 1
+
+
+def assembler_at(rt, x, y):
+    return [e for e in entities(rt, "assembling-machine-1")
+            if e.position.x == x and e.position.y == y][0]
+
+
+def test_recipe_is_set_after_placing_through_configure(rt):
+    give(rt, "assembling-machine-1", 1)
+    plan(rt, entities=[{"name": "assembling-machine-1", "x": 4.5, "y": 2.5,
+                        "recipe": "iron-gear-wheel"}])
+    rt.run_ticks(3)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    b = r["built"][0]
+    assert r["recipes_set"] == [{"index": 1, "unit_number": b["unit_number"],
+                                 "recipe": "iron-gear-wheel"}]
+    assert assembler_at(rt, 4.5, 2.5).recipe == "iron-gear-wheel"
+    assert "recipes_failed" not in r and r["ticks"] == 1
+
+
+def test_a_recipe_configure_refuses_is_reported_and_the_build_goes_on(rt):
+    give(rt, "assembling-machine-1", 2)
+    plan(rt, entities=[{"name": "assembling-machine-1", "x": 4.5, "y": 2.5,
+                        "recipe": "electronic-circuit"},             # not researched
+                       {"name": "assembling-machine-1", "x": 8.5, "y": 2.5,
+                        "recipe": "iron-gear-wheel"}])
+    rt.run_ticks(5)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert len(r["built"]) == 2
+    (f,) = r["recipes_failed"]
+    assert f["index"] == 1 and f["recipe"] == "electronic-circuit"
+    assert f["reason"] == "recipe_unavailable" and f["detail"]
+    assert [x["index"] for x in r["recipes_set"]] == [2]
+    assert assembler_at(rt, 4.5, 2.5).recipe is None
+
+
+def test_built_machine_without_its_recipe_is_configured_not_skipped(rt):
+    rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=4.5, y=2.5,
+                  unit_number=80, half=1.2)
+    rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=30.5, y=2.5,
+                  unit_number=81, half=1.2, recipe="iron-gear-wheel")
+    rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=40.5, y=2.5,
+                  unit_number=82, half=1.2)
+    tick = rt.game.tick
+    plan(rt, entities=[{"name": "assembling-machine-1", "x": 4.5, "y": 2.5,
+                        "recipe": "iron-gear-wheel"},
+                       {"name": "assembling-machine-1", "x": 30.5, "y": 2.5,
+                        "recipe": "iron-gear-wheel"},
+                       {"name": "assembling-machine-1", "x": 40.5, "y": 2.5,
+                        "recipe": "iron-gear-wheel"}])     # no machine held: none needed
+    drive(rt)
+    s = rt.status("B")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert lst(r["built"]) == [] and [x["index"] for x in r["skipped"]] == [2]
+    assert sorted((x["index"], x["unit_number"]) for x in r["recipes_set"]) == [(1, 80), (3, 82)]
+    assert len(r["walks"]) == 1 and r["walked"] > 20      # walked within reach of the far one
+    assert assembler_at(rt, 40.5, 2.5).recipe == "iron-gear-wheel"
+    assert len(rt.world.creates) == 0 and rt.game.tick > tick
+
+
+@pytest.mark.parametrize("entity, says", [
+    ({"name": "stone-furnace", "x": 1, "y": 1, "recipe": "iron-plate"}, "recipe is for assembling"),
+    ({"name": "assembling-machine-1", "x": 1, "y": 1, "recipe": "unobtainium"}, "unknown recipe"),
+    ({"name": "assembling-machine-1", "x": 1, "y": 1, "recipe": 5}, "unknown recipe"),
+])
+def test_bad_recipe_entries_change_nothing(rt, entity, says):
+    give(rt, "assembling-machine-1", 1)
+    give(rt, "stone-furnace", 1)
+    out = plan(rt, entities=[entity])
+    assert out["ok"] is False and out["error"] == "bad_args" and says in out["detail"], out
+    assert len(rt.world.creates) == 0
+
+
+def test_skip_built_must_be_a_boolean(rt):
+    out = plan(rt, entities=BLOCK[2:3], skip_built="no")
+    assert out["error"] == "bad_args" and "skip_built" in out["detail"]

@@ -158,3 +158,204 @@ def test_short_of_items_builds_nothing(h):
     assert s["report"]["missing_items"] == {"burner-mining-drill": 1}
     assert inventory(h) == {"burner-mining-drill": 1, "stone-furnace": 2}
     assert poll(h)["tick"] == tick
+
+
+# ------------------------------------------------------------------ a stored plan, in chunks
+
+def stored_plan(x0, y0):
+    """120 entities on a 32 x 12 clear area: 10 assembling machines making gears, a 30-tile belt
+    line, 80 wooden chests in three rows (a test author's fixture; Claude never sees it)."""
+    ents = [{"name": "assembling-machine-1", "x": x0 + 1.5 + 3 * i, "y": y0 + 1.5,
+             "recipe": "iron-gear-wheel"} for i in range(10)]
+    for row, n in ((0, 27), (1, 27), (2, 26)):
+        ents += [{"name": "wooden-chest", "x": x0 + 0.5 + i, "y": y0 + 6.5 + 2 * row}
+                 for i in range(n)]
+    line = {"item": "transport-belt", "from": {"x": x0 + 0.5, "y": y0 + 4.5},
+            "to": {"x": x0 + 29.5, "y": y0 + 4.5}}
+    return {"entities": ents, "lines": [line]}
+
+
+def give_more(h, **items):
+    r = h.rcon("dev_give", {"items": {k.replace("_", "-"): v for k, v in items.items()}})
+    assert r["ok"] is True, r
+
+
+def companion(h, tmp_path, cap_s=60.0):
+    """The companion's MCP server on the test server (RCON 27016 via the harness; never 27015),
+    with its own run directory (lineage id from ap_setup)."""
+    from autopilot.config import Settings
+    from autopilot.game import GameClient
+    from autopilot.rcon import RconClient
+    from autopilot.runs import Run
+    from autopilot.tools import build_server
+    assert h.rcon_port != 27015
+    settings = Settings(rcon_host="127.0.0.1", rcon_port=h.rcon_port,
+                        rcon_password=h._password(), runs_dir=tmp_path / "runs",
+                        claude_config_dir=tmp_path / "cc", action_cap_s=cap_s,
+                        poll_interval_s=0.05)
+    client = RconClient("127.0.0.1", h.rcon_port, h._password(), quiet_s=0.05)
+    game = GameClient(client)
+    return settings, client, game, Run, build_server
+
+
+def remove_area(h, x0, y0):
+    units = h.rcon("dev_at", {"x": x0 + 16, "y": y0 + 6, "radius": 25})["entities"]
+    gone = [e["unit_number"] for e in units
+            if e.get("unit_number") and e["name"] in ("assembling-machine-1", "transport-belt",
+                                                      "wooden-chest")]
+    if gone:
+        h.rcon("dev_remove", {"unit_numbers": gone})
+
+
+def test_stored_plan_built_in_three_calls_with_an_interrupt(h, tmp_path):
+    import asyncio
+    teleport(h, 0, 0)
+    r = h.rcon("dev_find", {"what": "clear_area", "w": 34, "h": 14})
+    assert r.get("left_top"), r
+    x0, y0 = r["left_top"]["x"] + 1, r["left_top"]["y"] + 1
+    try:
+        _stored_plan_in_three_calls(h, tmp_path, x0, y0, asyncio)
+    finally:
+        end_any_run(h)
+        remove_area(h, x0, y0)
+
+
+def _stored_plan_in_three_calls(h, tmp_path, x0, y0, asyncio):
+    plan = stored_plan(x0, y0)
+    teleport(h, x0 - 3, y0 + 6)
+    stock(h, transport_belt=30, wooden_chest=10)                   # part 1: 40 entities
+    start_run(h)
+    settings, client, game, Run, build_server = companion(h, tmp_path)
+    measured = {}
+
+    async def main():
+        await client.connect()
+        setup = await game.setup(lineage_id="ingame0123456789abcdef")
+        run = Run.create(settings.runs_dir, "ingame", "test", setup, {})
+        server = build_server(game, run, settings)
+
+        async def call(tool, args):
+            res = await server.dispatch(tool, args)
+            print(tool, {k: v for k, v in res.items() if k != "game_events"})
+            return res
+
+        r = await call("plan_save", {"name": "test-block", "plan": plan})
+        assert r["status"] == "ok" and r["summary"]["entities"] == 120, r
+        assert set(r["check"]["counts"]) == {"no_power"}, r["check"]   # no poles: fine here
+        bill = await call("plan_bill", {"plan_name": "test-block"})
+        assert bill["items"] == {"assembling-machine-1": 10, "transport-belt": 30,
+                                 "wooden-chest": 80}
+        assert bill["short"] == {"assembling-machine-1": 10, "wooden-chest": 70}
+        # call 1: the belt line and 10 chests
+        r1 = await call("build_plan", {"plan_name": "test-block", "why": "part 1"})
+        assert r1["status"] == "finished", r1
+        assert r1["report"]["progress"]["built"] == 40 and r1["report"]["built_now"] == 40
+        assert r1["report"]["next_missing"] == {"wooden-chest": 70, "assembling-machine-1": 10}
+        measured["call1"] = {k: r1["report"].get(k) for k in ("walked", "ticks", "chunk")}
+        first = game.current_command_id
+        # call 2: interrupted (the player presses a key) after a few entities
+        await asyncio.to_thread(give_more, h, assembling_machine_1=10, wooden_chest=30)
+        task = asyncio.create_task(call("build_plan", {"plan_name": "test-block",
+                                                       "why": "part 2"}))
+        pressed = False
+        for _ in range(600):
+            await asyncio.sleep(0.03)
+            cid = game.current_command_id
+            if task.done():
+                break
+            if cid and cid != first:
+                s = await asyncio.to_thread(h.rcon, "ap_status", {"command_id": cid})
+                if s.get("ok") and len((s.get("report") or {}).get("built") or []) >= 8:
+                    await asyncio.to_thread(h.rcon, "dev_press_input", {})
+                    pressed = True
+                    break
+        r2 = await task
+        assert pressed, r2
+        assert (r2["status"], r2["reason"]) == ("interrupted", "take_back"), r2
+        built2 = r2["report"]["chunk"]["built"]
+        assert 8 <= built2 < 40, r2
+        measured["call2"] = {k: r2["report"].get(k) for k in ("walked", "ticks", "chunk",
+                                                             "progress")}
+        await client.close()
+        return run, setup["lineage_id"]
+
+    run, lineage = asyncio.run(main())
+    # a new session: the run is taken over again, part 3's items given; nothing is remembered
+    # but the world and the store (the same game, so the same lineage)
+    end_any_run(h)
+    give_more(h, wooden_chest=40)
+    start_run(h)
+    settings, client, game, Run, build_server = companion(h, tmp_path, cap_s=2.0)
+
+    async def resume():
+        await client.connect()
+        setup = await game.setup(lineage_id="another-proposal-0000")
+        assert setup["lineage_id"] == lineage
+        server = build_server(game, run, settings)
+        r3 = await server.dispatch("build_plan", {"plan_name": "test-block", "why": "the rest"})
+        yields = 0
+        while r3["status"] == "yielded":                           # the 2 s cap
+            yields += 1
+            r3 = await server.dispatch("continue_command", {"why": "go on"})
+        print("call3", r3, "yields", yields)
+        assert r3["status"] == "finished", r3
+        assert r3["report"]["progress"] == {"total": 120, "built": 120, "left": 0,
+                                            "recipes_missing": 0, "done": True}
+        measured["call3"] = {"yields": yields, **{k: r3["report"].get(k)
+                                                  for k in ("walked", "ticks", "chunk")}}
+        again = await server.dispatch("build_plan", {"plan_name": "test-block", "why": "x"})
+        assert again["status"] == "finished" and again["report"]["progress"]["done"] is True
+        world = await game.tiles(x0 - 2, y0 - 2, x0 + 34, y0 + 14)
+        await client.close()
+        return world
+
+    world = asyncio.run(resume())
+    print("measured", measured)
+    mine = [e for e in world["entities"] if not e.get("force") and e["type"] != "character"]
+    names = {}
+    for e in mine:
+        names[e["name"]] = names.get(e["name"], 0) + 1
+    assert names == {"assembling-machine-1": 10, "transport-belt": 30, "wooden-chest": 80}
+    assert all(e.get("recipe") == "iron-gear-wheel" for e in mine
+               if e["name"] == "assembling-machine-1")
+    assert all(e.get("direction") == "east" for e in mine if e["name"] == "transport-belt")
+    # every item given went into exactly one building: nothing placed twice
+    assert inventory(h) == {}
+
+
+def test_plan_sent_again_is_skipped_and_a_missing_recipe_is_set(h):
+    teleport(h, 0, 0)
+    r = h.rcon("dev_find", {"what": "clear_area", "w": 12, "h": 6})
+    assert r.get("left_top"), r
+    x0, y0 = r["left_top"]["x"] + 1, r["left_top"]["y"] + 1
+    teleport(h, x0 - 2, y0 + 1)
+    stock(h, assembling_machine_1=2, wooden_chest=3)
+    start_run(h)
+    ents = [{"name": "assembling-machine-1", "x": x0 + 1.5, "y": y0 + 1.5},
+            {"name": "assembling-machine-1", "x": x0 + 4.5, "y": y0 + 1.5,
+             "recipe": "iron-gear-wheel"}] + \
+        [{"name": "wooden-chest", "x": x0 + 0.5 + i, "y": y0 + 3.5} for i in range(3)]
+    s = build(h, "S1", entities=ents)
+    assert s["status"] == "finished", s
+    assert [x["index"] for x in s["report"]["recipes_set"]] == [2]
+    # the same plan again, now with a recipe for the first machine: nothing placed, the
+    # recipe set, the rest skipped
+    ents[0]["recipe"] = "iron-gear-wheel"
+    tick = poll(h)["tick"]
+    s = build(h, "S2", entities=ents)
+    print("again", s["report"])
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert not r["built"] and sorted(x["index"] for x in r["skipped"]) == [2, 3, 4, 5]
+    assert [x["index"] for x in r["recipes_set"]] == [1]
+    assert inventory(h) == {}
+    assert poll(h)["tick"] - tick <= 2                            # no walking, one step
+    machines = [e for e in at(h, x0 + 1.5, y0 + 1.5, 0.3) if e["name"] == "assembling-machine-1"]
+    assert len(machines) == 1
+    h.built.extend(x["unit_number"] for x in r["skipped"])
+    h.built.append(r["recipes_set"][0]["unit_number"])
+    # skip_built false: the first entry is placed again -> refused, nothing changes
+    stock(h, wooden_chest=1)
+    s = build(h, "S3", entities=ents[2:3], skip_built=False)
+    assert (s["status"], s["reason"]) == ("blocked", "cannot_place"), s
+    assert inventory(h) == {"wooden-chest": 1}

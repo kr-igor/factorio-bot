@@ -149,8 +149,24 @@ bridge.register("ap_end", function(args)
   return {}
 end)
 
+-- ap_setup {lineage_id?}: the game's facts for the run's setup record, with its lineage id: the
+-- id of this game's line of saves. A fresh map has none; the first ap_setup gives one (the
+-- companion's random proposal: the game itself has no randomness a fresh map with the same seed
+-- would not repeat) and it is kept in storage, so every save of this game, checkpoints included,
+-- carries it and later ap_setups return it (a proposal then changes nothing). The companion keys
+-- Claude's own stored plans by it: a new fresh map starts with none. lineage_new: set just now.
 bridge.register("ap_setup", function(args)
-  return observe.setup()
+  local out = observe.setup()
+  local proposed = args.lineage_id
+  local fresh = false
+  if storage.lineage_id == nil and type(proposed) == "string" and
+     proposed:match("^[%w_-]+$") and #proposed >= 8 and #proposed <= 64 then
+    storage.lineage_id = proposed
+    fresh = true
+  end
+  out.lineage_id = storage.lineage_id
+  if fresh then out.lineage_new = true end
+  return out
 end)
 
 -- The run's player and character for observation commands; fails no_run / no_character.

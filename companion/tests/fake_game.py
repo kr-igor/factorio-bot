@@ -153,6 +153,7 @@ class FakeGame:
                                       "cliffs": {}, "entities": {}, "entities_total": 0,
                                       "obstacles_total": 0}
         self.saves: list[str] = []  # ap_save names
+        self.lineage_id: str | None = None  # the game's lineage id (ap_setup keeps the first)
         self.dump_calls = 0
         self.multiplayer = True
         self.acts: list[tuple[str, dict]] = []
@@ -402,11 +403,39 @@ class FakeGame:
         return {}
 
     def _cmd_setup(self, args: dict) -> dict:
-        return {"seed": self.seed,
-                "map_settings": {"seed": self.seed, "width": 0, "height": 0,
-                                 "autoplace_controls": {}},
-                "game_version": "2.0.77", "mod_version": "0.1.0",
-                "active_mods": dict(self.active_mods)}
+        out = {"seed": self.seed,
+               "map_settings": {"seed": self.seed, "width": 0, "height": 0,
+                                "autoplace_controls": {}},
+               "game_version": "2.0.77", "mod_version": "0.1.0",
+               "active_mods": dict(self.active_mods)}
+        # the game's lineage id: the first proposal is kept (a fresh map has none)
+        if self.lineage_id is None and isinstance(args.get("lineage_id"), str):
+            self.lineage_id = args["lineage_id"]
+            out["lineage_new"] = True
+        if self.lineage_id is not None:
+            out["lineage_id"] = self.lineage_id
+        return out
+
+    def world_tiles(self, area: dict) -> dict:
+        """ap_tiles from `entities` (tiles_fn can be set to this): the ones whose position is
+        in the area, in the mod's entity format."""
+        ents = []
+        for e in self.entities:
+            p = e.get("position") or {}
+            if not (_num(p.get("x")) and _num(p.get("y"))):
+                continue
+            if not (area["x1"] <= p["x"] < area["x2"] and area["y1"] <= p["y"] < area["y2"]):
+                continue
+            if e.get("type") in ("tree", "simple-entity", "resource"):
+                continue
+            d = {"name": e["name"], "type": e.get("type"), "x": p["x"], "y": p["y"]}
+            if e.get("direction", "north") != "north":
+                d["direction"] = e["direction"]
+            if e.get("recipe"):
+                d["recipe"] = e["recipe"]
+            ents.append(d)
+        return {"water": {}, "resources": {}, "obstacles": {}, "cliffs": {},
+                "entities": ents or {}, "entities_total": len(ents), "obstacles_total": 0}
 
     def _cmd_observe_self(self, args: dict) -> dict:
         return {"position": dict(self.position), "health": self.health, "alive": self.alive,
@@ -573,21 +602,48 @@ class FakeGame:
             rep.setdefault("path", {"player": 0, "fallback": n})
         elif kind == "build_plan" and isinstance(args.get("entities"), list):
             # every entity in list order (no snapping, no ordering, lines ignored); the items are
-            # the entities' names. Empty lists come back as {} as from the real game.
-            built = []
+            # the entities' names. skip_built (default true): an entity already there (name,
+            # position, direction) is skipped (its recipe set if it lacks it); partial: only
+            # what the inventory covers is built. A recipe is set on what is built. Empty lists
+            # come back as {} as from the real game.
+            built, skipped, recipes, remaining = [], [], [], []
             for i, e in enumerate(args["entities"], 1):
-                unit = max([x.get("unit_number", 0) for x in self.entities] + [100]) + 1
                 pos = {"x": e.get("x"), "y": e.get("y")}
                 direction = e.get("direction", "north")
-                self.entities.append({"unit_number": unit, "name": e.get("name"),
-                                      "type": "building", "position": pos,
-                                      "direction": direction})
+                there = next((x for x in self.entities if x.get("name") == e.get("name") and
+                              x.get("position") == pos and
+                              x.get("direction", "north") == direction), None)
+                if there is not None and args.get("skip_built", True):
+                    if e.get("recipe") and there.get("recipe") != e["recipe"]:
+                        there["recipe"] = e["recipe"]
+                        recipes.append({"index": i, "unit_number": there["unit_number"],
+                                        "recipe": e["recipe"]})
+                    else:
+                        skipped.append({"index": i, "name": e.get("name"),
+                                        "unit_number": there.get("unit_number")})
+                    continue
                 item = e.get("item") or e.get("name")
+                if args.get("partial") and self.inventory.get(item, 0) <= 0:
+                    remaining.append({"index": i, "name": e.get("name"), **pos})
+                    continue
+                unit = max([x.get("unit_number", 0) for x in self.entities] + [100]) + 1
+                ent = {"unit_number": unit, "name": e.get("name"), "type": "building",
+                       "position": pos, "direction": direction}
+                if e.get("recipe"):
+                    ent["recipe"] = e["recipe"]
+                    recipes.append({"index": i, "unit_number": unit, "recipe": e["recipe"]})
+                self.entities.append(ent)
                 self.inventory[item] = self.inventory.get(item, 0) - 1
                 built.append({"index": i, "name": e.get("name"), "position": pos,
                               "direction": direction, "unit_number": unit})
             rep = cmd["report"]
-            rep.setdefault("total", len(built))
+            rep.setdefault("total", len(args["entities"]))
+            if skipped:
+                rep.setdefault("skipped", skipped)
+            if recipes:
+                rep.setdefault("recipes_set", recipes)
+            if remaining:
+                rep.setdefault("remaining", remaining)
             rep.setdefault("built", built)
             rep.setdefault("order", [{"index": b["index"]} for b in built])
             rep.setdefault("remaining", {})

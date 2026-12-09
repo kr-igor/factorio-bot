@@ -52,6 +52,9 @@ async def test_takeover_starts_run_and_claude(daemon, fake_game, fake_claude, ds
     setup = json.loads((run.dir / "setup.json").read_text())
     assert setup["seed"] == fake_game.seed and setup["model"] is None
     assert setup["claude_code_version"] == "9.9.9" and len(setup["prompt_tools_sha256"]) == 64
+    # a fresh map took the companion's lineage proposal; the store is the lineage's
+    assert setup["lineage_id"] == fake_game.lineage_id and len(setup["lineage_id"]) == 32
+    assert run.plans_dir == dsettings.runs_dir / "lineages" / setup["lineage_id"] / "plans"
     await step_until(daemon, lambda: any(e["kind"] == "claude_init"
                                          for e in run.timeline_entries()))
     init = next(e for e in run.timeline_entries() if e["kind"] == "claude_init")

@@ -108,7 +108,11 @@
 --     character, then place.lua's start / tick for that one entity (item 4, or the player path),
 --     at most one entity per game tick, every check place's (can_place), made per entity. Its
 --     lines are planned by place_line's own planner (reads only); its item check reads the
---     character's main inventory (item_count) before anything is built.
+--     character's main inventory (item_count) before anything is built; skip_built only reads
+--     (find_entities_filtered for the force's own building at the planned spot). An entry's
+--     recipe is set by configure.lua's own start (item 9: its reach, recipe and room checks, its
+--     set_recipe), right after that entity is placed or, for one already built, once the
+--     character has walked within reach of it.
 -- 15. actions/wait.lua writes nothing at all: the runner unpauses the game for it (item 3) and it
 --     only reads, once per tick, what it watches (the character's item count, a building's
 --     output count or status, a technology's researched flag). The character is left as it is
@@ -153,7 +157,8 @@
 --     lines, products_finished), electric networks (flow_last_tick, network statistics), chunk
 --     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
 --     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
---     and destroyed), the devtools mod (test-only, never active in a player's run). Changes
+--     and destroyed), ap_setup's lineage id (kept in the mod's own storage, as storage.run;
+--     not the world), the devtools mod (test-only, never active in a player's run). Changes
 --     nothing in the world. Read-only, but restricted to what the player could see: every
 --     observation that reveals world content other than the force's own buildings (scan,
 --     tiles, pollution and its spawners, entity, events' pollution_at_spawner) keeps only what

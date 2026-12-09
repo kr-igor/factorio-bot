@@ -45,6 +45,7 @@ import contextlib
 import json
 import logging
 import socket
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -286,7 +287,9 @@ class Daemon:
 
     async def _start_run(self, run_id: str, objective: str) -> None:
         try:
-            setup = await self.game.setup()
+            # the game's lineage id: kept by the game once set (its saves carry it); a fresh
+            # map takes this random proposal (Claude's stored plans are keyed by it)
+            setup = await self.game.setup(lineage_id=uuid.uuid4().hex)
         except (GameError, RconUnavailable) as e:
             log.error("ap_setup failed for run %s: %s; will retry", run_id, e)
             return

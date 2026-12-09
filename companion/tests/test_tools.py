@@ -20,7 +20,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "pl
              "continue_command", "cancel",
              "notes_read", "notes_write", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
-             "route"}
+             "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill"}
 
 
 def _tool_calls(run):
@@ -353,7 +353,7 @@ async def test_place_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     schema = listed["place"].input_schema
     assert set(schema["required"]) == {"item", "x", "y", "why"}
-    assert set(schema["properties"]) == {"item", "x", "y", "why", "direction", "entity"}
+    assert set(schema["properties"]) == {"item", "x", "y", "why", "direction", "entity", "type"}
     assert "reach" in listed["place"].description
     pickup = listed["pickup"].input_schema
     assert pickup["required"] == ["why"]
@@ -516,7 +516,8 @@ async def test_build_plan_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     schema = listed["build_plan"].input_schema
     assert set(schema["required"]) == {"why"}
-    assert set(schema["properties"]) == {"why", "entities", "lines", "partial"}
+    assert set(schema["properties"]) == {"why", "entities", "lines", "partial", "skip_built",
+                                         "plan_name"}
     assert schema["additionalProperties"] is False
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d

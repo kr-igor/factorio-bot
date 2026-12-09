@@ -742,6 +742,19 @@ def test_tiles_water_resources_obstacles_cliffs_entities_as_rectangles(srt):
     assert r["entities_total"] == 3 and r["obstacles_total"] == 2 and "truncated" not in r
 
 
+def test_tiles_lists_an_assemblers_recipe(srt):
+    rt = srt
+    rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=4.5, y=4.5,
+                  unit_number=90, half=1.2, recipe="iron-gear-wheel")
+    rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=8.5, y=4.5,
+                  unit_number=91, half=1.2)
+    r = rt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 16, "y2": 16})
+    assert r["entities"] == [
+        {"name": "assembling-machine-1", "type": "assembling-machine", "x": 4.5, "y": 4.5,
+         "recipe": "iron-gear-wheel"},
+        {"name": "assembling-machine-1", "type": "assembling-machine", "x": 8.5, "y": 4.5}]
+
+
 def test_tiles_in_a_forest_are_cut_to_8_kb_and_say_so(srt):
     rt = srt
     for x in range(64):

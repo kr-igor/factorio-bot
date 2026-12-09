@@ -326,8 +326,29 @@ handlers.dev_find = function(args)
       end
     end
     return {ok = false, error = "no_open_ground"}
+  elseif args.what == "clear_area" then
+    -- {w, h}: the nearest w x h tile rectangle (left_top a tile corner, searched in steps of 8
+    -- around the character) with no entity on it but resources and the character, and no water.
+    local w, h = tonumber(args.w) or 16, tonumber(args.h) or 16
+    for ring = 0, 16 do
+      for dx = -ring, ring do
+        for dy = -ring, ring do
+          if math.max(math.abs(dx), math.abs(dy)) == ring then
+            local x0, y0 = math.floor(p.x) + dx * 8, math.floor(p.y) + dy * 8
+            local area = {{x0, y0}, {x0 + w, y0 + h}}
+            if s.count_entities_filtered{area = area, type = {"resource", "character"},
+                                         invert = true} == 0 and
+               s.count_tiles_filtered{area = area, collision_mask = "water_tile"} == 0 then
+              return {left_top = {x = x0, y = y0}, w = w, h = h}
+            end
+          end
+        end
+      end
+    end
+    return {ok = false, error = "no_clear_area"}
   end
-  return {ok = false, error = "bad_args", detail = "what must be trees, water, open, shore_line or ore_area"}
+  return {ok = false, error = "bad_args",
+          detail = "what must be trees, water, open, shore_line, ore_area or clear_area"}
 end
 
 -- {name, positions = [{x, y}, ...]}: create obstacle entities (force player). Returns unit_numbers.

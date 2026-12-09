@@ -95,8 +95,11 @@ class GameClient:
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})
 
-    async def setup(self) -> dict:
-        return await self._call(protocol.SETUP, {})
+    async def setup(self, lineage_id: str | None = None) -> dict:
+        """ap_setup. `lineage_id`: a proposal the mod keeps only if this game has none yet (a
+        fresh map); the reply's lineage_id is the game's own (see control.lua's ap_setup)."""
+        return await self._call(protocol.SETUP, {} if lineage_id is None
+                                else {"lineage_id": lineage_id})
 
     async def observe_self(self) -> dict:
         return _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")

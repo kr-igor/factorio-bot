@@ -1,6 +1,6 @@
--- build_plan {entities = [{name, x, y, direction?, item?, type?}], lines? = [{item, from, to,
--- direction?, underground?}], partial? = false}: build a whole layout by hand, one entity per
--- game tick, walking between them as needed.
+-- build_plan {entities = [{name, x, y, direction?, item?, type?, recipe?}], lines? = [{item, from,
+-- to, direction?, underground?}], partial? = false, skip_built? = true}: build a whole layout by
+-- hand, one entity per game tick, walking between them as needed.
 --
 -- Entries. Every entity entry is checked first: `name` an entity some item places, `item` (default:
 -- the first item that places it) an item that places `name`, x / y numbers, direction north / east
@@ -14,6 +14,25 @@
 -- stays a plain pipe as it would beside a built one. Line entries are named "lines[2] tile 4"
 -- (tile = their place in that line's expanded list). At most MAX_ENTRIES (300) entries in all,
 -- after expansion (each line also at most place_line's 200 positions).
+--
+-- Already built (skip_built, default true): an entry whose entity already stands in the world
+-- exactly as planned (same name, the snapped position, the direction where the entity has one
+-- that matters (DIRECTED below), an underground belt's end) and belongs to the character's force
+-- is not built again: it is reported in `skipped` {index | line + tile, name, unit_number} and
+-- needs no item. With skip_built = false such an entry is built as any other (and place refuses
+-- it: cannot_place). So a plan sent again after a crash, a yield or an interrupt builds only what
+-- is missing; nothing is placed twice.
+--
+-- Recipes: `recipe` (assembling machines only; checked up front: a recipe the game knows, on an
+-- assembling machine) is set right after the entity is placed, in the same tick, through
+-- configure.lua's own path (configure.start with {unit_number, recipe}: reach, the force's
+-- recipe, the machine's categories; honesty.lua's audit list, item 9). Reported in
+-- `recipes_set` {index | line + tile, unit_number, recipe}; a recipe configure refuses
+-- (recipe_unavailable: not researched yet, ...) does not stop the build: the building stays
+-- and the refusal is listed in `recipes_failed` {.., recipe, reason, detail}. An entry already
+-- built (skip_built) whose machine has another recipe (or none) is not skipped but
+-- configured: the character walks within reach of it as for a build, and configure sets the
+-- recipe (no item needed).
 --
 -- Underground belts: `type` "input" | "output" says which end of a pair an entry is; `direction`
 -- is the way items travel for both ends (measured 2.1.25). An underground belt without a type gets
@@ -61,13 +80,14 @@
 -- position, reason, detail}, detail?, need / have ({item = n}), missing_items? ({item = short}),
 -- lines = [{item, entity, total, spacing?, segments?}], walked (tiles), walks = [{to,
 -- distance_walked, status, reason?}], path = {player = n, fallback = n}, picked_up?,
--- left_on_ground?, ticks}.
+-- left_on_ground?, skipped?, recipes_set?, recipes_failed?, ticks}.
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
 local walk = require("scripts.actions.walk")
 local place = require("scripts.actions.place")
 local place_line = require("scripts.actions.place_line")
+local configure = require("scripts.actions.configure")
 
 local build_plan = {interrupt_on = {"damaged"}}
 
@@ -77,6 +97,14 @@ local WALK_TOLERANCE = 1
 local SIDES = {{x = 0, y = -1}, {x = 1, y = 0}, {x = 0, y = 1}, {x = -1, y = 0}}
 
 local DIRECTIONS = {"north", "east", "south", "west"}
+
+-- Entity types whose direction is part of "built as planned" (skip_built). Others (chests,
+-- furnaces, poles, pipes, assemblers without fluid boxes ...) are the same building whatever
+-- direction a plan gives them. The companion (planning/plans.py) uses the same list.
+local DIRECTED = {["transport-belt"] = true, ["underground-belt"] = true, splitter = true,
+                  inserter = true, ["mining-drill"] = true, ["offshore-pump"] = true,
+                  boiler = true, generator = true, ["pipe-to-ground"] = true, pump = true,
+                  ["storage-tank"] = true, loader = true, ["loader-1x1"] = true}
 
 local function lookup(kind, name)
   local ok, p = pcall(function() return prototypes[kind][name] end)
@@ -178,8 +206,17 @@ local function parse_entity(i, e)
       return nil, where .. "type (input / output) is for underground belts, not " .. e.name
     end
   end
+  if e.recipe ~= nil then
+    if type(e.recipe) ~= "string" or lookup("recipe", e.recipe) == nil then
+      return nil, where .. "unknown recipe " .. tostring(e.recipe)
+    end
+    if proto.type ~= "assembling-machine" then
+      return nil, where .. "recipe is for assembling machines, not " .. e.name .. " (type " ..
+                  proto.type .. ")"
+    end
+  end
   return {index = i, name = e.name, item = item, x = e.x, y = e.y, direction = e.direction,
-          type = e.type}
+          type = e.type, recipe = e.recipe}
 end
 
 local VECTORS = {north = {0, -1}, east = {1, 0}, south = {0, 1}, west = {-1, 0}}
@@ -251,6 +288,9 @@ end
 local function parse(ctx, args)
   if args.partial ~= nil and type(args.partial) ~= "boolean" then
     return nil, "partial must be true or false"
+  end
+  if args.skip_built ~= nil and type(args.skip_built) ~= "boolean" then
+    return nil, "skip_built must be true or false"
   end
   local ents, why = list_of(args.entities, "entities")
   if ents == nil then return nil, why end
@@ -331,7 +371,40 @@ local function parse(ctx, args)
     end
   end
   return {entries = entries, lines = summaries, footprint = owner,
-          partial = args.partial == true}
+          partial = args.partial == true, skip_built = args.skip_built ~= false}
+end
+
+local function direction_matters(proto)
+  if proto == nil then return false end
+  if DIRECTED[proto.type] then return true end
+  return proto.type == "assembling-machine" and holds_fluid(proto)
+end
+
+local function recipe_of(w)
+  local ok, r = pcall(function() return w.get_recipe() end)
+  if ok and r ~= nil then return r.name end
+  return nil
+end
+
+-- The character's entity standing exactly where entry e is planned (skip_built), or nil. Reads
+-- only (the force's own buildings: always the character's to see).
+local function existing(ctx, e)
+  local c = ctx.character
+  local ok, list = pcall(function()
+    return c.surface.find_entities_filtered{position = {x = e.x, y = e.y}, radius = 0.5,
+                                            name = e.name, force = c.force}
+  end)
+  if not ok or list == nil then return nil end
+  local proto = lookup("entity", e.name)
+  local dir = defines.direction[e.direction or "north"]
+  for _, w in pairs(list) do
+    if w.valid and math.abs(w.position.x - e.x) < 0.01 and math.abs(w.position.y - e.y) < 0.01
+       and (not direction_matters(proto) or w.direction == dir)
+       and (e.type == nil or w.belt_to_ground_type == e.type) then
+      return w
+    end
+  end
+  return nil
 end
 
 -- Greedy nearest neighbour from `from` over `list`; ties keep plan order.
@@ -386,6 +459,10 @@ end
 
 local function needs_walk(ctx, e)
   local c = ctx.character
+  if e.existing ~= nil then
+    if not e.existing.valid then return false end -- configure says the building is gone
+    return not honesty.reach_entity(c, e.existing)
+  end
   local dir = defines.direction[e.direction or "north"]
   local ok = honesty.reach_build(c, e.name, e, dir)
   return not ok or honesty.in_the_way(c, e.name, e, dir)
@@ -489,6 +566,37 @@ local function finished(ctx)
   return {status = "finished"}
 end
 
+-- Set entry e's recipe on the building `b` (just placed, or already standing: {unit_number} or
+-- the entity) through configure.lua's own path: its checks (reach, the force's recipe, the
+-- machine's categories, room for what comes back) and its audited set_recipe (item 9).
+-- Recorded in recipes_set / recipes_failed; never stops the build.
+local function apply_recipe(ctx, e, b)
+  local slot = ctx.slot
+  local entry = {index = e.index, line = e.line, tile = e.tile, recipe = e.recipe}
+  if b.valid == false then
+    entry.reason, entry.detail = "target_gone", "the building is gone"
+    slot.recipes_failed[#slot.recipes_failed + 1] = entry
+    return
+  end
+  local unit = b.unit_number
+  entry.unit_number = unit
+  local cctx = sub(ctx, {})
+  local ok, res = pcall(configure.start, cctx, {unit_number = unit, recipe = e.recipe})
+  local rep = cctx.slot.report or {}
+  if ok and res and res.status == "finished" then
+    slot.recipes_set[#slot.recipes_set + 1] = entry
+    return
+  end
+  if not ok then
+    entry.reason, entry.detail = "internal_error", tostring(res)
+  elseif res and res.error then
+    entry.reason, entry.detail = res.error, tostring(res.detail)
+  else
+    entry.reason, entry.detail = res and res.reason or "unknown", rep.detail
+  end
+  slot.recipes_failed[#slot.recipes_failed + 1] = entry
+end
+
 -- Build the next entry, or start walking to it, or finish.
 step = function(ctx)
   local slot = ctx.slot
@@ -507,6 +615,12 @@ step = function(ctx)
     slot.walked_for = i
     slot.stances = stances(ctx, e)
     return start_walk(ctx, 1)
+  end
+  if e.existing ~= nil then
+    apply_recipe(ctx, e, e.existing)
+    slot.next = i + 1
+    if slot.next > #slot.order then return finished(ctx) end
+    return nil
   end
   local pctx = sub(ctx, {})
   local res = place.start(pctx, {item = e.item, entity = e.name, x = e.x, y = e.y,
@@ -529,6 +643,7 @@ step = function(ctx)
   slot.built[#slot.built + 1] = {index = e.index, line = e.line, tile = e.tile, name = b.name,
                                  position = b.position, direction = b.direction,
                                  unit_number = b.unit_number, type = b.type}
+  if e.recipe ~= nil then apply_recipe(ctx, e, b) end
   slot.next = i + 1
   if slot.next > #slot.order then return finished(ctx) end
   return nil -- one entity per tick: the next tick builds the next
@@ -541,15 +656,31 @@ function build_plan.start(ctx, args)
   slot.lines, slot.footprint, slot.total = plan.lines, plan.footprint, #plan.entries
   slot.next, slot.built, slot.walks, slot.walked = 1, {}, {}, 0
   slot.path = {player = 0, fallback = 0}
+  slot.skipped, slot.recipes_set, slot.recipes_failed = {}, {}, {}
+  -- already built as planned: skipped (or only configured, for a recipe it lacks)
+  local to_place, to_configure = {}, {}
+  for _, e in ipairs(plan.entries) do
+    local w = plan.skip_built and existing(ctx, e) or nil
+    if w == nil then
+      to_place[#to_place + 1] = e
+    elseif e.recipe ~= nil and recipe_of(w) ~= e.recipe then
+      e.existing = w
+      to_configure[#to_configure + 1] = e
+    else
+      slot.skipped[#slot.skipped + 1] = {index = e.index, line = e.line, tile = e.tile,
+                                         name = e.name, unit_number = w.unit_number}
+    end
+  end
   -- items, given out in plan order
   local need, have, left = {}, {}, {}
-  for _, e in ipairs(plan.entries) do need[e.item] = (need[e.item] or 0) + 1 end
+  for _, e in ipairs(to_place) do need[e.item] = (need[e.item] or 0) + 1 end
   for it, _ in pairs(need) do
     have[it] = honesty.item_count(ctx.character, it)
     left[it] = have[it]
   end
   local affordable, unaffordable, missing = {}, {}, {}
-  for _, e in ipairs(plan.entries) do
+  for _, e in ipairs(to_configure) do affordable[#affordable + 1] = e end
+  for _, e in ipairs(to_place) do
     if left[e.item] > 0 then
       left[e.item] = left[e.item] - 1
       affordable[#affordable + 1] = e
@@ -561,7 +692,10 @@ function build_plan.start(ctx, args)
   slot.need, slot.have = need, have
   if #unaffordable > 0 then slot.missing_items = missing end
   if #unaffordable > 0 and not plan.partial then
-    slot.order, slot.unaffordable = nearest_order(plan.entries, ctx.character.position), {}
+    local all = {}
+    for _, e in ipairs(to_configure) do all[#all + 1] = e end
+    for _, e in ipairs(to_place) do all[#all + 1] = e end
+    slot.order, slot.unaffordable = nearest_order(all, ctx.character.position), {}
     local short = {}
     for it, n in pairs(missing) do
       short[#short + 1] = string.format("%d more %s (needs %d, you hold %d)", n, it, need[it],
@@ -611,6 +745,9 @@ function build_plan.report(ctx)
              missing_items = slot.missing_items, lines = slot.lines, walked = round(walked),
              walks = slot.walks, path = slot.path, picked_up = slot.picked_up,
              left_on_ground = slot.left_on_ground}
+  if slot.skipped and #slot.skipped > 0 then r.skipped = slot.skipped end
+  if slot.recipes_set and #slot.recipes_set > 0 then r.recipes_set = slot.recipes_set end
+  if slot.recipes_failed and #slot.recipes_failed > 0 then r.recipes_failed = slot.recipes_failed end
   if slot.failed then r.detail = slot.failed.detail end
   return r
 end

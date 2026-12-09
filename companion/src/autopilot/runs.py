@@ -8,6 +8,14 @@ here, contains the player's account email.
 Files: setup.json (the mod's ap_setup merged with Claude metadata, plus run_id, objective,
 started_at, dir_name and, when the mod reported active_mods, extra_mods), timeline.jsonl,
 notes.md.
+
+Claude's stored plans (planning/plans.py) are kept per game lineage, not per run: setup.json's
+`lineage_id` is the game's own id (created with the fresh map by the first ap_setup, kept in the
+game's storage, so every checkpoint save of that game carries it). The store lives in
+`<runs_dir>/lineages/<lineage_id>/plans/`: a run continuing that game (a resume, or a new run
+from one of its saves) sees the plans; a new fresh map has a new id and an empty store; nothing
+is ever put there but what Claude saved in that game. A run without a lineage id (a mod too old
+to give one) keeps its plans in its own directory (`<run>/plans/`), seen by no other run.
 """
 from __future__ import annotations
 
@@ -25,6 +33,7 @@ log = logging.getLogger(__name__)
 TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails", "recycler"})  # built-in in 2.1
 OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
+LINEAGES_DIR, PLANS_DIR = "lineages", "plans"
 _MAX_SUFFIX = 100
 
 
@@ -68,6 +77,23 @@ class Run:
     @property
     def objective(self) -> str:
         return self.setup["objective"]
+
+    @property
+    def lineage_id(self) -> str | None:
+        """The game's lineage id from setup.json, if it is a safe directory name."""
+        lid = self.setup.get("lineage_id")
+        if isinstance(lid, str) and 8 <= len(lid) <= 64 and \
+                all(c.isascii() and (c.isalnum() or c in "-_") for c in lid):
+            return lid
+        return None
+
+    @property
+    def plans_dir(self) -> Path:
+        """Where this run's game keeps Claude's stored plans (see the module docstring)."""
+        lid = self.lineage_id
+        if lid is None:
+            return self.dir / PLANS_DIR
+        return self.dir.parent / LINEAGES_DIR / lid / PLANS_DIR
 
     @property
     def notes_path(self) -> Path:

@@ -1578,7 +1578,7 @@ local TILES_SKIP = {character = true, corpse = true, ["character-corpse"] = true
 --   obstacles: {name = [[x, y], ...]} trees and rocks (tile of their position);
 --   cliffs:    [{x, y, orientation}];
 --   entities:  [{name, type, x, y, direction?, belt_to_ground_type? (underground belts: input /
---              output), force?}] everything else (force only when not
+--              output), recipe? (assembling machines with one), force?}] everything else (force only when not
 --              `force`), sorted by y, x. An entity whose box reaches into the area is listed, so
 --              neighbouring areas may both list it.
 --   uncharted_chunks / uncharted: how many chunks touching the area the force has not charted,
@@ -1628,6 +1628,9 @@ function observe.tiles(force, surface, area)
         if dir and dir ~= "north" then d.direction = dir end  -- audit: R
         if t == "underground-belt" then
           d.belt_to_ground_type = get(function() return e.belt_to_ground_type end)
+        elseif t == "assembling-machine" then
+          local r = get(function() return e.get_recipe() end)
+          if r ~= nil then d.recipe = r.name end
         end
         if e.force and not (e.force == force or name_of(e.force) == name_of(force)) then
           d.force = name_of(e.force)

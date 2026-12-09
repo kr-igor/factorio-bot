@@ -31,8 +31,8 @@ from pydantic import Field
 
 from autopilot import protocol
 from autopilot.config import Settings
-from autopilot.game import GameClient, _lists, error_result
-from autopilot.planning import flow, geometry, rates, route, validate
+from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
+from autopilot.planning import flow, geometry, plans, rates, route, validate
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -48,7 +48,8 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
-                  "plan_footprint", "plan_check", "plan_rates", "route")
+                  "plan_footprint", "plan_check", "plan_rates", "route", "plan_save", "plan_show",
+                  "plan_list", "plan_delete", "plan_bill")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -81,7 +82,10 @@ ENTITY_STATUS_RE = re.compile(r"^[a-z][a-z_]*$")
 DATA_KINDS = ("recipe", "item", "entity", "technology")
 PRODUCTION_SECONDS = (60, 600, 3600)
 MAX_PRODUCTION_NAMES = 20
-MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included
+MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included; an inline plan's cap
+MAX_STORED_ENTRIES = plans.MAX_STORED_ENTRIES  # a stored plan's (build_plan sends it in chunks)
+BUILT_LISTED = 30  # build_plan by name: built entries listed per call
+MAX_WORLD_BLOCKS = 100  # build_plan / plan_bill by name: ap_tiles blocks read around a plan
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
@@ -362,8 +366,11 @@ class FactorioServer(MCPServer):
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
             "plan_check": self._plan_check, "plan_rates": self._plan_rates,
-            "route": self._route,
+            "route": self._route, "plan_save": self._plan_save, "plan_show": self._plan_show,
+            "plan_list": self._plan_list, "plan_delete": self._plan_delete,
+            "plan_bill": self._plan_bill,
         }
+        self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self):
@@ -549,6 +556,11 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"entity must be an entity name (lowercase, dashes), "
                                f"got {entity!r}")
             game_args["entity"] = entity
+        if _given(args, "type"):
+            if args["type"] not in UG_TYPES:
+                raise ArgError("bad_args", f"type must be input or output (an underground belt's "
+                               f"end), got {args['type']!r}")
+            game_args["type"] = args["type"]
         return self._action_result(await self.game.run_command(
             protocol.PLACE, game_args, **self._wait_kwargs()))
 
@@ -562,6 +574,13 @@ class FactorioServer(MCPServer):
         return result
 
     async def _build_plan(self, args: dict) -> dict:
+        if _given(args, "plan_name"):
+            extra = sorted(k for k in ("entities", "lines", "partial", "skip_built")
+                           if _given(args, k))
+            if extra:
+                raise ArgError("bad_args", f"plan_name builds a stored plan: leave out "
+                               f"{', '.join(extra)}")
+            return await self._build_stored(args["plan_name"])
         game_args: dict[str, Any] = {}
         entities = args.get("entities")
         lines = args.get("lines")
@@ -569,7 +588,8 @@ class FactorioServer(MCPServer):
             if not isinstance(entities, list):
                 raise ArgError("bad_args", f"entities must be a list of {{name, x, y, "
                                f"direction?}} objects, got {entities!r}")
-            game_args["entities"] = [_plan_entity(i, e) for i, e in enumerate(entities, 1)]
+            game_args["entities"] = [_plan_entity(i, e, PLANNING_ENTITY_KEYS)
+                                     for i, e in enumerate(entities, 1)]
         if lines is not None:
             if not isinstance(lines, list):
                 raise ArgError("bad_args", f"lines must be a list of {{item, from, to}} objects, "
@@ -597,6 +617,12 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"partial must be true or false, got "
                                f"{args['partial']!r}")
             game_args["partial"] = args["partial"]
+        if _given(args, "skip_built"):
+            if not isinstance(args["skip_built"], bool):
+                raise ArgError("bad_args", f"skip_built must be true or false, got "
+                               f"{args['skip_built']!r}")
+            game_args["skip_built"] = args["skip_built"]
+        self._chunk = None
         result = self._action_result(await self.game.run_command(
             protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
         report = result.get("report")
@@ -798,8 +824,12 @@ class FactorioServer(MCPServer):
 
     async def _continue_command(self, args: dict) -> dict:
         command_id = self._current_command()
-        return self._action_result(await self.game.continue_command(
+        result = self._action_result(await self.game.continue_command(
             command_id, **self._wait_kwargs()))
+        chunk = self._chunk
+        if chunk is not None and chunk["command_id"] == command_id:
+            return await self._chunk_result(chunk, result)
+        return result
 
     async def _cancel(self, args: dict) -> dict:
         return self._action_result(await self.game.cancel(self._current_command()))
@@ -901,7 +931,7 @@ class FactorioServer(MCPServer):
         return {"status": "ok", **result}
 
     @staticmethod
-    def _plan_arg(args: dict) -> dict:
+    def _plan_arg(args: dict, cap: int = MAX_PLAN_ENTITIES) -> dict:
         """A plan {entities?, lines?} in build_plan's format, checked as build_plan checks it."""
         plan = args.get("plan")
         if not isinstance(plan, dict) or not plan or set(plan) - {"entities", "lines"}:
@@ -929,9 +959,309 @@ class FactorioServer(MCPServer):
         n = len(out.get("entities", [])) + len(out.get("lines", []))
         if n == 0:
             raise ArgError("bad_args", "plan has no entities and no lines")
-        if n > MAX_PLAN_ENTITIES:
-            raise ArgError("bad_args", f"at most {MAX_PLAN_ENTITIES} entries in a plan, got {n}")
+        if n > cap:
+            raise ArgError("bad_args", f"at most {cap} entries in a plan, got {n}"
+                           + (": save big plans with save_as / plan_save and use plan_name"
+                              if cap == MAX_PLAN_ENTITIES else ""))
         return out
+
+    # -------------------------------------------------------------- the plan store
+
+    def _store(self) -> plans.PlanStore:
+        """Claude's stored plans for this game (its lineage: runs.Run.plans_dir)."""
+        return plans.PlanStore(self.run_record.plans_dir)
+
+    @staticmethod
+    def _name_arg(args: dict, key: str) -> str:
+        try:
+            return plans.PlanStore.check_name(args.get(key))
+        except ValueError as e:
+            raise ArgError("bad_args", f"{key}: {e}") from None
+
+    def _load(self, name: str) -> dict:
+        try:
+            return self._store().load(name)
+        except KeyError:
+            known = self._store().names()
+            raise ArgError("no_such_plan", f"no stored plan named {name!r}" + (
+                f" (yours: {', '.join(known[:30])})" if known else
+                " (none stored in this game yet: plan_save one)")) from None
+
+    def _plan_source(self, args: dict, key: str = "plan", name_key: str = "plan_name"
+                     ) -> tuple[dict, str | None]:
+        """`plan` given inline (at most MAX_PLAN_ENTITIES entries) or `plan_name`, a stored
+        plan (at most MAX_STORED_ENTRIES): exactly one."""
+        has_plan, has_name = _given(args, key), _given(args, name_key)
+        if has_plan == has_name:
+            raise ArgError("bad_args", f"give {key} (inline) or {name_key} (a stored plan), "
+                           "exactly one")
+        if has_plan:
+            return self._plan_arg({"plan": args[key]}), None
+        name = self._name_arg(args, name_key)
+        rec = self._load(name)
+        try:
+            return self._plan_arg({"plan": rec["plan"]}, MAX_STORED_ENTRIES), name
+        except ArgError as e:
+            raise ArgError(e.reason, f"stored plan {name}: {e.detail}") from None
+
+    async def _plan_world(self, gd: GameData, plan: dict) -> dict:
+        """The world around a plan of any size: ap_tiles for each TILES_SIDE block its entities
+        (and a 2-tile margin) reach into, merged."""
+        try:
+            parts = geometry._parts(gd, plan)
+        except (ValueError, KeyError, TypeError) as e:
+            raise ArgError("bad_args", str(e)) from None
+        blocks = sorted({((t[0] + dx) // TILES_SIDE, (t[1] + dy) // TILES_SIDE)
+                         for p in parts for t in p["tiles"] for dx in (-2, 2) for dy in (-2, 2)})
+        if len(blocks) > MAX_WORLD_BLOCKS:
+            raise ArgError("bad_args", f"the plan spreads over {len(blocks)} blocks of "
+                           f"{TILES_SIDE} x {TILES_SIDE} tiles; at most {MAX_WORLD_BLOCKS}: split "
+                           "it into smaller plans")
+        out: dict[str, Any] = {"water": {}, "resources": {}, "obstacles": {}, "cliffs": [],
+                               "entities": [], "uncharted": []}
+        seen: set = set()
+        for bx, by in blocks:
+            x1, y1 = bx * TILES_SIDE, by * TILES_SIDE
+            w = await self.game.tiles(x1, y1, x1 + TILES_SIDE, y1 + TILES_SIDE)
+            for k in ("water", "resources", "obstacles"):
+                for name, lst in (w.get(k) or {}).items():
+                    out[k].setdefault(name, []).extend(lst or [])
+            out["cliffs"].extend(w.get("cliffs") or [])
+            for ch in w.get("uncharted") or []:
+                if tuple(ch) not in seen:
+                    seen.add(tuple(ch))
+                    out["uncharted"].append(ch)
+            for e in w.get("entities") or []:
+                k = (e.get("name"), e.get("x"), e.get("y"))
+                if k not in seen:
+                    seen.add(k)
+                    out["entities"].append(e)
+            if w.get("truncated"):
+                out["truncated"] = True
+        out["uncharted_chunks"] = len(out["uncharted"])
+        return out
+
+    async def _save_plan(self, gd: GameData, name: str, plan: dict, check: dict | None = None,
+                         inputs: Any = None) -> dict:
+        """Store `plan` under `name` with its plan_check result (run here against the world
+        unless given) and summary; returns {saved, replaced, summary, check}."""
+        n = len(plan.get("entities", [])) + len(plan.get("lines", []))
+        if n > MAX_STORED_ENTRIES:
+            raise ArgError("bad_args", f"a stored plan holds at most {MAX_STORED_ENTRIES} "
+                           f"entries, this one {n}")
+        try:
+            info = plans.summary(gd, plan)
+        except (ValueError, KeyError, TypeError) as e:
+            raise ArgError("bad_args", str(e)) from None
+        if check is None:
+            try:
+                world = await self._plan_world(gd, plan)
+                check = validate.validate(gd, plan, world, inputs)
+            except ArgError as e:
+                check = {"ok": None, "skipped": e.detail}
+            except ValueError as e:
+                raise ArgError("bad_args", str(e)) from None
+        brief = plans.check_summary(check) if "skipped" not in check else check
+        store = self._store()
+        replaced = store.exists(name)
+        try:
+            store.save(name, {"plan": plan, "summary": info, "check": brief,
+                              "saved_tick": self.game.last_tick})
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        self.run_record.timeline.record("plan_saved", name=name, entries=n,
+                                        entities=info["entities"], check=brief)
+        return {"saved": name, "replaced": replaced, "summary": info, "check": check}
+
+    async def _plan_save(self, args: dict) -> dict:
+        name = self._name_arg(args, "name")
+        plan = self._plan_arg(args)
+        inputs = self._inputs_arg(args)
+        gd = await self.gamedata()
+        out = await self._save_plan(gd, name, plan, inputs=inputs)
+        return {"status": "ok", **out, "check": _fit(out["check"])
+                if "errors" in out["check"] else out["check"]}
+
+    async def _plan_show(self, args: dict) -> dict:
+        name = self._name_arg(args, "name")
+        rec = self._load(name)
+        summary_only = args.get("summary_only", False)
+        if not isinstance(summary_only, bool):
+            raise ArgError("bad_args", f"summary_only must be true or false, got "
+                           f"{summary_only!r}")
+        out: dict[str, Any] = {"status": "ok", "name": name, "summary": rec.get("summary"),
+                               "check": rec.get("check"), "saved_tick": rec.get("saved_tick")}
+        if summary_only:
+            return out
+        ents = rec["plan"].get("entities") or []
+        lines = rec["plan"].get("lines") or []
+        start = self._whole(args, "start", 1, max(1, len(ents)), 1)
+        shown: list = []
+        out["plan"] = {"lines": lines, "entities": shown}
+        out["entities_from"] = start
+        for e in ents[start - 1:]:
+            shown.append(e)
+            if len(dumps(out)) > RESULT_BYTES:
+                shown.pop()
+                break
+        if not shown and ents and start <= len(ents):
+            shown.append(ents[start - 1])  # always at least one
+        end = start + len(shown) - 1
+        out["entities_to"] = end
+        if end < len(ents):
+            out["more"] = f"entities {end + 1} to {len(ents)} not shown: plan_show with start " \
+                          f"{end + 1}"
+        return out
+
+    async def _plan_list(self, args: dict) -> dict:
+        store = self._store()
+        out = []
+        for name in store.names():
+            try:
+                rec = store.load(name)
+            except (KeyError, ValueError, OSError):
+                continue
+            info = rec.get("summary") or {}
+            out.append({"name": name, "entries": info.get("entries"),
+                        "entities": info.get("entities"), "bbox": info.get("bbox"),
+                        "ok": (rec.get("check") or {}).get("ok"),
+                        "saved_tick": rec.get("saved_tick")})
+        result: dict[str, Any] = {"status": "ok", "plans": out, "count": len(out)}
+        while len(dumps(result)) > RESULT_BYTES and result["plans"]:
+            result["plans"].pop()
+            result["listed"] = len(result["plans"])
+        return result
+
+    async def _plan_delete(self, args: dict) -> dict:
+        name = self._name_arg(args, "name")
+        if not self._store().delete(name):
+            self._load(name)  # raises no_such_plan with the names
+        self.run_record.timeline.record("plan_deleted", name=name)
+        return {"status": "ok", "deleted": name}
+
+    async def _plan_bill(self, args: dict) -> dict:
+        plan, name = self._plan_source(args)
+        have = args.get("have", True)
+        if not isinstance(have, bool):
+            raise ArgError("bad_args", f"have must be true or false, got {have!r}")
+        gd = await self.gamedata()
+        world = await self._plan_world(gd, plan)
+        inventory = None
+        if have:
+            inventory = (await self.game.observe_self()).get("inventory") or {}
+            if not isinstance(inventory, dict):
+                inventory = {}
+        try:
+            result = plans.bill(gd, plan, world, inventory)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if name:
+            result = {"plan_name": name, **result}
+        return {"status": "ok", **result}
+
+    # -------------------------------------------------------------- build_plan by name
+
+    async def _build_stored(self, name: Any) -> dict:
+        """build_plan {plan_name}: the next chunk of the stored plan (plans.next_chunk) as one
+        build_plan command (skip_built, partial), its report in the plan's own numbering and
+        the progress against the whole plan, read from the world again afterwards."""
+        name = self._name_arg({"plan_name": name}, "plan_name")
+        plan, _ = self._plan_source({"plan_name": name})
+        gd = await self.gamedata()
+        world = await self._plan_world(gd, plan)
+        me = await self.game.observe_self()
+        inventory = me.get("inventory") if isinstance(me.get("inventory"), dict) else {}
+        try:
+            chunk = plans.next_chunk(gd, plan, world, inventory, me.get("position") or {})
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        self._chunk = None
+        if not chunk["entities"] and not chunk["lines"]:
+            prog = chunk["progress"]
+            report = {"plan_name": name, "progress": prog, "units": chunk["units"],
+                      "next_missing": _capped_map(chunk["next_missing"])}
+            if prog["done"]:
+                report["detail"] = "every entry of the plan stands in the world as planned"
+                return {"status": "finished", "reason": None, "report": report,
+                        "events": [], "tick": self.game.last_tick}
+            report["detail"] = ("nothing left that your inventory covers: craft or fetch "
+                                "next_missing (plan_bill shows what that takes); nothing was "
+                                "built")
+            return {"status": "blocked", "reason": "no_item", "report": report, "events": [],
+                    "tick": self.game.last_tick}
+        game_args: dict[str, Any] = {"skip_built": True, "partial": True}
+        if chunk["entities"]:
+            game_args["entities"] = chunk["entities"]
+        if chunk["lines"]:
+            game_args["lines"] = chunk["lines"]
+        result = self._action_result(await self.game.run_command(
+            protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
+        if result.get("status") == "error":
+            return result
+        state = {"command_id": self.game.current_command_id, "plan_name": name, "plan": plan,
+                 "map": chunk["map"], "size": chunk["size"], "before": chunk["progress"],
+                 "units": chunk["units"]}
+        self._chunk = state
+        return await self._chunk_result(state, result)
+
+    async def _chunk_result(self, chunk: dict, result: dict) -> dict:
+        """A chunk command's result: refs in the plan's numbering, lists kept short, and (once
+        the command has ended) the progress against the whole plan read from the world."""
+        if result.get("status") == "error":
+            return result
+        rep = result.get("report") if isinstance(result.get("report"), dict) else {}
+        cmap = chunk["map"]
+        out: dict[str, Any] = {"plan_name": chunk["plan_name"],
+                               "chunk": {"sent": chunk["size"], "units": chunk["units"]["sent"]}}
+        for key in ("built", "skipped", "recipes_set", "recipes_failed", "remaining"):
+            lst = rep.get(key)
+            lst = lst if isinstance(lst, list) else []
+            out["chunk"][key] = len(lst)
+            if key == "built":  # brief: which entry, what, its unit_number (at most 30)
+                out[key] = [{k: v for k, v in plans.plan_ref(x, cmap).items()
+                             if k in ("index", "line", "tile", "name", "unit_number")}
+                            for x in lst[:BUILT_LISTED] if isinstance(x, dict)]
+                if len(lst) > BUILT_LISTED:
+                    out["built_listed"] = BUILT_LISTED
+            elif key == "recipes_failed":
+                out[key] = [plans.plan_ref(x, cmap) for x in lst if isinstance(x, dict)]
+        if isinstance(rep.get("failed"), dict):
+            out["failed"] = plans.plan_ref(rep["failed"], cmap)
+        for key in ("detail", "walked", "ticks", "missing_items", "picked_up", "left_on_ground"):
+            if rep.get(key) not in (None, {}, []):
+                out[key] = rep[key]
+        if result.get("status") != protocol.S_YIELDED:
+            self._chunk = None
+            try:
+                gd = await self.gamedata()
+                world = await self._plan_world(gd, chunk["plan"])
+                me = await self.game.observe_self()
+                inventory = me.get("inventory") if isinstance(me.get("inventory"), dict) else {}
+                after = plans.next_chunk(gd, chunk["plan"], world, inventory,
+                                         me.get("position") or {})
+            except (ValueError, ArgError, GameError, RconUnavailable) as e:
+                after = None
+                out["progress"] = None
+                out["progress_unread"] = f"the world could not be read after the command " \
+                                         f"({e}): plan_bill or build_plan again shows it"
+            if after is not None:
+                prog = after["progress"]
+                out["progress"] = prog
+                out["built_now"] = prog["built"] - chunk["before"]["built"]
+                if not prog["done"]:
+                    out["next_missing"] = _capped_map(after["next_missing"])
+                    out["next"] = ("call build_plan with this plan_name again to build the next "
+                                   "part" if after["entities"] or after["lines"] else
+                                   "what is left needs items you don't hold: next_missing")
+        else:
+            out["next"] = "continue_command to go on building this part"
+        for key in ("built", "recipes_failed"):
+            while len(dumps(out)) > RESULT_BYTES - 500 and out.get(key):
+                out[key].pop()
+                out[f"{key}_listed"] = len(out[key])
+        result = dict(result)
+        result["report"] = out
+        return result
 
     @staticmethod
     def _whole(args: dict, key: str, lo: int, hi: int, default: int | None = None) -> int:
@@ -945,13 +1275,28 @@ class FactorioServer(MCPServer):
                            f"got {v!r}")
         return int(v)
 
-    @staticmethod
-    def _plan_result(gd: GameData, plan: dict) -> dict:
+    def _save_as(self, args: dict) -> str | None:
+        return self._name_arg(args, "save_as") if _given(args, "save_as") else None
+
+    async def _plan_result(self, gd: GameData, plan: dict, save_as: str | None = None,
+                           check: dict | None = None) -> dict:
+        """A plan a tool made: inline ({plan, footprint}), or with save_as stored under that
+        name (with its plan_check result) and only a summary returned."""
         n = len(plan.get("entities", [])) + len(plan.get("lines", []))
-        if n > MAX_PLAN_ENTITIES:
-            raise ArgError("bad_args", f"the result would hold {n} entries, more than "
-                           f"{MAX_PLAN_ENTITIES} (build_plan's cap): make fewer copies")
-        return {"plan": plan, "footprint": geometry.area(gd, plan)}
+        if save_as is None:
+            if n > MAX_PLAN_ENTITIES:
+                raise ArgError("bad_args", f"the result would hold {n} entries, more than "
+                               f"{MAX_PLAN_ENTITIES} (an inline plan's cap): give save_as to "
+                               f"store it (up to {MAX_STORED_ENTRIES}), or make fewer copies")
+            out = {"plan": plan, "footprint": geometry.area(gd, plan)}
+            if len(dumps(out)) > RESULT_BYTES:
+                out["note"] = "a large plan: save_as stores it and returns a summary instead"
+            return out
+        saved = await self._save_plan(gd, save_as, plan, check)
+        c = saved["check"]
+        return {"saved": saved["saved"], "replaced": saved["replaced"],
+                "summary": saved["summary"],
+                "check": plans.check_summary(c) if "skipped" not in c else c}
 
     async def _where(self, args: dict) -> dict:
         name = args.get("name")
@@ -970,7 +1315,8 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", str(e)) from None
 
     async def _plan_transform(self, args: dict) -> dict:
-        plan = self._plan_arg(args)
+        plan, _ = self._plan_source(args)
+        save_as = self._save_as(args)
         dx = self._whole(args, "dx", -MAX_SHIFT, MAX_SHIFT, 0)
         dy = self._whole(args, "dy", -MAX_SHIFT, MAX_SHIFT, 0)
         rotate = args.get("rotate", 0)
@@ -982,7 +1328,7 @@ class FactorioServer(MCPServer):
         gd = await self.gamedata()
         try:
             out = geometry.transform(gd, plan, dx, dy, int(rotate), mirror)
-            result = {"status": "ok", **self._plan_result(gd, out)}
+            result = {"status": "ok", **await self._plan_result(gd, out, save_as)}
             if mirror:
                 warnings = geometry.mirror_warnings(gd, plan)
                 if warnings:
@@ -992,22 +1338,30 @@ class FactorioServer(MCPServer):
         return result
 
     async def _plan_tile(self, args: dict) -> dict:
-        plan = self._plan_arg(args)
+        plan, _ = self._plan_source(args)
+        save_as = self._save_as(args)
         copies = self._whole(args, "copies", 1, MAX_TILE_COPIES)
         dx = self._whole(args, "dx", -MAX_SHIFT, MAX_SHIFT)
         dy = self._whole(args, "dy", -MAX_SHIFT, MAX_SHIFT)
         if dx == 0 and dy == 0:
             raise ArgError("bad_args", "dx and dy can't both be 0: the copies would stack")
+        n = (len(plan.get("entities", [])) + len(plan.get("lines", []))) * copies
+        cap = MAX_STORED_ENTRIES if save_as else MAX_PLAN_ENTITIES
+        if n > cap:
+            raise ArgError("bad_args", f"the result would hold {n} entries, more than {cap}"
+                           + (" (a stored plan's cap)" if save_as else
+                              f" (an inline plan's cap): give save_as to store it (up to "
+                              f"{MAX_STORED_ENTRIES})") + ", or make fewer copies")
         gd = await self.gamedata()
         try:
             seam = geometry.tiles_cleanly(gd, plan, dx, dy)
             out = geometry.tile(gd, plan, copies, dx, dy)
-            return {"status": "ok", **self._plan_result(gd, out), "seam": seam}
+            return {"status": "ok", **await self._plan_result(gd, out, save_as), "seam": seam}
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
 
     async def _plan_footprint(self, args: dict) -> dict:
-        plan = self._plan_arg(args)
+        plan, _ = self._plan_source(args)
         gd = await self.gamedata()
         try:
             return {"status": "ok", **geometry.area(gd, plan)}
@@ -1050,7 +1404,7 @@ class FactorioServer(MCPServer):
         return await self.game.tiles(x1, y1, x2, y2)
 
     async def _plan_rates(self, args: dict) -> dict:
-        plan = self._plan_arg(args)
+        plan, _ = self._plan_source(args)
         inputs = self._inputs_arg(args)
         tiled = None
         if _given(args, "tiled"):
@@ -1090,7 +1444,7 @@ class FactorioServer(MCPServer):
         return {"status": "ok", **_fit_rates(result)}
 
     async def _plan_check(self, args: dict) -> dict:
-        plan = self._plan_arg(args)
+        plan, _ = self._plan_source(args)
         inputs = self._inputs_arg(args)
         tiled = None
         if _given(args, "tiled"):
@@ -1145,7 +1499,13 @@ class FactorioServer(MCPServer):
         ore = args.get("ore", "avoid")
         if ore not in ("avoid", "allow"):
             raise ArgError("bad_args", f"ore must be avoid or allow, got {ore!r}")
-        avoid = self._plan_arg({"plan": args["avoid"]}) if _given(args, "avoid") else None
+        avoid = None
+        if _given(args, "avoid"):
+            if isinstance(args["avoid"], str):  # a stored plan's name
+                avoid, _ = self._plan_source({"plan_name": args["avoid"]})
+            else:
+                avoid = self._plan_arg({"plan": args["avoid"]})
+        save_as = self._save_as(args)
         margin = route.MARGIN
         box = {"x1": math.floor(min(ends["start"]["x"], ends["goal"]["x"])) - margin,
                "y1": math.floor(min(ends["start"]["y"], ends["goal"]["y"])) - margin,
@@ -1166,6 +1526,10 @@ class FactorioServer(MCPServer):
             return {"status": "error", "reason": result.pop("error"), **result}
         if world.get("truncated"):
             result["world_truncated"] = True
+        if save_as is not None:
+            saved = await self._plan_result(gd, result.pop("plan"), save_as, result["check"])
+            result = {**result, **saved, "check": saved["check"]}
+            return {"status": "ok", **result}
         check = result["check"]
         for key in ("warnings", "errors"):
             while len(dumps(result)) > RESULT_BYTES and check[key]:
@@ -1185,6 +1549,16 @@ class FactorioServer(MCPServer):
                            f"got {len(text)}: keep it short")
         self.run_record.notes_write(text)
         return {"status": "ok", "chars": len(text)}
+
+
+def _capped_map(m: dict, cap: int = plans.LIST_CAP) -> dict:
+    """At most `cap` entries of a {name: count} map, the largest first, with "...": the rest's
+    count."""
+    items = sorted(m.items(), key=lambda kv: (-kv[1], kv[0]))
+    out = dict(items[:cap])
+    if len(items) > cap:
+        out["..."] = len(items) - cap
+    return out
 
 
 def _fit_rates(result: dict) -> dict:
@@ -1213,12 +1587,20 @@ def _fit(result: dict) -> dict:
 Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
                                        "Required, not blank.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
-Plan = Annotated[dict[str, Any], Field(
+Plan = Annotated[dict[str, Any] | None, Field(
     description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, "
                 "direction?, item?, type?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
                 "underground?}]}, at most 300 entries. type: an underground belt's end, input or "
-                "output (direction is the way items travel for both). recipe: an assembling machine's recipe "
-                "(plan_rates needs it; build_plan doesn't take it yet: set it with configure).")]
+                "output (direction is the way items travel for both). recipe: an assembling "
+                "machine's recipe (build_plan sets it after placing; plan_rates needs it). Give "
+                "plan or plan_name.")]
+PlanName = Annotated[str | None, Field(
+    description="Instead of plan: the name of a plan you stored (plan_save, save_as; plan_list "
+                "lists them), up to 2000 entries.")]
+SaveAs = Annotated[str | None, Field(
+    description="Store the resulting plan under this name (lowercase letters, digits, - and _; "
+                "replaces a plan of that name) and return only a summary and its plan_check "
+                "verdict instead of the whole plan.")]
 Inputs = Annotated[dict[str, Any] | None, Field(
     description="What enters your plan: {key: {item: per second, lane?}} (or a list of those "
                 "per key). key: an entity of the plan (\"entities[3]\" or \"3\"), a line's tile "
@@ -1372,6 +1754,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "direction's drop_offset / pickup_offset.")] = None,
         entity: Annotated[str | None, Field(
             description="Only for an item that places more than one entity.")] = None,
+        type: Annotated[str | None, Field(
+            description="Underground belts only: input or output, which end of a pair this is "
+                        "(direction is the way items travel for both ends).")] = None,
     ) -> str:
         """Build one building from your inventory, as a player's click: instant (at most one
         tick). You do not move: the building's box must be within build reach, 10 tiles from you
@@ -1383,7 +1768,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         upgrades it in place (report.replaced): the recipe and the machine's contents stay, the
         old building (and a burner-inserter's fuel) comes back to your inventory."""
         args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
-                "entity": entity}
+                "entity": entity, "type": type}
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
                                                      if v is not None}))
 
@@ -1424,16 +1809,27 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         entities: Annotated[list[dict[str, Any]] | None, Field(
             description="[{\"name\": entity, \"x\", \"y\", \"direction\"?, \"item\"? (default: "
-                        "the usual item), \"type\"?}], at most 300; positions as for place. "
-                        "type: an underground belt's end, input or output; direction is the "
-                        "way items travel for both ends. Without a type, along each line the "
-                        "first is the input and the next within reach its output.")] = None,
+                        "the usual item), \"type\"?, \"recipe\"?}], at most 300; positions as "
+                        "for place. type: an underground belt's end, input or output; direction "
+                        "is the way items travel for both ends. Without a type, along each line "
+                        "the first is the input and the next within reach its output. recipe: "
+                        "an assembling machine's, set right after it is placed (as configure "
+                        "does).")] = None,
         lines: Annotated[list[dict[str, Any]] | None, Field(
             description="Straight lines, each as place_line takes it: [{\"item\", \"from\", "
                         "\"to\", \"direction\"?, \"underground\"?}].")] = None,
         partial: Annotated[bool | None, Field(
             description="Default false: short of items, nothing is built. true: build what your "
                         "items cover (in list order) and report the rest.")] = None,
+        skip_built: Annotated[bool | None, Field(
+            description="Default true: an entry already standing exactly as planned (yours, "
+                        "same place, direction, underground end) is skipped (report.skipped) "
+                        "and needs no item; one lacking its recipe only gets the recipe.")]
+        = None,
+        plan_name: Annotated[str | None, Field(
+            description="Build a stored plan instead of entities / lines: each call builds the "
+                        "next part (at most 300 entities) of what is not built yet and that your "
+                        "inventory covers, nearest you first; call again to go on.")] = None,
     ) -> str:
         """Build several buildings (and optional lines) of your own design by hand with one
         command. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
@@ -1443,9 +1839,16 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         when it is out of build reach (game time passes). It stops at the first one it can't
         build and never skips: blocked cannot_place / out_of_reach / no_item, with report.built
         ({index or line + tile, name, position, direction, unit_number}), report.remaining and
-        report.failed: fix that spot and send the remaining entries as a new plan. Buildings
-        come empty: insert fuel afterwards."""
-        args = {"why": why, "entities": entities, "lines": lines, "partial": partial}
+        report.failed: fix that spot and send the plan again (what stands as planned is
+        skipped). Recipes set: report.recipes_set; one refused (not researched yet) is listed in
+        report.recipes_failed and the build goes on. Buildings come empty: insert fuel
+        afterwards. With plan_name (a stored plan): report.progress {total, built, left, done}
+        of the whole plan, read from the world after the call, report.next_missing (items you
+        lack for the rest), report.built (this call's, capped); blocked / no_item when nothing
+        left is covered by your inventory. A crash, a cap or a new session lose nothing: call it
+        again."""
+        args = {"why": why, "entities": entities, "lines": lines, "partial": partial,
+                "skip_built": skip_built, "plan_name": plan_name}
         return dumps(await server.dispatch("build_plan", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -1789,11 +2192,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                      if v is not None}))
 
     async def plan_transform(
-        plan: Plan, dx: Shift = None, dy: Shift = None,
+        plan: Plan = None, plan_name: PlanName = None, dx: Shift = None, dy: Shift = None,
         rotate: Annotated[int | None, Field(
             description="Clockwise degrees: 0 (default), 90, 180 or 270.")] = None,
         mirror: Annotated[bool | None, Field(
             description="Flip east and west before turning (default false).")] = None,
+        save_as: SaveAs = None,
     ) -> str:
         """Your plan moved, turned or mirrored; no game time passes, nothing is built. Turning
         and mirroring happen in place (the plan's north-west corner stays), then the move by dx,
@@ -1801,18 +2205,19 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         drills and pipes' connections turn with the plan. Returns plan (build_plan's format)
         and footprint. Buildings can't be flipped in the game: mirror_warnings lists those whose
         drop, pickup or fluid connections would not land on the mirror image."""
-        args = {"plan": plan, "dx": dx, "dy": dy, "rotate": rotate, "mirror": mirror}
+        args = {"plan": plan, "plan_name": plan_name, "dx": dx, "dy": dy, "rotate": rotate,
+                "mirror": mirror, "save_as": save_as}
         return dumps(await server.dispatch("plan_transform", {k: v for k, v in args.items()
                                                               if v is not None}))
 
     async def plan_tile(
-        plan: Plan,
         copies: Annotated[int, Field(description="How many copies, 1 to 50, the first where "
                                                  "the plan is.")],
         dx: Annotated[int, Field(description="Whole tiles between one copy and the next, "
                                              "east positive.")],
         dy: Annotated[int, Field(description="Whole tiles between one copy and the next, "
                                              "south positive.")],
+        plan: Plan = None, plan_name: PlanName = None, save_as: SaveAs = None,
     ) -> str:
         """Copies of your plan side by side (each moved dx, dy from the one before), and a
         check of the seam between two copies; no game time passes, nothing is built. plan
@@ -1821,19 +2226,25 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         running into the other: straight, side, head_on or blocked), gaps (a belt leaving
         towards the other copy that meets nothing), poles (pairs within wire reach across the
         seam, nearest pair), pipes (fluid connections meeting the other copy, connected or
-        not). Refs name entries as build_plan does, per copy."""
-        args = {"plan": plan, "copies": copies, "dx": dx, "dy": dy}
-        return dumps(await server.dispatch("plan_tile", args))
+        not). Refs name entries as build_plan does, per copy. More than 300 entries need
+        save_as (a stored plan holds up to 2000)."""
+        args = {"plan": plan, "plan_name": plan_name, "copies": copies, "dx": dx, "dy": dy,
+                "save_as": save_as}
+        return dumps(await server.dispatch("plan_tile", {k: v for k, v in args.items()
+                                                         if v is not None}))
 
-    async def plan_footprint(plan: Plan) -> str:
+    async def plan_footprint(plan: Plan = None, plan_name: PlanName = None) -> str:
         """The ground your plan covers; no game time passes. bbox ({x1, y1, x2, y2}, tile
         corners), width, height, area, covered (tiles its entities stand on), entities (lines
         counted as build_plan lays them: belts per tile, poles at their spacing, pipes as
         pipe-to-ground pairs) and how many of each name."""
-        return dumps(await server.dispatch("plan_footprint", {"plan": plan}))
+        args = {"plan": plan, "plan_name": plan_name}
+        return dumps(await server.dispatch("plan_footprint", {k: v for k, v in args.items()
+                                                              if v is not None}))
 
     async def plan_check(
-        plan: Plan,
+        plan: Plan = None,
+        plan_name: PlanName = None,
         tiled: Annotated[dict[str, int] | None, Field(
             description="{dx, dy}: also check two copies, the second moved dx, dy whole tiles, "
                         "and the seam between them.")] = None,
@@ -1855,12 +2266,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         a belt fed from outside the plan or a chest without inputs is unknown, a warning).
         With tiled: the same for two copies, plus the seam (trunk belts lining up, poles
         within reach). It reports problems; the design is yours."""
-        args = {"plan": plan, "tiled": tiled, "inputs": inputs}
+        args = {"plan": plan, "plan_name": plan_name, "tiled": tiled, "inputs": inputs}
         return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()
                                                           if v is not None}))
 
     async def plan_rates(
-        plan: Plan,
+        plan: Plan = None,
+        plan_name: PlanName = None,
         inputs: Inputs = None,
         tiled: Annotated[dict[str, int] | None, Field(
             description="{copies, dx, dy}: that many copies, each moved dx, dy whole tiles "
@@ -1881,7 +2293,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         per lane: per_s, load, items), inserters_at_cap, bottlenecks (what holds machines
         back and which), warnings. With tiled: copies (each copy's outputs) and
         first_short_copy (where a shared trunk runs out). It reports; the design is yours."""
-        args = {"plan": plan, "inputs": inputs, "tiled": tiled}
+        args = {"plan": plan, "plan_name": plan_name, "inputs": inputs, "tiled": tiled}
         return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -1895,15 +2307,17 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="{x, y, direction?}: the route's last tile, and the way items or fluid "
                         "leave it (into what it feeds). A pipe goal without a direction is a "
                         "plain pipe.")],
-        avoid: Annotated[dict[str, Any] | None, Field(
-            description="A plan of yours not built yet (build_plan's format): the route keeps "
-                        "off its tiles, and off ore its drills will mine (see ore).")] = None,
+        avoid: Annotated[dict[str, Any] | str | None, Field(
+            description="A plan of yours not built yet (build_plan's format, or a stored plan's "
+                        "name): the route keeps off its tiles, and off ore its drills will mine "
+                        "(see ore).")] = None,
         tier: Annotated[str | None, Field(
             description="Belts: transport-belt (default) or a faster belt; its own underground "
                         "belt is used. Pipes: pipe.")] = None,
         ore: Annotated[str | None, Field(
             description="avoid (default): keep off ore under the mining area of drills in "
                         "avoid; allow: a belt may run there.")] = None,
+        save_as: SaveAs = None,
     ) -> str:
         """A belt or pipe route between two points you choose; no game time passes, nothing is
         built. Reads the ground your map shows around the two points: never through water,
@@ -1919,13 +2333,71 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         blocked (what stops it, nearest the goal first). The points are yours; it returns only
         the route between them."""
         args = {"kind": kind, "start": start, "goal": goal, "avoid": avoid, "tier": tier,
-                "ore": ore}
+                "ore": ore, "save_as": save_as}
         return dumps(await server.dispatch("route", {k: v for k, v in args.items()
                                                      if v is not None}))
 
+    async def plan_save(
+        name: Annotated[str, Field(description="1 to 64 lowercase letters, digits, - and _; "
+                                               "replaces a plan of that name.")],
+        plan: Annotated[dict[str, Any], Field(description="The plan, as build_plan takes it "
+                                                          "(at most 300 entries).")],
+        inputs: Inputs = None,
+    ) -> str:
+        """Store one of your plans under a name for this game: later calls of plan_check,
+        plan_rates, plan_tile, plan_transform, plan_footprint, plan_bill and build_plan take
+        plan_name instead of the whole plan. Only what you store is there: it starts empty in a
+        new game and stays with this game's saves. It is checked first (as plan_check, against
+        the ground your map shows) and stored with the verdict whatever it is. Returns saved,
+        replaced, summary {entries, entities, bbox, width, height, names} and check."""
+        args = {"name": name, "plan": plan, "inputs": inputs}
+        return dumps(await server.dispatch("plan_save", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
+    async def plan_show(
+        name: Annotated[str, Field(description="A stored plan's name.")],
+        summary_only: Annotated[bool | None, Field(
+            description="Only the summary and the stored check (default false).")] = None,
+        start: Annotated[int | None, Field(
+            description="Show entities from this one (1-based, default 1); a big plan comes "
+                        "in parts (more says where to go on).")] = None,
+    ) -> str:
+        """One of your stored plans: summary, check, and the plan itself (lines, then entities
+        from start as far as fits in one reply)."""
+        args = {"name": name, "summary_only": summary_only, "start": start}
+        return dumps(await server.dispatch("plan_show", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
+    async def plan_list() -> str:
+        """Your stored plans in this game: name, entries, entities, bbox, ok (its check when
+        stored), saved_tick."""
+        return dumps(await server.dispatch("plan_list", {}))
+
+    async def plan_delete(name: Annotated[str, Field(description="A stored plan's name.")]
+                          ) -> str:
+        """Delete one of your stored plans (the buildings stay)."""
+        return dumps(await server.dispatch("plan_delete", {"name": name}))
+
+    async def plan_bill(
+        plan_name: PlanName = None,
+        plan: Plan = None,
+        have: Annotated[bool | None, Field(
+            description="Compare with your inventory (default true).")] = None,
+    ) -> str:
+        """What a plan takes to build; no game time passes. items (the whole plan), left (what
+        doesn't stand in the world as planned yet), slots_for_left; with have: have, short,
+        slots_needed (inventory slots the short items fill), to_make (hand-crafting the short
+        items from what you hold: crafts per recipe, craft_seconds at crafting speed 1, raw
+        (plates and other smelted or mined items still needed), ore (behind those plates),
+        machine_only (no hand recipe))."""
+        args = {"plan_name": plan_name, "plan": plan, "have": have}
+        return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
     return [observe_self, scan, research, entity, data, production, area_status, power,
             pollution, finished, calc_rates, calc_research, where, plan_transform,
-            plan_tile, plan_footprint, plan_check, plan_rates, route, walk_to, mine, mine_area, craft, place,
+            plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
+            plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,
