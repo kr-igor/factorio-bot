@@ -32,7 +32,7 @@ from pydantic import Field
 from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient, _lists, error_result
-from autopilot.planning import geometry, rates
+from autopilot.planning import geometry, rates, validate
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -48,7 +48,7 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
                      "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
-                  "plan_footprint")
+                  "plan_footprint", "plan_check")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -57,6 +57,9 @@ MAX_CALC_TECHS = 30
 MAX_CALC_LABS = 1000
 MAX_SHIFT = 10000  # plan_transform / plan_tile: tiles a plan may move
 MAX_TILE_COPIES = 50
+CHECK_MARGIN = 10  # plan_check: tiles of world fetched around the plan (pole reach 9, pickups)
+MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 5 ap_tiles blocks)
+RESULT_BYTES = 8000  # a planning result's JSON is kept under this
 ROTATIONS_DEG = (0, 90, 180, 270)
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
@@ -343,6 +346,7 @@ class FactorioServer(MCPServer):
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
+            "plan_check": self._plan_check,
         }
         self._gamedata: GameData | None = None
         tools = []
@@ -993,6 +997,46 @@ class FactorioServer(MCPServer):
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
 
+    async def _plan_check(self, args: dict) -> dict:
+        plan = self._plan_arg(args)
+        tiled = None
+        if _given(args, "tiled"):
+            t = args["tiled"]
+            if not isinstance(t, dict) or set(t) - {"dx", "dy"}:
+                raise ArgError("bad_args", f"tiled must be an object {{dx, dy}} (whole tiles "
+                               f"from one copy to the next), got {t!r}")
+            dx = self._whole(t, "dx", -MAX_SHIFT, MAX_SHIFT, 0)
+            dy = self._whole(t, "dy", -MAX_SHIFT, MAX_SHIFT, 0)
+            if dx == 0 and dy == 0:
+                raise ArgError("bad_args", "tiled: dx and dy can't both be 0: the copies would "
+                               "stack")
+            tiled = (dx, dy)
+        gd = await self.gamedata()
+        try:
+            whole = geometry.tile(gd, plan, 2, *tiled) if tiled else plan
+            box = geometry.bbox(gd, whole)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if box is None:
+            raise ArgError("bad_args", "plan has no entities")
+        x1, y1 = box["x1"] - CHECK_MARGIN, box["y1"] - CHECK_MARGIN
+        x2, y2 = box["x2"] + CHECK_MARGIN, box["y2"] + CHECK_MARGIN
+        if x2 - x1 > MAX_CHECK_SIDE or y2 - y1 > MAX_CHECK_SIDE:
+            raise ArgError("bad_args", f"the plan (with its {CHECK_MARGIN}-tile margin) spans "
+                           f"{x2 - x1} x {y2 - y1} tiles; plan_check reads at most "
+                           f"{MAX_CHECK_SIDE} per side: check it in parts")
+        world = await self.game.tiles(x1, y1, x2, y2)
+        try:
+            if tiled:
+                result = validate.validate_tiling(gd, plan, *tiled, world=world)
+            else:
+                result = validate.validate(gd, plan, world)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if world.get("truncated"):
+            result["stats"]["world_truncated"] = True
+        return {"status": "ok", **_fit(result)}
+
     async def _notes_read(self, args: dict) -> dict:
         return {"status": "ok", "notes": self.run_record.notes_read()}
 
@@ -1005,6 +1049,16 @@ class FactorioServer(MCPServer):
                            f"got {len(text)}: keep it short")
         self.run_record.notes_write(text)
         return {"status": "ok", "chars": len(text)}
+
+
+def _fit(result: dict) -> dict:
+    """Keep a validation result under RESULT_BYTES: drop listed findings from the end (warnings
+    first); counts stay whole."""
+    for key in ("warnings", "errors"):
+        while len(dumps(result)) > RESULT_BYTES and result[key]:
+            result[key].pop()
+            result[f"{key}_listed"] = len(result[key])
+    return result
 
 
 # ------------------------------------------------------------------ what Claude sees
@@ -1615,12 +1669,37 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def plan_footprint(plan: Plan) -> str:
         """The ground your plan covers; no game time passes. bbox ({x1, y1, x2, y2}, tile
         corners), width, height, area, covered (tiles its entities stand on), entities (lines
-        counted tile by tile, poles at their spacing) and how many of each name."""
+        counted as build_plan lays them: belts per tile, poles at their spacing, pipes as
+        pipe-to-ground pairs) and how many of each name."""
         return dumps(await server.dispatch("plan_footprint", {"plan": plan}))
+
+    async def plan_check(
+        plan: Plan,
+        tiled: Annotated[dict[str, int] | None, Field(
+            description="{dx, dy}: also check two copies, the second moved dx, dy whole tiles, "
+                        "and the seam between them.")] = None,
+    ) -> str:
+        """Check your plan before building it; no game time passes, nothing is built. Reads
+        the ground around the plan that your map shows (water, ore, trees, rocks, cliffs, what
+        is already built); ground in chunks you have not charted is unknown, not free. ok (no
+        errors), errors and warnings (each: code, ref as build_plan names the entry, name, at,
+        msg; lists capped, counts per code whole), stats (size, belts' edge inputs / outputs,
+        pipes, power, burners, the world read). Checks: collisions (within the plan and with
+        the world), water, cliffs, trees, offshore pumps on the shore, drills over ore and
+        where they drop, inserters' pickup and drop targets, belts (head-on, blocked,
+        side-loads, dead ends, loops, underground pairs), pipes (connections, fluids mixed,
+        pipe-to-ground pairs; the player's rule: a straight surface run of more than 2 pipes
+        where a pipe-to-ground pair fits is an error), power (supply areas, poles' wire reach,
+        a source), burners fed fuel by an inserter from a belt (the player's rule). With
+        tiled: the same for two copies, plus the seam (trunk belts lining up, poles within
+        reach). It reports problems; the design is yours."""
+        args = {"plan": plan, "tiled": tiled}
+        return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()
+                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
             pollution, finished, calc_rates, calc_research, where, plan_transform,
-            plan_tile, plan_footprint, walk_to, mine, mine_area, craft, place,
+            plan_tile, plan_footprint, plan_check, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,

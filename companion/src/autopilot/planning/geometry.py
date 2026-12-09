@@ -14,10 +14,17 @@ Conventions (Factorio's, as the mod's honesty.snap places things; checked agains
   prototype's (width, height) facing north or south, swapped facing east or west.
 - Snapping, per axis with the turned size: odd -> the centre of the tile holding the coordinate
   (floor(v) + 0.5), even -> the nearest tile corner (floor(v + 0.5)).
-- The tiles an entity covers are those its collision box (turned with it, around the snapped
-  centre) reaches into by more than OVERHANG: build_plan's overlap rule, except that a box
-  overhanging its tiles by a sliver doesn't take the neighbour (an offshore pump is size 1x1,
-  its box 1.2 wide and reaching 1.05 north: one tile across, two along).
+- Collision (the game's rule, measured 2.1.25 on the test server with can_place_entity beside
+  an offshore pump, whose box is 1.2 wide on a 1-wide tile): two entities collide when their
+  collision boxes (turned with them, around the snapped centres) overlap; boxes that only touch
+  don't. A belt or chest on the tile beside the pump places (its box touches the pump's), a
+  second pump one tile over doesn't (the boxes overlap by 0.2). `collide` is that rule;
+  build_plan's overlap check is the same.
+- The tiles an entity covers (footprint) are those its box reaches into by more than
+  FOOTPRINT_EPS (build_plan's footprint): every tile it can block, the offshore pump's
+  slivers included (3 x 2 tiles). Two entities on one tile collide only if their boxes overlap,
+  so the footprint finds candidates and `collide` decides. A building can't stand where its
+  footprint meets water (the tile is a whole square: box against tile is the same rule).
 - A prototype's vectors (inserter pickup / drop, drill drop, fluid connections) are given facing
   north and turn clockwise with the entity: (x, y) -> (-y, x) per quarter turn. Measured on
   2.1.25 (observe.lua): an inserter at (3.5, 4.5) facing north picks up at (3.5, 3.5) and drops at
@@ -38,10 +45,9 @@ VECTORS = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
 BELT_TYPES = ("transport-belt", "underground-belt", "splitter")
 LIST_CAP = 20  # findings listed per kind in a report (counts are always whole)
 EPS = 1e-6
-# A collision box reaching less than this into a tile doesn't take it: boxes sit inside their
-# tiles (a belt's is 0.8 wide), except a few that overhang a little (the offshore pump's is 1.2
-# wide on a 1-wide tile: it takes one tile across, and the water tile it reaches over).
-OVERHANG = 0.25
+# A box reaching this little into a tile doesn't cover it, and boxes overlapping this little
+# don't collide (build_plan's eps; game boxes sit on a 0.05 grid, so nothing real is this close).
+FOOTPRINT_EPS = 0.01
 
 
 # ------------------------------------------------------------------ small helpers
@@ -145,13 +151,32 @@ def _rect(tiles: list[tuple[int, int]]) -> dict:
 
 # ------------------------------------------------------------------ one entity
 
-def footprint(gd: GameData, entity: dict) -> list[tuple[int, int]]:
-    """The tiles a plan entry {name, x, y, direction?} covers once placed, row by row."""
+def world_box(gd: GameData, entity: dict) -> tuple[float, float, float, float]:
+    """The collision box of a plan entry {name, x, y, direction?} once placed (snapped, turned):
+    (x1, y1, x2, y2) in map coordinates."""
     direction = _direction(entity.get("direction"))
     proto = entity_of(gd, entity["name"])
     x, y = snap(gd, entity["name"], entity["x"], entity["y"], direction)
     a, b, c, d = _box(proto, direction)
-    return _rect_tiles(x + a, y + b, x + c, y + d, OVERHANG)
+    return x + a, y + b, x + c, y + d
+
+
+def boxes_collide(a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+                  ) -> bool:
+    """Do two boxes overlap (by more than FOOTPRINT_EPS on both axes)? Touching is not."""
+    return (min(a[2], b[2]) - max(a[0], b[0]) > FOOTPRINT_EPS
+            and min(a[3], b[3]) - max(a[1], b[1]) > FOOTPRINT_EPS)
+
+
+def collide(gd: GameData, a: dict, b: dict) -> bool:
+    """Would two plan entries collide in the game (their placed collision boxes overlap)?"""
+    return boxes_collide(world_box(gd, a), world_box(gd, b))
+
+
+def footprint(gd: GameData, entity: dict) -> list[tuple[int, int]]:
+    """The tiles a plan entry {name, x, y, direction?} covers once placed, row by row: those its
+    collision box reaches into (build_plan's footprint)."""
+    return _rect_tiles(*world_box(gd, entity), FOOTPRINT_EPS)
 
 
 def _vector(raw: dict, key: str) -> tuple[float, float] | None:
@@ -167,11 +192,19 @@ def fluid_connections(gd: GameData, name: str, x: float, y: float, direction: st
     position (the centre of the entity's own tile that connects), direction (outward), target
     (the neighbouring tile's centre it connects to), type (normal / underground), flow,
     max_distance for an underground, and the box's filter / production_type."""
+    return [{k: v for k, v in c.items() if k != "box"}
+            for c in connections_with_box(gd, name, x, y, direction)]
+
+
+def connections_with_box(gd: GameData, name: str, x: float, y: float, direction: str = "north"
+                         ) -> list[dict]:
+    """fluid_connections, each with `box`: the index of its fluid box in the prototype (one
+    box's connections share its fluid; a boiler's water and steam are two boxes)."""
     direction = _direction(direction)
     proto = entity_of(gd, name)
     x, y = snap(gd, name, x, y, direction)
     out = []
-    for fb in proto.raw.get("fluid_boxes") or []:
+    for box, fb in enumerate(proto.raw.get("fluid_boxes") or []):
         if not isinstance(fb, dict):
             continue
         for c in fb.get("connections") or []:
@@ -190,7 +223,7 @@ def fluid_connections(gd: GameData, name: str, x: float, y: float, direction: st
             vx, vy = VECTORS[out_dir]
             conn = {"position": _pos(x + px, y + py), "direction": out_dir,
                     "target": _pos(x + px + vx, y + py + vy),
-                    "type": c.get("type", "normal"), "flow": c.get("flow")}
+                    "type": c.get("type", "normal"), "flow": c.get("flow"), "box": box}
             if c.get("max_underground_distance"):
                 conn["max_distance"] = c["max_underground_distance"]
             if fb.get("filter"):
@@ -263,11 +296,75 @@ def _line_ends(line: dict) -> tuple[tuple[int, int], tuple[int, int]]:
     return tile_of(a["x"], a["y"]), tile_of(b["x"], b["y"])
 
 
-def _line_parts(gd: GameData, j: int, line: dict) -> list[dict]:
-    """A line as the entities it stands for, as far as geometry needs them: belts on every tile
-    facing along it (or its direction), pipes and walls on every tile, poles every
-    floor(wire reach) tiles and at both ends (place_line's spacing). Pipes are laid as
-    pipe-to-ground pairs by the mod: here every tile counts as taken."""
+def plan_pipes(n: int, free: list[bool], span: int, start_plain: bool, end_plain: bool,
+               cut: set[int] | None = None) -> list[str]:
+    """place_line.plan_pipes (the mod's underground plan for a straight pipe line), ported: per
+    tile (0-based) "pipe", "in", "out" or "under" (a pair runs under it, nothing built). free[i]:
+    tile i can hold a pipe; span: an entrance and its exit at most span tiles apart inclusive;
+    start_plain / end_plain: that end connects sideways and stays a plain pipe; cut: tiles where
+    an underground pipe facing along the line already lies (a pair may not run under it).
+    Greedy from the start, the farthest free exit within span, preferring one whose next tile
+    is free too."""
+    cut = cut or set()
+    kinds = [""] * n
+    limit = n - 2 if end_plain else n - 1
+    i = 0
+    if start_plain and n >= 1:
+        kinds[0] = "pipe"
+        i = 1
+    while i <= limit:
+        j_any = j_good = None
+        if free[i]:
+            top = min(i + span - 1, limit)
+            for k in range(i + 1, top + 1):
+                if k in cut:
+                    top = k - 1
+                    break
+            for j in range(top, i, -1):
+                if free[j]:
+                    j_any = j if j_any is None else j_any
+                    if j == limit or free[j + 1]:
+                        j_good = j
+                        break
+        j = j_good if j_good is not None else j_any
+        if j is not None:
+            kinds[i], kinds[j] = "in", "out"
+            for k in range(i + 1, j):
+                kinds[k] = "under"
+            i = j + 1
+        else:
+            kinds[i] = "pipe"
+            i += 1
+    if end_plain and n >= 2:
+        kinds[n - 1] = "pipe"
+    return kinds
+
+
+def _underground_pipe(gd: GameData, pipe: str) -> tuple[str, int] | None:
+    """The underground pipe a pipe line is laid with (place_line: pipe -> pipe-to-ground) and its
+    span (max_underground_distance + 1 tiles, entrance to exit inclusive; measured: 10 apart
+    connects, 11 doesn't)."""
+    if pipe != "pipe" or "pipe-to-ground" not in gd.entities:
+        return None
+    dist = gd.entities["pipe-to-ground"].raw.get("max_underground_distance")
+    return ("pipe-to-ground", int(dist) + 1) if dist else None
+
+
+def holds_fluid(gd: GameData, name: str) -> bool:
+    e = gd.entities.get(name)
+    return bool(e is not None and e.raw.get("fluid_boxes"))
+
+
+def _line_parts(gd: GameData, j: int, line: dict, beside=None, free=None, cut=None
+                ) -> list[dict]:
+    """A line as the entities build_plan makes of it: belts on every tile facing along it (or
+    its direction), walls on every tile, poles every floor(wire reach) tiles and at both ends
+    (place_line's spacing), pipes as pipe-to-ground pairs with plain pipe only where a pair
+    can't go (place_line's plan, unless underground is false). For pipes: beside(tile) says
+    something off the line beside that tile holds fluid (that end stays plain), free(tile) the
+    ground allows a pipe there (default: yes), cut(tile, axis_direction) an underground pipe
+    already lies there along the line. Parts carry ref "lines[j]" and tile (1-based, the place
+    in the expanded list, as build_plan names them)."""
     name = _line_entity(gd, line)
     proto = gd.entities[name]
     (ax, ay), (bx, by) = _line_ends(line)
@@ -282,28 +379,65 @@ def _line_parts(gd: GameData, j: int, line: dict) -> list[dict]:
         direction = None
     elif direction is None:
         direction = next((d for d, v in VECTORS.items() if v == (sx, sy)), "north")
+    tiles = [(ax + sx * i, ay + sy * i) for i in steps]
+    kinds = ["plain"] * len(tiles)
+    ug = _underground_pipe(gd, name) if proto.type == "pipe" else None
+    fwd = next((d for d, v in VECTORS.items() if v == (sx, sy)), None)
+    if ug is not None and fwd is not None and line.get("underground") is not False:
+        ok = [free(t) if free else True for t in tiles]
+        cuts = {i for i, t in enumerate(tiles) if cut and cut(t, fwd)}
+        kinds = plan_pipes(len(tiles), ok, ug[1], bool(beside and beside(tiles[0], fwd)),
+                           bool(beside and beside(tiles[-1], fwd)), cuts)
     out = []
-    for i in steps:
-        e = {"name": name, "x": ax + sx * i + 0.5, "y": ay + sy * i + 0.5, "ref": f"lines[{j}]"}
-        if direction:
+    for t, kind in zip(tiles, kinds):
+        if kind == "under":
+            continue
+        e: dict[str, Any] = {"name": name, "x": t[0] + 0.5, "y": t[1] + 0.5, "ref": f"lines[{j}]",
+                             "tile": len(out) + 1}
+        if kind in ("in", "out"):
+            e["name"] = ug[0]
+            e["direction"] = opposite(fwd) if kind == "in" else fwd
+        elif direction:
             e["direction"] = direction
         out.append(e)
     return out
 
 
-def _parts(gd: GameData, plan: dict) -> list[dict]:
-    """Every entity of the plan (lines expanded), snapped, with `ref` ("entities[i]",
-    "lines[j]"; 1-based as build_plan names them) and `tiles`."""
+def _parts(gd: GameData, plan: dict, free=None, world_beside=None, cut=None) -> list[dict]:
+    """Every entity of the plan (lines expanded as build_plan expands them), snapped, with `ref`
+    ("entities[i]", "lines[j]" + tile; 1-based as build_plan names them) and `tiles`. A pipe
+    line's end stays a plain pipe beside a fluid holder the plan builds (or another pipe
+    line), as build_plan plans it; free / world_beside / cut add what the world holds."""
     out = []
     for i, e in enumerate(plan.get("entities") or [], 1):
         d = _direction(e.get("direction"))
         x, y = snap(gd, e["name"], e["x"], e["y"], d)
         out.append({**e, "x": x, "y": y, "direction": d, "ref": f"entities[{i}]"})
-    for j, line in enumerate(plan.get("lines") or [], 1):
-        out.extend(_line_parts(gd, j, line))
+    for p in out:
+        p["tiles"] = footprint(gd, p)
+    fluid_tiles = {t for p in out if holds_fluid(gd, p["name"]) for t in p["tiles"]}
+    lines = plan.get("lines") or []
+    line_tiles: dict[tuple[int, int], int] = {}
+    for j, line in enumerate(lines, 1):
+        if gd.entities[_line_entity(gd, line)].type == "pipe":
+            (ax, ay), (bx, by) = _line_ends(line)
+            sx, sy = (bx > ax) - (bx < ax), (by > ay) - (by < ay)
+            for i in range(max(abs(bx - ax), abs(by - ay)) + 1):
+                line_tiles[(ax + sx * i, ay + sy * i)] = j
+    for j, line in enumerate(lines, 1):
+        def beside(t: tuple[int, int], fwd: str, j=j) -> bool:
+            vx, vy = VECTORS[turn(fwd, 1)]
+            for s in (-1, 1):
+                q = (t[0] + vx * s, t[1] + vy * s)
+                if q in fluid_tiles or line_tiles.get(q, j) != j:
+                    return True
+                if world_beside and world_beside(q):
+                    return True
+            return False
+        out.extend(_line_parts(gd, j, line, beside, free, cut))
     for p in out:
         p.setdefault("direction", "north")
-        p["tiles"] = footprint(gd, p)
+        p.setdefault("tiles", footprint(gd, p))
     return out
 
 
@@ -462,9 +596,39 @@ def _occupancy(parts: list[dict]) -> dict[tuple[int, int], dict]:
     return occ
 
 
+def _label(p: dict) -> str:
+    """An entry's name as build_plan gives it: entities[i], or lines[j] tile k."""
+    return f"{p['ref']} tile {p['tile']}" if "tile" in p else p["ref"]
+
+
 def _brief(p: dict) -> dict:
-    return {"ref": p["ref"], "name": p["name"], "position": _pos(p["x"], p["y"]),
+    return {"ref": _label(p), "name": p["name"], "position": _pos(p["x"], p["y"]),
             "direction": p["direction"]}
+
+
+def colliding_pairs(gd: GameData, one: list[dict], two: list[dict] | None = None
+                    ) -> list[tuple[dict, dict, int]]:
+    """Pairs of parts that collide (the game's rule: boxes overlap), each with the number of
+    footprint tiles they share; within `one` when `two` is None, else between the lists. In
+    the order of the first part, then the second."""
+    occ: dict[tuple[int, int], list[int]] = {}
+    other = one if two is None else two
+    for k, q in enumerate(other):
+        for t in q["tiles"]:
+            occ.setdefault(t, []).append(k)
+    out = []
+    for i, p in enumerate(one):
+        shared: dict[int, int] = {}
+        for t in p["tiles"]:
+            for k in occ.get(t, ()):
+                if two is None and k <= i:
+                    continue
+                shared[k] = shared.get(k, 0) + 1
+        for k in sorted(shared):
+            q = other[k]
+            if boxes_collide(world_box(gd, p), world_box(gd, q)):
+                out.append((p, q, shared[k]))
+    return out
 
 
 def _capped(lst: list, key: str) -> dict:
@@ -495,15 +659,8 @@ def tiles_cleanly(gd: GameData, plan: dict, dx: int, dy: int) -> dict:
     box1 = _rect([t for p in one for t in p["tiles"]] or [(0, 0)])
     box2 = _rect([t for p in two for t in p["tiles"]] or [(0, 0)])
 
-    pairs: dict[tuple[str, str], int] = {}
-    for t, p in occ1.items():
-        q = occ2.get(t)
-        if q is not None:
-            pairs[(p["ref"], q["ref"])] = pairs.get((p["ref"], q["ref"]), 0) + 1
-    by_ref1 = {p["ref"]: p for p in one}
-    by_ref2 = {p["ref"]: p for p in two}
-    overlaps = [{"copy1": a, "copy2": b, "names": [by_ref1[a]["name"], by_ref2[b]["name"]],
-                 "tiles": n} for (a, b), n in sorted(pairs.items())]
+    overlaps = [{"copy1": _label(a), "copy2": _label(b), "names": [a["name"], b["name"]],
+                 "tiles": n} for a, b, n in colliding_pairs(gd, one, two)]
 
     def inside(t: tuple[int, int], box: dict) -> bool:
         return box["x1"] <= t[0] < box["x2"] and box["y1"] <= t[1] < box["y2"]

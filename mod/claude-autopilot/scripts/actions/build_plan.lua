@@ -15,9 +15,11 @@
 -- (tile = their place in that line's expanded list). At most MAX_ENTRIES (300) entries in all,
 -- after expansion (each line also at most place_line's 200 positions).
 --
--- Overlap: the entries' snapped collision boxes cover tiles (honesty.snap); two entries on one
--- tile -> bad_args naming both. (Only the plan against itself: what is already in the world is
--- place's check, made per entity when it is built.)
+-- Overlap: the game's rule (measured 2.1.25, the companion's validator uses the same): two
+-- entries collide when their snapped collision boxes (honesty.snap) overlap; boxes that only
+-- touch don't (a belt beside an offshore pump, whose box is 1.2 wide, places; a second pump one
+-- tile over doesn't). Colliding entries -> bad_args naming both. (Only the plan against itself:
+-- what is already in the world is place's check, made per entity when it is built.)
 --
 -- Items: need = one item-to-place per entry, per item, against the character's main inventory.
 -- Short of any -> blocked / no_item at once (ticks 0) with missing_items {item = short}, need,
@@ -121,6 +123,13 @@ end
 
 local function tile_key(p)
   return math.floor(p.x) .. "," .. math.floor(p.y)
+end
+
+-- Do two boxes overlap (by more than footprint's eps on both axes)? Touching is not.
+local function boxes_collide(a, b)
+  local eps = 0.01
+  return math.min(a.right_bottom.x, b.right_bottom.x) - math.max(a.left_top.x, b.left_top.x) > eps
+     and math.min(a.right_bottom.y, b.right_bottom.y) - math.max(a.left_top.y, b.left_top.y) > eps
 end
 
 -- One entity entry -> {index, name, item, x, y, direction}; or nil, why.
@@ -238,16 +247,24 @@ local function parse(ctx, args)
                                 MAX_ENTRIES)
     end
   end
-  -- the plan must not overlap itself
-  local owner = {}
+  -- the plan must not overlap itself: entries sharing a tile collide if their boxes overlap
+  local owner, on_tile = {}, {}
   for _, e in ipairs(entries) do
+    local seen = {}
     for _, t in ipairs(e.tiles) do
-      local o = owner[t]
-      if o ~= nil and o ~= e then
-        return nil, string.format("%s (%s) and %s (%s) overlap on tile %s", label(o), o.name,
-                                  label(e), e.name, t)
+      local list = on_tile[t]
+      if list == nil then list = {}; on_tile[t] = list end
+      for _, o in ipairs(list) do
+        if o ~= e and not seen[o] then
+          seen[o] = true
+          if boxes_collide(o.box, e.box) then
+            return nil, string.format("%s (%s) and %s (%s) overlap on tile %s", label(o), o.name,
+                                      label(e), e.name, t)
+          end
+        end
       end
-      owner[t] = e
+      list[#list + 1] = e
+      if owner[t] == nil then owner[t] = e end
     end
   end
   return {entries = entries, lines = summaries, footprint = owner,

@@ -151,9 +151,9 @@ def test_boiler_fluid_connections_by_direction(gd):
     assert steam["direction"] == "east" and _xy(steam["target"]) == (1.5, 0.5)
 
 
-def test_offshore_pump_covers_two_tiles_by_its_collision_box(gd):
+def test_offshore_pump_footprint_is_every_tile_its_box_reaches(gd):
     fp = g.footprint(gd, {"name": "offshore-pump", "x": 0.5, "y": 0.5})
-    assert sorted(fp) == [(0, -1), (0, 0)]
+    assert sorted(fp) == [(x, y) for x in (-1, 0, 1) for y in (-1, 0)]
 
 
 def test_pole_supply_area_and_reach(gd):

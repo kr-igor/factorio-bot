@@ -189,6 +189,21 @@ def test_overlap_names_both_entries(rt):
     assert out["ok"] is True, out
 
 
+def test_overlap_is_the_games_box_rule(rt):
+    # measured 2.1.25: the offshore pump's box (1.2 wide) only touches a belt's on the tile
+    # beside it (placeable), but overlaps a second pump's one tile over (refused)
+    out = plan(rt, entities=[{"name": "offshore-pump", "x": 0.5, "y": 0.5},
+                             {"name": "transport-belt", "x": 1.5, "y": 0.5},
+                             {"name": "wooden-chest", "x": -0.5, "y": 0.5}])
+    assert out["ok"] is True, out
+    out = plan(rt, "B2", entities=[{"name": "offshore-pump", "x": 0.5, "y": 0.5},
+                                   {"name": "offshore-pump", "x": 1.5, "y": 0.5}])
+    assert out["ok"] is False and "overlap" in out["detail"], out
+    out = plan(rt, "B3", entities=[{"name": "offshore-pump", "x": 0.5, "y": 0.5},
+                                   {"name": "offshore-pump", "x": 2.5, "y": 0.5}])
+    assert out["ok"] is True, out
+
+
 def test_line_overlapping_an_entity_is_refused(rt):
     out = plan(rt, entities=[{"name": "stone-furnace", "x": 4, "y": 2}],
                lines=[{"item": "transport-belt", "from": {"x": 0, "y": 1}, "to": {"x": 8, "y": 1}}])
