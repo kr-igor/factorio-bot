@@ -40,14 +40,22 @@ Everything in the previous plans' Global Constraints still holds: 2.1 APIs, `sto
   - The mod keeps the registry, sweeps statuses, evaluates rules and samples counters, because only it can do that every few ticks without RCON round-trips.
   - The companion turns stored plans and samples into explanations (plan vs actual, stage order) in pure Python (`planning/`), with unit tests on hand-written cases.
 - **Alert rules live in the mod's `storage`.** They are saved with the game, so they belong to the game's lineage: a fresh map starts with none, a checkpoint save carries them, and two lineages never see each other's rules (the same scope as stored plans and notes). The companion keeps no second copy; the timeline records every `alert_set` call.
-- **Bounded everything.** Fixed caps (constants in one place in the mod, mirrored in `tools.py`):
-  - rules per lineage: 100;
-  - registered entities: 50 000;
-  - entities in one rule or watch: 5 000;
-  - fired-alert log: 200;
-  - targets in one `service` call: 500;
-  - digest: 1 500 bytes;
-  - any result: under `RESULT_LIMIT`.
+- **No caps on how much Claude may monitor; a fixed budget per tick instead** (the player, 2026-12-09:
+  "no need to limit rules. Huge bases may require a lot of rules to manage"):
+  - **No cap** on rules, rules' entities, watches or registered entities.
+  - The mod spends a fixed amount of work per tick: entities swept, rule entities evaluated and
+    watch samples, constants in one place. Everything is visited round-robin, so a bigger base
+    means a longer cycle per rule or watch, never a slower tick.
+  - Each rule and watch reports its current cycle length (`checked_every_s`), so Claude sees
+    how fresh it is. `for_s` hysteresis is measured in game time against those checks.
+  - The perf tests (Tasks 4 and 6) measure the per-tick budget at 5 000 and 50 000 entities and
+    1 000 rules, and set the budget so the tick cost stays within the target.
+  - **Results stay bounded:** a `service` call takes at most 500 targets (a result-size bound,
+    not a monitoring limit; Claude makes more calls). The fired-alert log is a ring of the last
+    200. The digest is at most 1 500 bytes. Every result is under `RESULT_LIMIT`, and long lists
+    are paged.
+  - **Where later tasks still name a cap** (e.g. "capped at 50 000", "100 rules", "at most 50
+    watches"), read it as the perf-test size, not a limit.
 
   Over a cap is `bad_args` with the cap named, never a silent cut. Lists in reports are capped with `*_total` counts.
 - **Surface is an argument, not an assumption.** Every new command, rule and digest section takes or carries a surface name. The default is the character's surface. Code paths that hard-code `character.surface` or `"nauvis"` in the new code are review findings.
@@ -665,6 +673,10 @@ Runs only after the player answers open question 8, within the caps stated there
 - **Space Age APIs not exercised:** platform build events and platform surfaces are measured for existence only (Task 4). Their real behaviour is checked when platform play is planned.
 
 ## Open questions for the player
+
+**Decided by the player, 2026-12-09** ("lgtm, but no need to limit rules. Huge bases may require a lot
+of rules to manage"): all proposals below are accepted, except question 6, where there are no caps
+on rules, watches or registered entities, only a per-tick work budget (see Global Constraints).
 
 1. **`service` pace.** One transfer per game tick, the same pace as `build_plan` places entities (proposed), or a slower pace closer to a human's clicks, e.g. 4 transfers per second? Walking between stances takes most of the time either way.
 2. **Digest cadence.** On every action result that moved time, as deltas, with a full digest every 25 calls (proposed)? Or only every N calls, or only when Claude asks?
