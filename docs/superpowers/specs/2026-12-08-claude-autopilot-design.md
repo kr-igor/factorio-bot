@@ -294,16 +294,18 @@ them, ignore them, or ask them to try again with different constraints.
 
 - **Ratio calculator.** Target items and rates → machine counts, belt counts, inputs; respects
   machine speed, modules, productivity, and quality where relevant.
-- **Layout generator.** A production block for a given recipe chain and rate, packed as tightly
-  as possible within a given area and orientation, with input/output points. Approach is the
-  builder's call: parameterised known-good patterns plus a constraint solver for packing is the
-  expected starting point.
-- **Router.** Belts and pipes between points around obstacles, using underground belts and pipes
+- ~~Layout generator~~ — dropped by the player's "no templates" rule (2026-12-08, below): no tool
+  hands back a finished block. In its place, **geometry helpers**: footprints, where an inserter
+  or drill picks up and drops, pole coverage, a Claude-made plan transformed or tiled K times at an
+  offset, and a check that a plan tiles; and a **rate estimate** of a plan Claude wrote. A search
+  may only repair or optimise a layout Claude proposed, or answer a question Claude asked.
+- **Router.** Belts and pipes between points Claude chooses, around obstacles, using underground belts and pipes
   (pipes underground wherever possible — the player's rule, 2026-12-08),
   minimising length and footprint (A* or similar on the tile grid, aware of belt lanes and
   underground limits).
 - **Validator.** Given a planned layout: collisions, unconnected belts/pipes, machines that will
-  starve or back up, power coverage, inserter reach.
+  starve or back up, power coverage, inserter reach. And that a plan tiled twice is still valid (no collisions, belts
+  and poles joined across the seam), and that nothing in it needs hand-inserted items.
 
 Each returns a plan as a blueprint-like entity list that `place` / `place_ghosts` can consume.
 
@@ -374,6 +376,35 @@ What 10/s means (Factorio 2.1 base recipes; to be re-checked with the ratio calc
   construction robots. Placing them one tool call each is not realistic.
 - A long run: many game hours and a long Claude session. Notes, resume after a context limit,
   and the run cap need to hold up; this is a real test of the companion too.
+
+Rules for this test (set by the player, 2026-12-08):
+- **Scalable: the player can copy and paste a cluster of buildings and double the production.**
+  The factory is built from self-contained, tileable modules (smelting, circuits, science, ...),
+  each with its input and output belts on fixed edges and power poles on its edges so a copy
+  placed beside it chains belts and power with no rework. Trunk belts carry what the copies will
+  draw, or the module's notes state the limit and the next step. Modules are blueprint-friendly:
+  electric machines, and any burner (furnace, boiler) fed fuel by inserters from a belt — nothing
+  that needs items inserted by hand. 1/s is one module; 10/s is K copies.
+- **No templates: Claude gets tools, calculators and algorithms, but makes the design decisions
+  itself.** No canned layouts, no coordinates or placement recipes in the prompt, no blueprint
+  strings or template libraries. Game facts (sizes, drop and pickup offsets, reach, rates) and
+  general advice ("build in modules", "check the rates") are fine. Claude designs every module.
+
+Measured on 2.1.25 + Space Age (test server, 2026-12-08; details and in-world checks in
+`docs/superpowers/plans/2026-12-08-green-science.md`, Task 1), which correct the estimate above:
+- 10/s needs, with assembling machine 2: 80 science, 7 inserter, 4 belt, 10 gear, 7 circuit,
+  10 cable assemblers (118); 55 iron + 15 copper plates/s = 176 + 48 stone furnaces (or 88 + 24
+  steel); 110 + 30 electric drills (0.5 ore/s each) plus ~27 on coal.
+- Power ~33-35 MW at full load: **~38 steam engines (0.9 MW) and ~19 boilers (1.8 MW)**, one
+  offshore pump per 20 boilers; boilers burn ~8.6 coal/s, furnaces ~5 coal/s.
+- Pollution at full load ~3000/min (drill 10/min, boiler 30, stone furnace 2, assembler 2 3).
+- **The starting patches cannot supply 10/s for long.** Seed 424242: iron 731 tiles / 395k ore
+  (room for ~70 drills, ~35 ore/s; 2 hours at 55/s), copper 404 / 227k; the next iron is ~300
+  tiles out (~3-5M), next copper ~390-400 tiles, ~300 tiles from spawners. Seed 98765 (the
+  player's): iron 909 / 516k, copper 308 / 223k; next iron ~309 tiles out (648k).
+- Electric mining drill is a research in 2.1 (25 red); pipes, offshore pump, boiler and steam
+  engine come from the steam-power trigger (craft 50 iron plates); inserters, cable, circuits,
+  small poles and labs from the electronics trigger (craft 10 copper plates).
 
 Order (changed by the player, 2026-12-08, after Milestone 2): **green science at 10/s, with the
 research that needs, comes next; defence comes later.** So Milestone 4's planning tools
