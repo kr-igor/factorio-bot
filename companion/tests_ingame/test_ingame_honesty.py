@@ -24,7 +24,7 @@ MINING_SPEED = 0.5  # the character's hand-mining speed
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
-               "ap_pollution", "ap_tiles", "ap_finished"}
+               "ap_pollution", "ap_tiles", "ap_finished", "ap_save"}
 
 
 @pytest.fixture
@@ -440,6 +440,101 @@ def test_wait_changes_nothing_but_time(h):
     assert in_hands in (0, 1), (b, a)
     assert a.get("coal", 0) <= b.get("coal", 0)
     assert set(a) <= set(b) | {"iron-plate"}
+
+
+# ====================================================================== mine_area / pickup_many / save
+
+def far_trees(h):
+    """A rectangle around the nearest tree holding 2 to 6 trees, and those trees."""
+    teleport(h, 0, 0)
+    for t in h.rcon("dev_find", {"what": "trees", "n": 40})["trees"]:
+        x, y = math.floor(t["position"]["x"]), math.floor(t["position"]["y"])
+        box = (x - 3, y - 3, x + 4, y + 4)
+        teleport(h, x, y)
+        near = h.rcon("dev_find", {"what": "trees", "n": 50, "radius": 8})
+        inside = [q for q in near["trees"] if box[0] <= q["position"]["x"] <= box[2] and
+                  box[1] <= q["position"]["y"] <= box[3]]
+        if 2 <= len(inside) <= 6:
+            return box, inside, near["character_mining_speed"]
+    pytest.skip("no small tree cluster near spawn")
+
+
+def test_mine_area_far_away_walks_and_never_mines_from_afar(h):
+    """The area is 20 tiles from the character: it walks there (no step longer than the running
+    speed, sampled every tick with dev_track) and every tree is mined from within hand reach (the
+    track comes within reach of each tree's box: about 2.7 tiles, never 20). Nothing is created:
+    the wood gained is the trees' own."""
+    box, trees, speed = far_trees(h)
+    x1, y1, x2, y2 = box
+    setup(h, x1 - 20, (y1 + y2) / 2)
+    assert h.rcon("dev_track", {"start": True})["ok"] is True
+    act(h, "ma", "mine_area", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "kinds": ["trees"]})
+    s = wait_end(h, "ma", timeout_s=120)
+    tr = h.rcon("dev_track", {})
+    pts, run_speed = tr["samples"], tr["running_speed"]
+    r = s["report"]
+    print("far mine_area", r, "samples", len(pts))
+    assert s["status"] == "finished", s
+    assert r["mined"]["trees"] == len(trees) and r["walked"] >= 15
+    assert r["gained"] == {"wood": sum(t["wood"] for t in trees)}
+    steps = [math.hypot(b["x"] - a["x"], b["y"] - a["y"]) / max(1, b["tick"] - a["tick"])
+             for a, b in zip(pts, pts[1:])]
+    assert max(steps) <= run_speed + 1e-3, max(steps)
+    for t in trees:
+        closest = min(math.hypot(p["x"] - t["position"]["x"], p["y"] - t["position"]["y"])
+                      for p in pts)
+        assert closest <= 3.5, (t, closest)  # hand reach to the tree's box, never from afar
+    assert pts[0]["x"] < x1 - 15  # it did start far away
+
+
+def test_mine_area_never_faster_than_the_mining_time(h):
+    """Trees mined one after another: the command's ticks are at least the sum of their mining
+    times at the character's mining speed (a player's hand-mining time), the game's own count."""
+    box, trees, speed = far_trees(h)
+    x1, y1, x2, y2 = box
+    setup(h, (x1 + x2) / 2, (y1 + y2) / 2)
+    tick = poll(h)["tick"]
+    act(h, "ma", "mine_area", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "kinds": ["trees"]})
+    s = wait_end(h, "ma", timeout_s=120)
+    assert s["status"] == "finished", s
+    expected = sum(t["mining_time"] for t in trees) / speed * 60
+    print("mine_area ticks", ticks_of(s), "mining time", expected, "trees", len(trees))
+    assert ticks_of(s) >= expected and poll(h)["tick"] - tick >= expected
+
+
+def test_pickup_many_of_another_forces_building(h):
+    setup(h, stone_furnace=1)
+    own = build(h, "f1", "stone-furnace", 3, 0)
+    out = lua(h, 'local e = game.surfaces.nauvis.create_entity{name = "wooden-chest", '
+                 'position = {-3.5, 0.5}, force = "enemy"} rcon.print(e and e.unit_number or 0)')
+    enemy = int(out)
+    assert enemy > 0, out
+    try:
+        r = bad_args(h, "pm", "pickup_many", {"unit_numbers": [own, enemy]})
+        assert "unit_numbers[2]" in r["detail"] and "not your building" in r["detail"]
+        assert at(h, 3, 0) != []  # the own furnace stayed too
+    finally:
+        lua(h, 'for _, e in pairs(game.surfaces.nauvis.find_entities_filtered{name = '
+               '"wooden-chest", force = "enemy"}) do e.destroy() end rcon.print("ok")')
+
+
+@pytest.mark.parametrize("name", ["test-save", "autopilot-", "autopilot-../../escape",
+                                  "autopilot-x.zip", "AUTOPILOT-x", "saves/autopilot-x"])
+def test_ap_save_with_a_name_without_the_prefix(h, name):
+    """Only autopilot-<letters, digits, - _> is saved: nothing else is written (no file appears
+    anywhere under the server's write-data), and the game stays paused on its tick."""
+    setup(h)
+    saves = Path(h.server_dir) / "saves"
+    before_files = sorted(p.name for p in saves.glob("*")) if saves.exists() else []
+    tick = poll(h)["tick"]
+    r = h.rcon("ap_save", {"name": name})
+    assert r["ok"] is False and r["error"] == "bad_args", r
+    time.sleep(0.5)
+    after_files = sorted(p.name for p in saves.glob("*")) if saves.exists() else []
+    assert after_files == before_files
+    assert not list(Path(h.server_dir).rglob("*escape*"))
+    p = poll(h)
+    assert p["paused"] is True and p["tick"] == tick
 
 
 # ====================================================================== RCON only, devtools

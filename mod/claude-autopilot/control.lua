@@ -21,6 +21,9 @@ runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
 runner.register("wait", require("scripts.actions.wait"))
+runner.register("mine_area", require("scripts.actions.mine_area"))
+runner.register("pickup_many", require("scripts.actions.pickup_many"))
+local checkpoint = require("scripts.checkpoint")
 local targets = require("scripts.target")
 local geom = require("scripts.geom")
 
@@ -391,6 +394,12 @@ bridge.register("ap_finished", function(args)
   if not ok or p == nil then bridge.fail("bad_args", "unknown recipe " .. recipe) end
   local _, force, surface = observer()
   return observe.finished(force, surface, recipe)
+end)
+
+-- {name}: save the game as `name` (checkpoint.lua: an "autopilot-" name, a multiplayer game
+-- only). Needs no run: the companion saves at run end too.
+bridge.register("ap_save", function(args)
+  return checkpoint.save(args.name)
 end)
 
 local function args_table(args)

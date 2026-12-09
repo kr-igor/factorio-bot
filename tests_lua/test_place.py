@@ -173,6 +173,28 @@ def test_fallback_fast_replace_returns_the_old_belt(rt):
     assert rt.world.creates[2].fast_replace is True
 
 
+@pytest.mark.parametrize("old,new,pos", [
+    ("assembling-machine-1", "assembling-machine-2", (4.5, 0.5)),
+    ("burner-inserter", "inserter", (2.5, 0.5)),
+])
+def test_upgrade_by_fast_replace_returns_the_old_building(rt, old, new, pos):
+    """An AM2 over an AM1, an inserter over a burner inserter: the same fast-replace path as a
+    belt turned (create_entity with fast_replace, character = c); the old building's item comes
+    back to the inventory. Recipe and contents are the game's: test_ingame_place."""
+    give(rt, old, 1)
+    give(rt, new, 1)
+    place(rt, "a", item=old, x=pos[0], y=pos[1])
+    assert rt.status("a")["status"] == "finished"
+    before = entities(rt, old)[0]
+    place(rt, "b", item=new, x=pos[0], y=pos[1])
+    s = rt.status("b")
+    assert s["status"] == "finished", s
+    assert s["report"]["replaced"]["unit_number"] == before.unit_number
+    assert before.valid is False and len(entities(rt, new)) == 1
+    assert count(rt, old) == 1 and count(rt, new) == 0
+    assert rt.world.creates[2].fast_replace is True
+
+
 def test_same_direction_belt_is_cannot_place(rt):
     give(rt, "transport-belt", 2)
     place(rt, "a", item="transport-belt", x=3.5, y=0.5)

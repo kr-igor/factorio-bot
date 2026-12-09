@@ -521,12 +521,124 @@ def test_wait_changes_nothing_but_time(rt):
     assert len(rt.world.rotate_calls) == 0 and rt.world.queue_sets is None
 
 
+# ====================================================================== mine_area / pickup_many / save
+
+def trees_left(rt, trees):
+    return [t for t in trees if t.valid]
+
+
+def test_mine_area_out_of_reach_walks_and_never_mines_from_afar(rt):
+    """Trees 12-16 tiles away, hand reach 2.7 (as the game's resource reach): the character walks
+    there (no step longer than the running speed, never teleported) and every tree is gone only
+    while the character stands within reach of it. Conservation: 4 wood per tree, nothing else."""
+    rt.character.reach_distance = 2.7  # the fake's can_reach_entity: the game's short hand reach
+    trees = [rt.add_tree(x, y) for x, y in ((12, 0), (14, 2), (16, -1))]
+    before = snapshot(rt)
+    rt.act("ma", "mine_area", {"x1": 10, "y1": -3, "x2": 18, "y2": 4})
+    mined_from = []
+    answered = 0
+    for _ in range(3000):
+        reqs = rt.path_requests()
+        while answered < len(reqs):
+            answered += 1
+            g = reqs[answered - 1].params.goal
+            rt.path_found([(g.x, g.y)], request=answered)
+        left = trees_left(rt, trees)
+        if rt.run_ticks(1) == 0:
+            break
+        p = rt.character.position
+        for t in left:
+            if not t.valid:
+                mined_from.append(math.hypot(t.position.x - p.x, t.position.y - p.y))
+    s = rt.status("ma")
+    assert s["status"] == "finished", s
+    r = s["report"]
+    assert r["mined"] == {"trees": 3, "rocks": 0} and r["gained"] == {"wood": 12}
+    assert len(mined_from) == 3 and max(mined_from) <= 2.7 + 0.15, mined_from
+    pts = [(0.0, 0.0)] + rt.positions()
+    steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    assert max(steps) <= 0.15 + 1e-9 and r["walked"] >= 9
+    after = snapshot(rt)
+    assert after["items"] == {**before["items"], "wood": 12}
+    assert after["entities"] == {}  # the three trees are gone, nothing else appeared
+
+
+def test_mine_area_never_faster_than_the_mining_time(rt):
+    """Three trees in reach: no tree's wood before its whole mining time (30 ticks in the fake
+    world) has passed, one tree after another; the command's ticks are at least 3 x 30."""
+    for x, y in ((2, 0), (0, 2), (-2, 0)):
+        rt.add_tree(x, y)
+    tick = rt.game.tick
+    rt.act("ma", "mine_area", {"x1": -4, "y1": -4, "x2": 4, "y2": 4, "kinds": ["trees"]})
+    for _ in range(400):
+        if rt.run_ticks(1) == 0:
+            break
+        assert rt.wood() <= 4 * ((rt.game.tick - tick) // 30)
+    s = rt.status("ma")
+    assert s["status"] == "finished" and rt.wood() == 12, s
+    assert s["report"]["ticks"] >= 3 * 30 and rt.game.tick - tick >= 3 * 30
+
+
+def test_pickup_many_with_another_forces_building(rt):
+    """One of the list is another force's chest: the whole command is refused before anything
+    moves (the character's own furnace in the same list stays where it is)."""
+    furnace(rt, inventories=[{"coal": 5}])
+    rt.add_entity(name="wooden-chest", type="container", x=2, y=2, unit_number=90, half=0.35,
+                  force=rt.lua.table_from({"name": "enemy"}))
+    r = bad_args(rt, "pickup_many", {"unit_numbers": [70, 90]})
+    assert "unit_numbers[2]" in r["detail"] and "not your building" in r["detail"]
+    assert rt.character.writes.mining == 0
+
+
+def test_pickup_many_is_never_faster_than_each_buildings_mining_time(rt):
+    furnace(rt, x=3, unit=70, inventories=[{"coal": 5}])
+    furnace(rt, x=-3, unit=71, inventories=[{"iron-ore": 7}])
+    before = snapshot(rt)
+    tick = rt.game.tick
+    rt.act("pm", "pickup_many", {"unit_numbers": [70, 71]})
+    rt.run_ticks(500)
+    s = rt.status("pm")
+    assert s["status"] == "finished", s
+    assert s["report"]["ticks"] >= 2 * 30 and rt.game.tick - tick >= 2 * 30
+    after = snapshot(rt)
+    assert after["items"] == {**before["items"], "stone-furnace": 2}  # conserved
+    assert after["entities"] == {}
+
+
+@pytest.mark.parametrize("name", ["my-base", "autopilot-", "autopilot-../evil", "autopilot-a.zip",
+                                  "Autopilot-x", "autopilot-a b", "", 5])
+def test_ap_save_under_a_name_without_the_prefix(rt, name):
+    """Only "autopilot-<letters, digits, - _>" names: the player's own saves can't be
+    overwritten, and no path or extension gets through."""
+    before = snapshot(rt)
+    r = rt.invoke("ap_save", {"name": name})
+    assert r["ok"] is False and r["error"] == "bad_args", r
+    assert len(rt.game.saves) == 0 and snapshot(rt) == before
+
+
+def test_ap_save_in_a_single_player_game_is_refused(rt):
+    rt.game.multiplayer = False
+    r = rt.invoke("ap_save", {"name": "autopilot-run-1"})
+    assert r["ok"] is False and r["error"] == "not_multiplayer", r
+    assert len(rt.game.saves) == 0
+
+
+def test_ap_save_changes_nothing_and_keeps_the_game_paused(rt):
+    give(rt, coal=3)
+    before = snapshot(rt)
+    assert rt.game.tick_paused is True
+    r = rt.invoke("ap_save", {"name": "autopilot-run-1"})
+    assert r["ok"] is True and r["saved"] == "autopilot-run-1" and r["paused"] is True, r
+    assert list(rt.game.saves.values()) == ["autopilot-run-1"]
+    assert snapshot(rt) == before and rt.game.tick_paused is True
+
+
 # ====================================================================== RCON only
 
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
-               "ap_pollution", "ap_tiles", "ap_finished"}
+               "ap_pollution", "ap_tiles", "ap_finished", "ap_save"}
 
 # arguments that would change something if the command ran
 CHAT_ARGS = {
@@ -538,6 +650,7 @@ CHAT_ARGS = {
     "ap_continue": {"command_id": "live"}, "ap_status": {"command_id": "live"},
     "ap_poll": {"game_events": True},
     "ap_dump": {"what": "prototypes"},
+    "ap_save": {"name": "autopilot-typed-in-chat"},
 }
 
 
@@ -564,6 +677,7 @@ def test_every_ap_command_typed_in_chat_is_rcon_only(rt):
     assert (after["state"], after["run_id"], after["command"]) == \
            (poll["state"], poll["run_id"], poll["command"])
     assert rt.status("live")["status"] == "running"
+    assert len(rt.game.saves) == 0  # ap_save typed in chat saved nothing
 
 
 def test_the_test_interface_is_absent_without_devtools():
@@ -602,6 +716,7 @@ CALLS = [
     r"\bset_filter\b", r"\brevive\b", r"\bcopy_settings\b", r"\bset_driver\b",
     r"\bset_passenger\b", r"\bset_infinity_\w+", r"\bconnect_neighbour\b",
     r"\bset_vehicle\w*", r"\bcreate_character\b", r"\bset_controller\b",
+    r"\bserver_save\b", r"\bauto_save\b",
     # honesty.lua's own movers (their bodies are marked too; every caller must be)
     r"\b(?:take_items|give_items|insert_into|take_from|pick_up_ground_items)\s*\(",
     r"\bhonesty\.spill\s*\(",
@@ -622,7 +737,7 @@ DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
 
 
 def audit_items(text=None):
-    """The audit list in honesty.lua: {key: text} for items 1-15, P and R."""
+    """The audit list in honesty.lua: {key: text} for items 1-18, P and R."""
     text = HONESTY.read_text() if text is None else text
     block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
     items, key = {}, None
@@ -680,7 +795,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 16)} | {"P", "R"}
+    assert set(items) == {str(i) for i in range(1, 19)} | {"P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

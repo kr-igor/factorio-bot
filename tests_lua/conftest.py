@@ -215,6 +215,10 @@ function fake.new_game()
     } } },
   }
   game.get_player = function(i) return game.players[i] end
+  -- a dedicated server unless a test sets game.multiplayer = false; server_save calls are kept
+  game.multiplayer, game.saves = true, {}
+  game.is_multiplayer = function() return game.multiplayer end
+  game.server_save = function(name) game.saves[#game.saves + 1] = name end
   return game
 end
 """
@@ -1145,7 +1149,7 @@ function world.blocker(name, pos, dir)
   for _, e in ipairs(world.entities) do
     if e.valid and e.type ~= "item-entity" and overlaps(e.selection_box, box) then
       if group and e.prototype.fast_replaceable_group == group and e.position.x == pos.x and
-         e.position.y == pos.y and e.direction ~= dir then
+         e.position.y == pos.y and (e.direction ~= dir or e.name ~= name) then
         replace = e
       else
         return e
@@ -1308,6 +1312,21 @@ prototypes.entity["assembling-machine-1"].crafting_categories = { crafting = tru
 prototypes.entity["burner-inserter"] = proto("inserter", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 })
 prototypes.entity["assembling-machine-1"].name = "assembling-machine-1"
 prototypes.entity["burner-inserter"].name = "burner-inserter"
+-- upgrades (fast replace by a better building of the same group, as on 2.1.25)
+prototypes.entity["assembling-machine-2"] = proto("assembling-machine", 3, 3, { -1.2, -1.2 },
+                                                 { 1.2, 1.2 })
+prototypes.entity["assembling-machine-2"].name = "assembling-machine-2"
+prototypes.entity["assembling-machine-2"].crafting_categories =
+  prototypes.entity["assembling-machine-1"].crafting_categories
+prototypes.entity["inserter"] = proto("inserter", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 })
+prototypes.entity["inserter"].name = "inserter"
+for n, g in pairs({ ["assembling-machine-1"] = "assembling-machine",
+                    ["assembling-machine-2"] = "assembling-machine",
+                    ["burner-inserter"] = "inserter", inserter = "inserter" }) do
+  prototypes.entity[n].fast_replaceable_group = g
+  prototypes.item[n] = { name = n, stack_size = 50, place_result = prototypes.entity[n] }
+  prototypes.entity[n].items_to_place_this = { { name = n, count = 1 } }
+end
 prototypes.entity["transport-belt"].fast_replaceable_group = "transport-belt"
 prototypes.entity["fast-transport-belt"].fast_replaceable_group = "transport-belt"
 for _, n in ipairs({ "stone-furnace", "burner-mining-drill", "transport-belt", "wooden-chest",

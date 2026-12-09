@@ -64,20 +64,24 @@ local function minable(e)
   return ok and m
 end
 
+-- Why the character can't pick `target` up at all (not a building, not its force's, not
+-- minable), or nil. Shared with pickup_many, which checks its whole list before anything moves.
+function pickup.refusal(c, target)
+  if NOT_BUILDINGS[target.type] then
+    return "cannot pick up " .. target.name .. " (type " .. target.type ..
+           "): only buildings (mine trees, rocks and resources with mine)"
+  end
+  if target.force ~= c.force then return target.name .. " is not your building" end
+  if not minable(target) then return target.name .. " cannot be picked up" end
+  return nil
+end
+
 function pickup.start(ctx, args)
   local c, slot = ctx.character, ctx.slot
   local target, why = targets.find(ctx, args)
   if target == nil then return {error = "bad_args", detail = why} end
-  if NOT_BUILDINGS[target.type] then
-    return {error = "bad_args", detail = "cannot pick up " .. target.name .. " (type " ..
-            target.type .. "): only buildings (mine trees, rocks and resources with mine)"}
-  end
-  if target.force ~= c.force then
-    return {error = "bad_args", detail = target.name .. " is not your building"}
-  end
-  if not minable(target) then
-    return {error = "bad_args", detail = target.name .. " cannot be picked up"}
-  end
+  local refused = pickup.refusal(c, target)
+  if refused then return {error = "bad_args", detail = refused} end
   slot.target = target
   slot.target_info = {name = target.name, unit_number = target.unit_number,
                       position = {x = target.position.x, y = target.position.y}}

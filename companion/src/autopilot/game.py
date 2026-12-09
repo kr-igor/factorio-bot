@@ -244,6 +244,14 @@ class GameClient:
         out["tick"] = self.last_tick
         return out
 
+    async def save(self, name: str) -> dict:
+        """game.server_save(name) through ap_save: {saved, tick, paused}. The name must start with
+        protocol.SAVE_PREFIX (checked here too, before any RCON traffic); the mod refuses other
+        names (bad_args) and a single-player game (not_multiplayer)."""
+        if not isinstance(name, str) or not name.startswith(protocol.SAVE_PREFIX):
+            raise GameError("bad_args", f"the save name must start with {protocol.SAVE_PREFIX}")
+        return await self._call(protocol.SAVE, {"name": name})
+
     async def yield_(self, command_id: str) -> dict:
         return await self._call(protocol.YIELD, {"command_id": command_id})
 

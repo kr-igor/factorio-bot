@@ -31,6 +31,7 @@ import asyncio
 import itertools
 import json
 import math
+import re
 import struct
 from typing import Any
 
@@ -45,7 +46,7 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research", "place_line", "build_plan", "wait")
+         "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -146,6 +147,8 @@ class FakeGame:
         self.tiles_fn = lambda area: {"water": {}, "resources": {}, "obstacles": {},
                                       "cliffs": {}, "entities": {}, "entities_total": 0,
                                       "obstacles_total": 0}
+        self.saves: list[str] = []  # ap_save names
+        self.multiplayer = True
         self.acts: list[tuple[str, dict]] = []
         self.commands: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
@@ -586,6 +589,50 @@ class FakeGame:
             rep.setdefault("lines", {})
             rep.setdefault("walked", 0)
             rep.setdefault("path", {"player": 0, "fallback": len(built)})
+        elif kind == "mine_area" and all(_num(args.get(k)) for k in ("x1", "y1", "x2", "y2")):
+            # every tree / rock whose position is in the area (kinds as asked) goes: 4 wood or 4
+            # stone each. Empty lists come back as {} as from the real game.
+            kinds = args.get("kinds") or ["trees", "rocks"]
+            types = {"tree"} if kinds == ["trees"] else {"simple-entity"} \
+                if kinds == ["rocks"] else {"tree", "simple-entity"}
+            mined, gained = {"trees": 0, "rocks": 0}, {}
+            for e in list(self.entities):
+                p = e["position"]
+                if e["type"] in types and args["x1"] <= p["x"] <= args["x2"] and \
+                        args["y1"] <= p["y"] <= args["y2"]:
+                    self.entities.remove(e)
+                    tree = e["type"] == "tree"
+                    item = "wood" if tree else "stone"
+                    mined["trees" if tree else "rocks"] += 1
+                    gained[item] = gained.get(item, 0) + 4
+                    self.inventory[item] = self.inventory.get(item, 0) + 4
+            rep = cmd["report"]
+            rep.setdefault("targets", mined["trees"] + mined["rocks"])
+            rep.setdefault("mined", mined)
+            rep.setdefault("gained", gained or {})
+            rep.setdefault("remaining", {"count": 0, "nearest": {}})
+            rep.setdefault("unreached", {})
+            rep.setdefault("unreached_count", 0)
+            rep.setdefault("gone", 0)
+            rep.setdefault("walked", 0)
+            rep.setdefault("uncharted_chunks", 0)
+        elif kind == "pickup_many" and isinstance(args.get("unit_numbers"), list):
+            picked, gained = [], {}
+            for u in args["unit_numbers"]:
+                e = self._entity(u)
+                if e is not None:
+                    self.entities.remove(e)
+                    self.inventory[e["name"]] = self.inventory.get(e["name"], 0) + 1
+                    gained[e["name"]] = gained.get(e["name"], 0) + 1
+                    picked.append({"unit_number": u, "name": e["name"],
+                                   "position": e["position"]})
+            rep = cmd["report"]
+            rep.setdefault("total", len(args["unit_numbers"]))
+            rep.setdefault("picked", picked or {})
+            rep.setdefault("gained", gained or {})
+            rep.setdefault("remaining", {})
+            rep.setdefault("gone", 0)
+            rep.setdefault("walked", 0)
         elif kind == "pickup" and "unit_number" in args:
             for e in self.entities:
                 if e.get("unit_number") == args["unit_number"]:
@@ -801,6 +848,16 @@ class FakeGame:
                     for e in self.entities if e.get("recipe") == recipe]
         return {"recipe": recipe, "machines": machines or {}, "machines_total": len(machines),
                 "sum": sum(m["products_finished"] for m in machines), "tick": self.tick}
+
+    def _cmd_save(self, args: dict) -> dict:
+        """ap_save: the name kept in `saves` (no file); the mod's refusals."""
+        name = args.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"autopilot-[A-Za-z0-9_-]+", name):
+            raise _BadArgs("the save name must start with autopilot- (letters, digits, - and _)")
+        if not self.multiplayer:
+            raise _Error("not_multiplayer", "game.server_save saves only a multiplayer game")
+        self.saves.append(name)
+        return {"saved": name, "tick": self.tick, "paused": self.paused}
 
     def _cmd_yield(self, args: dict) -> dict:
         cmd = self._command(args)

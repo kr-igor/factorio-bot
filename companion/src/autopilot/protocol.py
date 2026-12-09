@@ -28,8 +28,12 @@ POWER = "power"
 POLLUTION = "pollution"
 TILES = "tiles"
 FINISHED = "finished"
+SAVE = "save"
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
-            RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED)
+            RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
+            SAVE)
+# ap_save names: the mod refuses any other (never one of the player's own saves).
+SAVE_PREFIX = "autopilot-"
 
 # ap_poll states.
 IDLE, REQUESTED, RUNNING, TAKE_BACK = "idle", "requested", "running", "take_back"
@@ -43,8 +47,10 @@ CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"
 BUILD_PLAN = "build_plan"
 WAIT = "wait"
+MINE_AREA, PICKUP_MANY = "mine_area", "pickup_many"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
-ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind")
+ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind",
+               "not_multiplayer", "save_failed")
 BAD_REPLY = "bad_reply"
 
 

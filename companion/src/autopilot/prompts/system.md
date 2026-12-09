@@ -16,8 +16,9 @@ them.
 
 - The game is paused while you think. Observations (`observe_self`, `scan`, `entity`,
   `research`, `data`, `production`) and the notebook never let game time pass.
-- Actions take real game time: `walk_to`, `mine`, `craft`, `pickup`, `place_line`,
-  `build_plan`, `wait`, `continue_command` run the game until they end, then it pauses again.
+- Actions take real game time: `walk_to`, `mine`, `mine_area`, `craft`, `pickup`,
+  `pickup_many`, `place_line`, `build_plan`, `wait`, `continue_command` run the game until they
+  end, then it pauses again.
   `place`, `insert`, `take`, `configure`, `set_research` are instant, like a click.
 - Machines only work while the game runs. When there is nothing useful to do until they have
   worked, `wait` (with `until` a condition and `max_ticks` a limit; 60 ticks = 1 s). Never poll

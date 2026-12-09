@@ -140,7 +140,9 @@ class Harness:
         return self.password_file.read_text().strip()
 
     def prepare(self) -> None:
-        for d in (self.base, self.mods, self.save.parent, self.server_dir, self.client_dir):
+        # server_dir / "saves": game.server_save (ap_save) fails when write-data has no saves dir
+        for d in (self.base, self.mods, self.save.parent, self.server_dir, self.client_dir,
+                  self.server_dir / "saves"):
             d.mkdir(parents=True, exist_ok=True)
         for role, wd in (("server", self.server_dir), ("client", self.client_dir)):
             self._config(role).write_text(

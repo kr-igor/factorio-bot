@@ -93,7 +93,7 @@ def test_data_recipe(rt):
     assert r["products"] == [{"type": "item", "name": "iron-gear-wheel", "amount": 1}]
     assert r["enabled"] is True and r["hand_craftable"] is True
     assert r["categories"] == ["crafting"]
-    assert r["made_in"] == ["assembling-machine-1"]
+    assert sorted(r["made_in"]) == ["assembling-machine-1", "assembling-machine-2"]
 
 
 def test_data_smelting_recipe_is_not_hand_craftable(rt):

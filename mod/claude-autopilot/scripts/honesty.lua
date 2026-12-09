@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-15, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-18, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -113,6 +113,20 @@
 --     output count or status, a technology's researched flag). The character is left as it is
 --     (no walking / mining / selection state is set), so a player standing still is all it is;
 --     the player's machines, research and the character's own crafting queue run meanwhile.
+-- 16. actions/mine_area.lua writes nothing itself: for each tree or rock in the area that the
+--     force can see (sight below), nearest first, it runs walk.lua's steps (item 1: walking speed,
+--     never teleported) until the target is within hand-mining reach (reach_mine below), then
+--     mine.lua's start / tick for that one target (item 2: selected and mining_state every tick,
+--     reach checked every tick, the game's own mining time). Its room check (fits,
+--     pickup_items below) only reads.
+-- 17. actions/pickup_many.lua writes nothing itself: for each building of the list (all checked
+--     first with pickup.lua's refusal: the character's force, minable), nearest first, walk.lua's
+--     steps (item 1) until it is within reach_pickup below, then pickup.lua's start / tick for
+--     that one building (item 7: its inventory check, selected and mining_state every tick, the
+--     building's real mining time; the game moves the building and its contents).
+-- 18. checkpoint.lua: `game.server_save(name)` for ap_save, only under an "autopilot-" name
+--     (letters, digits, - and _: never one of the player's own saves) and only in a multiplayer
+--     game. It saves the game; changes nothing in the world, and does not unpause it.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

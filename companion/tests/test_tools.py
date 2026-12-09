@@ -7,12 +7,13 @@ import time
 import pytest
 
 from autopilot.game import GameClient
+from autopilot.protocol import GameError
 from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, build_server
 from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
-             "build_plan", "pickup",
+             "build_plan", "pickup", "mine_area", "pickup_many",
              "insert", "take", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished",
@@ -1200,6 +1201,7 @@ VALID = {
                                                "count": 1},
     "take": {"unit_number": 103}, "configure": {"unit_number": 103, "rotate": "cw"},
     "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
+    "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 
@@ -1406,3 +1408,72 @@ async def test_tiles_splits_a_cut_block_into_quarters(game, live_run, fake_game)
     asked.clear()
     r = await game.tiles(0, 0, 32, 32, min_side=32)
     assert asked == [32] and r["truncated"] is True
+
+
+# ------------------------------------------------------------------ hand actions at scale
+
+async def test_mine_area_clears_trees_and_rocks_in_the_area(tools, fake_game, run):
+    r = await tools.call("mine_area", {"x1": -12, "y1": 0, "x2": 8, "y2": 6,
+                                       "why": "clear the build site"})
+    assert r["status"] == "finished", r
+    rep = r["report"]
+    assert rep["mined"] == {"trees": 1, "rocks": 1} and rep["gained"] == {"wood": 4, "stone": 4}
+    assert rep["unreached"] == [] and rep["remaining"]["nearest"] == []
+    assert fake_game.acts == [("mine_area", {"x1": -12, "y1": 0, "x2": 8, "y2": 6})]
+    assert _tool_calls(run)[-1]["why"] == "clear the build site"
+
+
+async def test_mine_area_kinds_reach_the_game(tools, fake_game):
+    r = await tools.call("mine_area", {"x1": -12, "y1": 0, "x2": 8, "y2": 6,
+                                       "kinds": ["trees", "trees"], "why": "wood"})
+    assert r["report"]["mined"] == {"trees": 1, "rocks": 0}
+    assert fake_game.acts[-1][1]["kinds"] == ["trees"]
+
+
+@pytest.mark.parametrize("args", [
+    {"x1": 0, "y1": 0, "x2": 0, "y2": 5},
+    {"x1": 0, "y1": 0, "x2": 129, "y2": 5},
+    {"x1": 0, "y1": 0, "x2": 5},
+    {"x1": "0", "y1": 0, "x2": 5, "y2": 5},
+    {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": ["ore"]},
+    {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": []},
+    {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": "trees"},
+])
+async def test_mine_area_bad_args(tools, fake_game, args):
+    r = await tools.call("mine_area", {**args, "why": "w"})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
+
+
+async def test_mine_area_needs_why(tools, fake_game):
+    r = await tools.call("mine_area", {"x1": 0, "y1": 0, "x2": 5, "y2": 5})
+    assert r["reason"] == "why_required" and fake_game.acts == []
+
+
+async def test_pickup_many_picks_the_listed_buildings(tools, fake_game):
+    r = await tools.call("pickup_many", {"unit_numbers": [103], "why": "move the chest"})
+    assert r["status"] == "finished", r
+    assert [p["unit_number"] for p in r["report"]["picked"]] == [103]
+    assert r["report"]["remaining"] == [] and fake_game.inventory["wooden-chest"] == 1
+    assert fake_game.acts == [("pickup_many", {"unit_numbers": [103]})]
+
+
+@pytest.mark.parametrize("units", [[], [0], [1.5], ["103"], [103, 103], list(range(1, 202)),
+                                   103, None])
+async def test_pickup_many_bad_args(tools, fake_game, units):
+    args = {"why": "w"} if units is None else {"unit_numbers": units, "why": "w"}
+    r = await tools.call("pickup_many", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
+
+
+async def test_save_through_the_game_client(game, fake_game):
+    r = await game.save("autopilot-run-1")
+    assert r["saved"] == "autopilot-run-1" and fake_game.saves == ["autopilot-run-1"]
+    with pytest.raises(GameError) as e:
+        await game.save("my-own-base")
+    assert e.value.code == "bad_args" and fake_game.saves == ["autopilot-run-1"]
+    fake_game.multiplayer = False
+    with pytest.raises(GameError) as e:
+        await game.save("autopilot-run-2")
+    assert e.value.code == "not_multiplayer"

@@ -39,8 +39,8 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "build_plan", "pickup",
-                "insert", "take",
+ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", "build_plan",
+                "pickup", "pickup_many", "insert", "take",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished")
@@ -66,6 +66,9 @@ MAX_PRODUCTION_NAMES = 20
 MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
+MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
+MINE_AREA_KINDS = ("trees", "rocks")
+MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
@@ -312,7 +315,8 @@ class FactorioServer(MCPServer):
         self.app_settings = settings
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
-            "walk_to": self._walk_to, "mine": self._mine, "craft": self._craft,
+            "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
+            "pickup_many": self._pickup_many, "craft": self._craft,
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take,
@@ -430,6 +434,49 @@ class FactorioServer(MCPServer):
             game_args["count"] = count
         return self._action_result(await self.game.run_command(
             protocol.MINE, game_args, **self._wait_kwargs()))
+
+    async def _mine_area(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_MINE_AREA_SIDE or \
+                area["y2"] - area["y1"] > MAX_MINE_AREA_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_MINE_AREA_SIDE} tiles per side: "
+                           "split it")
+        game_args: dict[str, Any] = dict(area)
+        if _given(args, "kinds"):
+            kinds = args["kinds"]
+            if not isinstance(kinds, list) or not kinds or \
+                    any(k not in MINE_AREA_KINDS for k in kinds):
+                raise ArgError("bad_args", f"kinds must be a list of \"trees\" and / or "
+                               f"\"rocks\", got {kinds!r}")
+            game_args["kinds"] = list(dict.fromkeys(kinds))
+        result = self._action_result(await self.game.run_command(
+            protocol.MINE_AREA, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "unreached")
+            if isinstance(report.get("remaining"), dict):
+                _lists(report["remaining"], "nearest")
+        return result
+
+    async def _pickup_many(self, args: dict) -> dict:
+        units = args.get("unit_numbers")
+        if not isinstance(units, list) or not 1 <= len(units) <= MAX_PICKUP_MANY:
+            raise ArgError("bad_args", f"unit_numbers must be a list of 1 to {MAX_PICKUP_MANY} "
+                           f"of your buildings' unit_numbers, got {units!r}")
+        for u in units:
+            if not _is_int(u) or u <= 0:
+                raise ArgError("bad_args", f"unit_numbers must hold positive integers, got {u!r}")
+        if len(set(units)) != len(units):
+            raise ArgError("bad_args", "unit_numbers lists a building twice")
+        result = self._action_result(await self.game.run_command(
+            protocol.PICKUP_MANY, {"unit_numbers": units}, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "picked", "remaining")
+        return result
 
     async def _craft(self, args: dict) -> dict:
         recipe = args.get("recipe")
@@ -808,6 +855,48 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("mine", {k: v for k, v in args.items()
                                                     if v is not None}))
 
+    async def mine_area(
+        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
+        y1: Annotated[float, Field(description="Its top edge.")],
+        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 128 "
+                                               "tiles from x1.")],
+        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 128 "
+                                               "tiles from y1.")],
+        why: Why,
+        kinds: Annotated[list[str] | None, Field(
+            description="[\"trees\"], [\"rocks\"] or both (default both).")] = None,
+    ) -> str:
+        """Clear the trees and / or rocks standing in an area by hand: nearest first, you walk to
+        each one and mine it exactly as mine does (hand reach, hand-mining time; game time
+        passes: about a second per tree plus the walking). Only what your map shows (charted
+        chunks) is mined; report.uncharted_chunks counts the part of the area you have not seen.
+        At most 500 trees and rocks per call (else bad_args with the count: give a smaller
+        area). finished: report.mined {trees, rocks}, report.gained (wood, stone, ...),
+        report.walked. blocked: inventory_full (before the next one: report.slots_needed /
+        slots_free, report.remaining), unreachable (some could not be reached: report.unreached
+        {name, position, reason}, the rest was mined). Partial work stays done and is reported;
+        call it again to continue."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why, "kinds": kinds}
+        return dumps(await server.dispatch("mine_area", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
+    async def pickup_many(
+        unit_numbers: Annotated[list[int], Field(
+            description="Your buildings' unit_numbers (from scan, area_status or build reports), "
+                        "1 to 200, no repeats.")],
+        why: Why,
+    ) -> str:
+        """Pick up several of your buildings by hand: nearest first, you walk to each one and
+        pick it up exactly as pickup does (reach, the building's mining time, it and everything
+        in it come to your inventory; game time passes). The whole list is checked first: one
+        that is not your building, or can't be picked up, refuses the call (bad_args naming
+        unit_numbers[i]) and nothing moves. finished: report.picked, report.gained. blocked at
+        the first one that fails (inventory_full with report.slots_needed / slots_free,
+        out_of_reach when no path gets near it), report.failed says which, report.remaining
+        what is left; what was picked stays picked."""
+        return dumps(await server.dispatch("pickup_many", {"unit_numbers": unit_numbers,
+                                                           "why": why}))
+
     async def craft(
         recipe: Annotated[str, Field(description="Recipe name, e.g. iron-gear-wheel, "
                                                  "stone-furnace, burner-mining-drill.")],
@@ -848,7 +937,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         to its nearest edge. finished: report.entity {name, position, direction, unit_number};
         report.picked_up: items from the ground under it. blocked (nothing used): no_item
         (craft it), out_of_reach (walk_to closer), cannot_place (spot taken by a building, tree
-        or rock; water; a drill not on ore). Placing a belt over a belt turns it."""
+        or rock; water; a drill not on ore). Placing a belt over a belt turns it. Placing an
+        assembling-machine-2 over an assembling-machine-1, or an inserter over a burner-inserter,
+        upgrades it in place (report.replaced): the recipe and the machine's contents stay, the
+        old building (and a burner-inserter's fuel) comes back to your inventory."""
         args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
                 "entity": entity}
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
@@ -1179,8 +1271,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, walk_to, mine, craft, place,
-            place_line, build_plan, pickup,
+            pollution, finished, walk_to, mine, mine_area, craft, place,
+            place_line, build_plan, pickup, pickup_many,
             insert, take,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write]
