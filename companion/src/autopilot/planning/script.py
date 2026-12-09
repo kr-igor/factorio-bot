@@ -38,6 +38,7 @@ docs/superpowers/specs/2026-12-09-plan-script-results.md, "Task 2"):
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import ctypes
 import ctypes.util
@@ -531,3 +532,130 @@ async def available(*, refresh: bool = False) -> tuple[bool, str]:
     finally:
         shutil.rmtree(probe_dir, ignore_errors=True)
     return _available
+
+
+# --- the facts a script's plankit sees, and plankit's reference ------------------------------------
+
+_facts_cache: dict[int, tuple[Any, dict, str]] = {}
+FACTS_CACHE_SIZE = 4
+
+
+def _facts_box(e: Any) -> list[float]:
+    """The collision box facing north [x1, y1, x2, y2] around the centre, as geometry._box reads
+    it (no box: the tile size, a hundredth in from each edge)."""
+    cb = e.raw.get("collision_box") or {}
+    lt, rb = cb.get("left_top") or {}, cb.get("right_bottom") or {}
+    try:
+        a, b, c, d = float(lt["x"]), float(lt["y"]), float(rb["x"]), float(rb["y"])
+    except (KeyError, TypeError, ValueError):
+        a = b = c = d = 0.0
+    if c - a <= 1e-6 or d - b <= 1e-6:
+        w, h = e.size
+        a, b, c, d = -w / 2 + 0.01, -h / 2 + 0.01, w / 2 - 0.01, h / 2 - 0.01
+    return [a, b, c, d]
+
+
+def _vec(raw: dict, key: str) -> list[float] | None:
+    v = raw.get(key)
+    if isinstance(v, dict) and "x" in v and "y" in v:
+        return [float(v["x"]), float(v["y"])]
+    return None
+
+
+def _build_facts(gd: Any) -> dict:
+    entities: dict[str, dict] = {}
+    for name in sorted(gd.entities):
+        e = gd.entities[name]
+        if e.type == "character":
+            continue
+        raw = e.raw
+        rec: dict[str, Any] = {"type": e.type, "size": [e.size[0], e.size[1]],
+                               "box": _facts_box(e)}
+        if raw.get("fluid_boxes"):
+            rec["fluid"] = True
+        if e.type in ("inserter", "mining-drill"):
+            for src, key in (("pickup_offset", "pickup"), ("drop_offset", "drop")):
+                v = _vec(raw, src)
+                if v is not None:
+                    rec[key] = v
+        if raw.get("max_underground_distance"):
+            rec["underground"] = int(raw["max_underground_distance"])
+        for k in ("wire_reach", "supply_area_distance", "mining_area_radius"):
+            if raw.get(k) is not None:
+                rec[k] = raw[k]
+        if e.belt_items_per_s is not None:
+            rec["belt_items_per_s"] = e.belt_items_per_s
+        if e.crafting_speed is not None:
+            rec["crafting_speed"] = e.crafting_speed
+            rec["categories"] = list(e.crafting_categories)
+            rec["module_slots"] = int(raw.get("module_slots") or 0)
+        if e.mining_speed is not None:
+            rec["mining_speed"] = e.mining_speed
+            rec["resource_categories"] = list(e.resource_categories)
+        entities[name] = rec
+    recipes = {}
+    for name in sorted(gd.recipes):
+        r = gd.recipes[name]
+        recipes[name] = {"seconds": r.seconds, "categories": list(r.categories),
+                         "ingredients": [{"name": a.name, "amount": a.amount, "type": a.type}
+                                         for a in r.ingredients],
+                         "products": [{"name": a.name, "amount": a.amount, "type": a.type}
+                                      for a in r.products]}
+    items = {}
+    for name in sorted(gd.items):
+        it = gd.items[name]
+        irec: dict[str, Any] = {"stack_size": it.stack_size}
+        if it.place_result:
+            irec["place_result"] = it.place_result
+        items[name] = irec
+    return {"game_version": gd.game_version, "entities": entities, "recipes": recipes,
+            "items": items}
+
+
+def facts(gd: Any) -> dict:
+    """The prototype facts a script's plankit answers from (what the `data` tool shows):
+    placeable entities (size, type, collision box, fluid, inserter and drill vectors facing
+    north, underground reach, pole wire reach and supply, belt speed, crafting speed,
+    categories and module slots, drill area and speed), recipes (seconds, categories,
+    ingredients, products) and items (stack size, place result). Cached per GameData object
+    (the run's GameData is built once per game version); facts_sha256(gd) is its hash."""
+    hit = _facts_cache.get(id(gd))
+    if hit is not None and hit[0] is gd:
+        return hit[1]
+    f = _build_facts(gd)
+    if len(_facts_cache) >= FACTS_CACHE_SIZE:
+        _facts_cache.pop(next(iter(_facts_cache)))
+    _facts_cache[id(gd)] = (gd, f, sha256_text(canonical_json(f)))
+    return f
+
+
+def facts_sha256(gd: Any) -> str:
+    """The sha256 of facts(gd) as run() hashes it (canonical JSON)."""
+    facts(gd)
+    return _facts_cache[id(gd)][2]
+
+
+REFERENCE_CAP = 2048  # bytes of reference_text()
+
+
+def reference_text() -> str:
+    """The plankit API reference Claude reads: each public name with its signature and the first
+    line of its docstring, read from plankit.py with `ast` (the companion never imports it).
+    Facts only: what each function returns."""
+    tree = ast.parse(PLANKIT.read_text(encoding="utf-8"))
+    consts, funcs = [], []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and \
+                isinstance(node.targets[0], ast.Name) and node.targets[0].id.isupper() and \
+                not node.targets[0].id.startswith("_"):
+            consts.append(node.targets[0].id)
+        elif isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+            doc = (ast.get_docstring(node) or "").strip().splitlines()
+            funcs.append(f"{node.name}({ast.unparse(node.args)}): {doc[0] if doc else ''}")
+    text = ("import plankit (math, itertools also allowed). Constants: "
+            + ", ".join(consts) + ". x grows east, y south; an entry's x, y is the entity's "
+            "centre (the game snaps it); offsets turn clockwise with the entity. Errors raise "
+            "ValueError or TypeError naming the call.\n" + "\n".join(funcs))
+    if len(text.encode("utf-8")) > REFERENCE_CAP:
+        raise AssertionError(f"plankit's reference is over {REFERENCE_CAP} bytes")
+    return text

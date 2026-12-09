@@ -225,3 +225,46 @@ No OS-layer test needed weakening, so the WASM fallback (open question 1) is not
 - **`run()` consults the self-test itself** (once per process) when all layers are on, so a
   caller cannot forget it.
 - **`plankit.py` is a placeholder** with no public names until Task 3.
+
+## Task 3: plankit, the facts, and the no-templates guard
+
+`planning/sandbox/plankit.py` holds the API of the plan's "The line for the helper library":
+direction constants and arithmetic (`turn`, `opposite`, `step`), coordinates (`centre`, `tiles`,
+`bbox`), facts about one prototype at a time (`size`, `kind`, `inserter`, `underground_max`,
+`pole`, `belt_speed`, `machine`, `recipe`, `drill`), one entry from the caller's fields
+(`entity`, `line`, `plan`) and moves of the caller's own entries (`shift`, `rotate`, `mirror`).
+`planning/script.py` gains `facts(gd)`, `facts_sha256(gd)` and `reference_text()`.
+
+| What | Value |
+|---|---|
+| `reference_text()` | 2 026 bytes of the 2 048 cap: one line of conventions, then each public function's signature and the first line of its docstring |
+| Facts of the 2.1.25 snapshot | 124 entities (the character left out), every dumped recipe, every item; well under half the snapshot's 434 KB |
+| Transforms against `geometry.transform` | 200 seeded random plans (entities of every non-rail prototype, snapped and off-grid positions, belt, pipe, pole, wall and splitter lines): `shift`, `rotate` and `mirror` equal it exactly, keep the entry count, and `bbox` equals `geometry.bbox` |
+| `centre` and `tiles` against `geometry.py` | every entity in the facts, every direction |
+
+### Departures from the plan's text, and why
+
+- **`reference_text()` reads `plankit.py` with `ast`** and never imports it. The plan allowed the
+  parent to import plankit to build the reference, but Task 2's test holds that the companion
+  never imports `child.py` or `plankit.py`; reading signatures and docstrings with `ast` keeps
+  that true.
+- **`rotate(entries, quarter_turns, about=None)` and `mirror(entries, about_x=None)`:** without
+  `about` they are exactly `geometry.transform` (in place: the box keeps its north-west corner),
+  which is what the property test compares. With `about` (a tile corner or a tile centre) they
+  turn or mirror about that point; the test shows that is the in-place result moved by whole
+  tiles.
+- **Transforms and `bbox` take a plan dict or a list of entries** (entities and lines mixed, a
+  line told by its `from`); a list comes back as a list in the same order.
+- **`underground_max` returns `{max_distance, max_between}`:** the plan says "the most tiles
+  between a pair", while the `data` tool shows `max_underground_distance` (tiles apart). Both
+  are given, named, so neither is mistaken for the other.
+- **`drill(name, direction=NORTH)`** also returns the drop offset turned to the direction, like
+  `inserter`; `recipe` returns `categories` (a list, as the dump has it) where the plan says
+  "category".
+- **No hidden-recipe filter:** the dump has no `hidden` flag (the mod leaves hidden prototypes
+  out), so the facts hold every dumped recipe.
+- **The facts are cached per `GameData` object** (the run builds one per game version), with
+  `facts_sha256(gd)` for the hash, rather than keyed by a separate gamedata hash.
+- **`child.py`: a plankit error's traceback line names the function the script called** (its
+  first plankit frame), not plankit's innermost private helper, and does not repeat the name
+  the message already starts with: `plankit.entity: unknown entity name 'asembling-machine-2'`.

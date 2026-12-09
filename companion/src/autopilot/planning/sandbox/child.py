@@ -189,20 +189,26 @@ def _script_error(e, code_lines, script_file, plankit_file):
     _state["trusted"] = True  # our own traceback walk below raises restricted-attribute events
     frames = []
     innermost = None
+    called = None  # the plankit function the script called (its first plankit frame)
     tb = e.__traceback__
     while tb is not None:
         f_code = tb.tb_frame.f_code
         innermost = (f_code.co_filename, f_code.co_name)
         if f_code.co_filename == script_file:
             frames.append((tb.tb_lineno, f_code.co_name))
+            called = None
+        elif f_code.co_filename == plankit_file and called is None:
+            called = f_code.co_name
         tb = tb.tb_next
     frames = frames[-MAX_FRAMES:]
     lines = []
     for lineno, fn in frames:
         src = code_lines[lineno - 1].strip() if 0 < lineno <= len(code_lines) else ""
         lines.append(f"line {lineno}, in {fn[:60]}: {src[:SOURCE_LINE_CAP]}")
-    if innermost is not None and innermost[0] == plankit_file:
-        lines.append(f"plankit.{innermost[1][:60]}: {message}")
+    if innermost is not None and innermost[0] == plankit_file and called:
+        # plankit's messages already name the call ("entity: unknown entity name ...")
+        lines.append(f"plankit.{message}" if message.startswith(f"{called}: ")
+                     else f"plankit.{called[:60]}: {message}")
     err = {"kind": kind, "message": message}
     if frames:
         err["line"] = frames[-1][0]
