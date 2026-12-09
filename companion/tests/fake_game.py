@@ -754,6 +754,12 @@ class FakeGame:
             cmd["report"].setdefault("returned", returned)
         elif kind == "wait":
             rep = cmd["report"]
+            # machines with "crafts_per_s" (tests of the objective check) craft while time passes
+            for e in self.entities:
+                if _num(e.get("crafts_per_s")):
+                    e["_crafted"] = e.get("_crafted", 0.0) + e["crafts_per_s"] * (
+                        rep.get("ticks") or 0) / 60
+                    e["products_finished"] = int(e["_crafted"])
             rep.setdefault("waited", rep.get("ticks") or 0)
             rep.setdefault("condition_met", True)
             if "ticks" in args:

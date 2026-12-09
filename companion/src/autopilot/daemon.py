@@ -13,8 +13,13 @@ What each poll leads to:
 - `take_back` (our run): kill Claude, ap_end(run_id, "take_back"), `run_end`. This never waits on
   a tool call in flight: the MCP server runs concurrently and is torn down afterwards.
 - Claude exits 0: ap_end(run_id, "claude_finished"), `run_end` with Claude's last message and
-  whether it says OBJECTIVE COMPLETE / GIVING UP. (Checking the objective in the game is a later
-  stage of the design; for now Claude's word is recorded, not verified.)
+  whether it says OBJECTIVE COMPLETE / GIVING UP. A rate objective (judge.parse_objective) claimed
+  complete is checked first (judge.objective_check: ap_finished at the claim and after 10 game
+  minutes of `wait`, run as a task while polling goes on; `objective_check` timeline entries):
+  passed -> `run_end` claude_finished with the check; failed -> Claude's session is resumed with
+  the measured rate (judge.failure_text) and the run goes on, up to MAX_FAILED_CHECKS failed
+  checks (then `run_end` "objective_not_met"); incomplete (e.g. the game unreachable) ->
+  claude_finished with the check marked incomplete. Take back during the check ends the run.
 - Claude exits non-zero: the run is suspended. The game stays paused and the mod's run stays
   `running`; `run_end` with reason "suspended", the session id and exit code; the log says how
   to resume (stop the companion, then `python -m autopilot resume <run>`). Take back still ends
@@ -72,7 +77,7 @@ from pathlib import Path
 
 import uvicorn
 
-from autopilot import launcher, longrun, protocol
+from autopilot import judge, launcher, longrun, protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -91,7 +96,8 @@ SERVER_STOP_TIMEOUT_S = 3.0
 INIT_WAIT_S = 30.0  # a tool call waits this long for the init event's isolation verdict
 RESUMABLE_ENDS = ("suspended", "capped")
 # run_end reasons that save a checkpoint first (the game is still ours to save)
-SAVE_AT_END = ("claude_finished", "companion_stopped")
+SAVE_AT_END = ("claude_finished", "companion_stopped", "objective_not_met")
+MAX_FAILED_CHECKS = 3  # failed objective checks before the run ends "objective_not_met"
 CAP_FLAGS = {"max_wall_s": "--max-wall-s", "max_tool_calls": "--max-tool-calls",
              "max_game_ticks": "--max-game-ticks"}
 
@@ -173,6 +179,10 @@ class ActiveRun:
     # None until the init event is checked; [] when it passed; the problems when it did not
     isolation: list[str] | None = None
     init_seen: asyncio.Event = field(default_factory=asyncio.Event)
+    # the objective check in flight (judge.objective_check) and the exit it checks
+    check: asyncio.Task | None = None
+    check_exit: launcher.ExitInfo | None = None
+    checks_failed: int = 0
 
     @property
     def run_id(self) -> str:
@@ -312,6 +322,10 @@ class Daemon:
             if state == protocol.TAKE_BACK and run_id == a.run_id:
                 await self._end_run(a, "take_back")
                 return
+            if state == protocol.RUNNING and run_id == a.run_id and a.check is not None:
+                if a.check.done():
+                    await self._check_done(a)
+                return
             if state not in (protocol.RUNNING, protocol.TAKE_BACK) or run_id != a.run_id:
                 last = reply.get("last_ended")
                 if (state == protocol.IDLE and isinstance(last, dict)
@@ -439,7 +453,7 @@ class Daemon:
                                     after=point.get("reason"), caps=longrun.run_caps(run),
                                     usage=a.guard.usage())
             resume_text = launcher.resume_prompt(**{k: (resume_from or {}).get(k) for k in
-                                                    ("reason", "cap", "checkpoint")})
+                                                    ("reason", "cap", "checkpoint", "check")})
             argv = launcher.claude_argv(s, config_path, prompt_path, run.objective,
                                         resume_session, resume_text)
             a.claude = await launcher.ClaudeProcess.start(
@@ -520,6 +534,10 @@ class Daemon:
             return
         if info.code == 0:
             log.info("run %s: Claude Code finished", a.run.dir_name)
+            target = judge.parse_objective(a.run.objective)
+            if target is not None and launcher.verdict(info.last_result)["objective_complete"]:
+                self._start_check(a, target, info)
+                return
             await self._end_run(a, "claude_finished", exit_info=info)
             return
         await self._stop_http(a)
@@ -532,6 +550,54 @@ class Daemon:
                     "stays paused. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
                     a.run.dir_name, info.code, a.run.dir_name)
+
+    # -------------------------------------------------------------- the objective check
+
+    def _start_check(self, a: ActiveRun, target: judge.RateTarget,
+                     info: launcher.ExitInfo) -> None:
+        """Claude claimed a rate objective: check it from the world in a task (the poll loop goes
+        on, so Take back still ends the run)."""
+        s = self.settings
+        a.claude, a.check_exit = None, info
+        a.session_id = info.session_id or a.session_id
+        game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
+                          give_up_s=s.unreachable_give_up_s)
+        a.run.timeline.record("objective_check", stage="start", target=target.as_dict(),
+                              window_s=judge.WINDOW_S, tick=self.game.last_tick)
+        log.info("run %s: Claude says the objective is complete; checking %s at %g/s over %g "
+                 "game seconds", a.run.dir_name, target.item, target.per_s, judge.WINDOW_S)
+        a.check = asyncio.create_task(judge.objective_check(
+            game, target, cap_s=s.action_cap_s, poll_interval_s=s.poll_interval_s,
+            give_up_s=s.unreachable_give_up_s))
+
+    async def _check_done(self, a: ActiveRun) -> None:
+        task, a.check = a.check, None
+        try:
+            result = task.result()
+        except Exception as e:  # noqa: BLE001 - a bug in the check must not lose the run
+            log.exception("objective check failed")
+            result = {"status": "incomplete", "reason": "internal_error",
+                      "detail": f"{type(e).__name__}: {e}"}
+        a.run.timeline.record("objective_check", stage="end", **result)
+        info = a.check_exit
+        status = result.get("status")
+        log.info("run %s: objective check %s (%s per second measured)", a.run.dir_name, status,
+                 result.get("measured_per_s"))
+        if status != "failed":
+            await self._end_run(a, "claude_finished", exit_info=info, objective_check=result)
+            return
+        a.checks_failed += 1
+        if a.checks_failed >= MAX_FAILED_CHECKS:
+            await self._end_run(a, "objective_not_met", exit_info=info, objective_check=result)
+            return
+        session = (info.session_id if info else None) or a.session_id
+        if not session:
+            await self._end_run(a, "objective_not_met", exit_info=info, objective_check=result)
+            return
+        await self._stop_http(a)
+        a.isolation, a.init_seen = None, asyncio.Event()  # the new session's init decides
+        await self._launch(a, resume_session=session, tick=result.get("end_tick"),
+                           resume_from={"reason": "objective_check_failed", "check": result})
 
     async def _cap_run(self, a: ActiveRun, exit_info: launcher.ExitInfo | None = None) -> None:
         """A cap was reached: stop Claude, save, record run_end "capped"; the game stays paused
@@ -573,6 +639,15 @@ class Daemon:
         MCP server."""
         if exit_info is None and a.claude is not None:
             exit_info = await a.claude.kill()
+        if a.check is not None:
+            a.check.cancel()  # its wait is yielded on the way out (GameClient.wait_command)
+            with contextlib.suppress(BaseException):
+                await a.check
+            a.check = None
+            exit_info = exit_info or a.check_exit
+            extra.setdefault("objective_check", {"status": "incomplete", "reason": reason})
+            a.run.timeline.record("objective_check", stage="end", status="incomplete",
+                                  reason=reason)
         self.active = None
         fields: dict = {"session_id": (exit_info.session_id if exit_info else None)
                         or a.session_id, **extra}
@@ -618,7 +693,7 @@ class Daemon:
     async def shutdown(self) -> None:
         a = self.active
         if a is not None:
-            if a.claude is not None and not a.suspended:
+            if (a.claude is not None or a.check is not None) and not a.suspended:
                 log.info("stopping: ending run %s", a.run.dir_name)
                 await self._end_run(a, "companion_stopped")
             else:

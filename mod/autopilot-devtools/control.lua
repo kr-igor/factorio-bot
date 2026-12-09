@@ -170,6 +170,8 @@ local function pos_of(p) return {x = p.x, y = p.y} end
 
 -- below (charting): chart an area / around the test character when it moved
 local chart_box, follow_chart
+-- below (judges): the science checks' end samples, every tick
+local science_tick
 
 -- {x, y}: teleport the test character to the nearest free spot.
 handlers.dev_teleport = function(args)
@@ -383,11 +385,12 @@ handlers.dev_remove = function(args)
   return {removed = n}
 end
 
--- {unit_number}: the building dies (entity.die(), as if destroyed: on_entity_died fires). Test
--- set-up for the "destroyed" game event.
+-- {unit_number, force?}: the building dies (entity.die(force), as if destroyed by that force:
+-- on_entity_died fires). Test set-up for the "destroyed" game event and the judges' losses.
 handlers.dev_kill = function(args)
   local e = by_unit(tonumber(args.unit_number) or 0)
   if not (e and e.valid) then return {ok = false, error = "bad_args", detail = "unit_number"} end
+  if args.force then return {died = e.die(args.force) and true or false} end
   return {died = e.die() and true or false}
 end
 
@@ -416,11 +419,21 @@ local DIR_NAMES = {}
 for k, v in pairs(DIRS) do DIR_NAMES[v] = k end
 
 -- Build events seen during a dev_try_place call (they fire synchronously inside create_entity).
+-- Every build event also tags the entity as built by the run (storage.dev_built: unit_number ->
+-- tick), for dev_science_check's placed_by_run: claude-autopilot's place path raises one (the
+-- player path's build_from_cursor: on_built_entity; the checked fallback: create_entity
+-- {raise_built = true}: script_raised_built), while devtools' set-up (create_entity without
+-- raise_built) and dev_revive_ghosts (revive without raise_revive) raise none. The test server
+-- has no player, so nothing else builds there.
 local capture = nil
 local function on_build_event(name)
   return function(ev)
-    if not capture then return end
     local e = ev.entity
+    if e and e.valid and e.unit_number then
+      storage.dev_built = storage.dev_built or {}
+      storage.dev_built[e.unit_number] = game.tick
+    end
+    if not capture then return end
     capture[#capture + 1] = {event = name, player_index = ev.player_index,
                              entity = e and e.valid and e.name or nil,
                              consumed_items = ev.consumed_items and #ev.consumed_items or nil}
@@ -1673,12 +1686,424 @@ script.on_event(defines.events.on_tick, function()
       t[#t + 1] = {tick = game.tick, x = c.position.x, y = c.position.y}
     end
   end
+  science_tick()
   local at = storage.dev_pause_at
   if at and game.tick >= at then
     storage.dev_pause_at = nil
     game.tick_paused = true
   end
 end)
+
+------------------------------------------------------------------------------ judges (e2e)
+-- Test tooling only (green-science plan, Task 13): the e2e scenarios' judges read the world (all
+-- of it, not only what the run's map shows), never change it; dev_revive_ghosts and
+-- dev_blueprint_paste are set-up for the blueprint copy check on the test server (a decision in
+-- the plan), never used in a run Claude plays. dev_e2e_trunk is the fake-Claude scenarios'
+-- fixture (script power and an infinity-fed trunk belt), likewise test set-up only.
+
+local function recipe_of(e)
+  local ok, r = pcall(function() return e.get_recipe() end)
+  local name = ok and r and r.name or nil
+  if name == nil and e.type == "furnace" then
+    local okp, pr = pcall(function() return e.previous_recipe end)
+    if okp and pr then
+      name = type(pr.name) == "string" and pr.name or (pr.name and pr.name.name) or nil
+    end
+  end
+  return name
+end
+
+local STATUS_NAMES = {}
+for k, v in pairs(defines.entity_status) do STATUS_NAMES[v] = k end
+
+local function area_of(args)
+  if args.x1 == nil then return nil end
+  local x1, y1, x2, y2 = tonumber(args.x1), tonumber(args.y1), tonumber(args.x2), tonumber(args.y2)
+  if not (x1 and y1 and x2 and y2) or x2 <= x1 or y2 <= y1 then return false end
+  return {{x1, y1}, {x2, y2}}
+end
+
+-- The machines of the player force on `recipe` (in `area` if given): unit_number ->
+-- {pf = products_finished, status, built (tagged as built by the run)}.
+local function science_sample(recipe, area)
+  local s = game.surfaces["nauvis"]
+  local out = {}
+  local q = {type = {"assembling-machine", "furnace"}, force = "player"}
+  if area then q.area = area end
+  local built = storage.dev_built or {}
+  for _, e in pairs(s.find_entities_filtered(q)) do
+    if e.valid and e.unit_number and recipe_of(e) == recipe then
+      out[e.unit_number] = {pf = e.products_finished or 0, status = STATUS_NAMES[e.status],
+                            built = built[e.unit_number] ~= nil, name = e.name}
+    end
+  end
+  return out
+end
+
+local function produced_count(item)
+  local stats = game.forces["player"].get_item_production_statistics(game.surfaces["nauvis"])
+  return stats.get_input_count(item)
+end
+
+local function per_craft(recipe, item)
+  local r = prototypes.recipe[recipe]
+  local n = 0
+  for _, p in pairs(r and r.products or {}) do
+    if p.name == item then n = n + (p.amount or ((p.amount_min or 0) + (p.amount_max or 0)) / 2) end
+  end
+  return n > 0 and n or 1
+end
+
+local function science_result(c)
+  local crafts, by_status, working, tagged, untagged, new, gone, active = 0, {}, 0, 0, 0, 0, 0, 0
+  local total = 0
+  for u, m in pairs(c.after) do
+    total = total + 1
+    local before = c.before[u]
+    local d = m.pf - (before and before.pf or 0)
+    if before == nil then new = new + 1 end
+    if d > 0 then active = active + 1 end
+    crafts = crafts + d
+    local st = m.status or "unknown"
+    by_status[st] = (by_status[st] or 0) + 1
+    if st == "working" then working = working + 1 end
+    if m.built then tagged = tagged + 1 else untagged = untagged + 1 end
+  end
+  for u in pairs(c.before) do if c.after[u] == nil then gone = gone + 1 end end
+  local seconds = (c.end_tick - c.start_tick) / 60
+  local products = crafts * c.per_craft
+  local produced = c.produced_after - c.produced_before
+  return {id = c.id, item = c.item, recipe = c.recipe, seconds = seconds,
+          start_tick = c.start_tick, end_tick = c.end_tick, area = c.area_args,
+          crafts = crafts, products = products, products_per_craft = c.per_craft,
+          rate_per_s = seconds > 0 and math.floor(products / seconds * 10000 + 0.5) / 10000 or nil,
+          production = {produced = produced,
+                        rate_per_s = seconds > 0 and math.floor(produced / seconds * 10000 + 0.5) / 10000 or nil},
+          machines = {total = total, working = working, active = active, by_status = by_status,
+                      placed_by_run = tagged, not_placed_by_run = untagged, new = new, gone = gone}}
+end
+
+-- Every tick: a science check whose window is over takes its end sample (exactly at its end tick,
+-- however late it is read).
+science_tick = function()
+  local checks = storage.dev_science
+  if not checks then return end
+  for _, c in pairs(checks) do
+    if not c.result and game.tick >= c.end_tick then
+      c.after = science_sample(c.recipe, c.area)
+      c.produced_after = produced_count(c.item)
+      c.end_tick = game.tick
+      c.result = science_result(c)
+      c.before, c.after = nil, nil
+    end
+  end
+end
+
+-- {item, seconds? = 600, recipe? = item, x1?, y1?, x2?, y2?}: start a judge window: the machines
+-- of the player force on `recipe` (in the area if given) are sampled now and again `seconds` game
+-- seconds later (on_tick, whether or not anyone reads). Returns {id, start_tick, end_tick}.
+-- {id}: {pending = true, tick, end_tick} until then, else the result: crafts (sum over machines of
+-- products_finished gained in the window; a machine gone takes its count with it, a new one
+-- counts from zero), products (x products per craft), rate_per_s, production {produced: the
+-- force's production statistics for the item over the window (hand crafting included),
+-- rate_per_s}, machines {total, working (status at the end), active (made anything),
+-- by_status, placed_by_run (tagged by a build event), not_placed_by_run, new, gone}.
+-- The game must run for the window to pass: e2e lets it (dev_run_ticks when the run keeps it
+-- paused).
+handlers.dev_science_check = function(args)
+  storage.dev_science = storage.dev_science or {}
+  if args.id ~= nil then
+    local c = storage.dev_science[tonumber(args.id) or -1]
+    if c == nil then return {ok = false, error = "bad_args", detail = "unknown id"} end
+    if not c.result then return {pending = true, id = c.id, tick = game.tick, end_tick = c.end_tick} end
+    return c.result
+  end
+  local item = args.item
+  if type(item) ~= "string" or not prototypes.item[item] then
+    return {ok = false, error = "bad_args", detail = "item must be an item name"}
+  end
+  local recipe = args.recipe or item
+  if not prototypes.recipe[recipe] then
+    return {ok = false, error = "bad_args", detail = "unknown recipe " .. tostring(recipe)}
+  end
+  local seconds = tonumber(args.seconds) or 600
+  if seconds <= 0 or seconds > 36000 then
+    return {ok = false, error = "bad_args", detail = "seconds 1..36000"}
+  end
+  local area = area_of(args)
+  if area == false then return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2"} end
+  local id = (storage.dev_science_next or 0) + 1
+  storage.dev_science_next = id
+  local c = {id = id, item = item, recipe = recipe, area = area, per_craft = per_craft(recipe, item),
+             area_args = area and {x1 = area[1][1], y1 = area[1][2], x2 = area[2][1], y2 = area[2][2]} or nil,
+             start_tick = game.tick, end_tick = game.tick + math.floor(seconds * 60 + 0.5),
+             before = science_sample(recipe, area), produced_before = produced_count(item)}
+  storage.dev_science[id] = c
+  local n = 0
+  for _ in pairs(c.before) do n = n + 1 end
+  return {id = id, start_tick = c.start_tick, end_tick = c.end_tick, machines = n}
+end
+
+-- Attacks on the player force since the last reset (dev_pollution_report {reset = true}): hits
+-- (damage events by the enemy force on a building or character), attacked (distinct entities),
+-- lost (buildings and characters the enemy force destroyed, by name).
+local function attacks()
+  storage.dev_attacks = storage.dev_attacks or {since = game.tick, hits = 0, attacked = {},
+                                                attacked_n = 0, lost = 0, lost_by_name = {}}
+  return storage.dev_attacks
+end
+
+local function enemy_of_player(force)
+  return force ~= nil and force.valid and force.name == "enemy"
+end
+
+script.on_event(defines.events.on_entity_damaged, function(ev)
+  local e = ev.entity
+  if not (e and e.valid) or e.force.name ~= "player" or not enemy_of_player(ev.force) then return end
+  local a = attacks()
+  a.hits = a.hits + 1
+  local key = e.unit_number or (e.name .. "@" .. e.position.x .. "," .. e.position.y)
+  if not a.attacked[key] then
+    a.attacked[key] = true
+    a.attacked_n = a.attacked_n + 1
+  end
+end)
+
+script.on_event(defines.events.on_entity_died, function(ev)
+  local e = ev.entity
+  if not (e and e.valid) or e.force.name ~= "player" or not enemy_of_player(ev.force) then return end
+  local a = attacks()
+  a.lost = a.lost + 1
+  a.lost_by_name[e.name] = (a.lost_by_name[e.name] or 0) + 1
+end)
+
+-- {reset? = false}: pollution and biters, the whole surface (a judge: not limited to what the
+-- run's map shows): total pollution, generated and polluted chunks, the most polluted chunk, the
+-- polluted chunk farthest from the player force's spawn (how far the cloud reaches), spawners
+-- (count, nearest, those standing in a polluted chunk: count and the nearest), attacks and losses
+-- since the counters' reset (`since` tick), the enemy's evolution factor (and its pollution and
+-- time parts). reset = true zeroes the attack counters after reporting.
+handlers.dev_pollution_report = function(args)
+  local s = game.surfaces["nauvis"]
+  local spawn = game.forces["player"].get_spawn_position(s)
+  local function d(p) return math.sqrt((p.x - spawn.x) ^ 2 + (p.y - spawn.y) ^ 2) end
+  local chunks, polluted, farthest, most = 0, 0, nil, nil
+  for c in s.get_chunks() do
+    chunks = chunks + 1
+    local centre = {x = c.x * 32 + 16, y = c.y * 32 + 16}
+    local p = s.get_pollution(centre)
+    if p > 0 then
+      polluted = polluted + 1
+      local dist = d(centre)
+      if farthest == nil or dist > farthest.distance then
+        farthest = {position = centre, distance = round(dist), pollution = round(p)}
+      end
+      if most == nil or p > most.pollution then most = {position = centre, pollution = round(p)} end
+    end
+  end
+  local sp = {count = 0, polluted = 0}
+  for _, e in pairs(s.find_entities_filtered{type = "unit-spawner"}) do
+    if e.valid then
+      sp.count = sp.count + 1
+      local dist = d(e.position)
+      if sp.nearest == nil or dist < sp.nearest.distance then
+        sp.nearest = {name = e.name, position = pos_of(e.position), distance = round(dist)}
+      end
+      local p = s.get_pollution(e.position)
+      if p > 0 then
+        sp.polluted = sp.polluted + 1
+        if sp.nearest_polluted == nil or dist < sp.nearest_polluted.distance then
+          sp.nearest_polluted = {name = e.name, position = pos_of(e.position),
+                                 distance = round(dist), pollution = round(p)}
+        end
+      end
+    end
+  end
+  local a = attacks()
+  local enemy = game.forces["enemy"]
+  local evo = {}
+  pcall(function() evo.factor = round(enemy.get_evolution_factor(s)) end)
+  pcall(function() evo.by_pollution = round(enemy.get_evolution_factor_by_pollution(s)) end)
+  pcall(function() evo.by_time = round(enemy.get_evolution_factor_by_time(s)) end)
+  pcall(function() evo.by_killing_spawners = round(enemy.get_evolution_factor_by_killing_spawners(s)) end)
+  local out = {tick = game.tick, spawn = pos_of(spawn), total = round(s.get_total_pollution()),
+               chunks = chunks, polluted_chunks = polluted, farthest = farthest, most = most,
+               spawners = sp, evolution = evo,
+               attacks = {since = a.since, hits = a.hits, attacked = a.attacked_n, lost = a.lost,
+                          lost_by_name = a.lost_by_name}}
+  if args.reset then storage.dev_attacks = nil; attacks() end
+  return out
+end
+
+-- {x1, y1, x2, y2}: revive every entity ghost of the player force in the area (as robots
+-- would build them; set-up for the blueprint copy check only: no items used, no build event).
+-- Returns revived (by name), failed (by name: something in the way).
+handlers.dev_revive_ghosts = function(args)
+  local area = area_of(args)
+  if not area then return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2"} end
+  local s = game.surfaces["nauvis"]
+  local revived, failed, n, nf = {}, {}, 0, 0
+  -- twice: a ghost that needs another (an underground belt's pair) may revive on the second pass
+  for _ = 1, 2 do
+    for _, g in pairs(s.find_entities_filtered{area = area, type = "entity-ghost", force = "player"}) do
+      if g.valid then
+        local name = g.ghost_name
+        local _, e = g.revive{raise_revive = false}
+        if e and e.valid then
+          revived[name] = (revived[name] or 0) + 1
+          n = n + 1
+        end
+      end
+    end
+  end
+  for _, g in pairs(s.find_entities_filtered{area = area, type = "entity-ghost", force = "player"}) do
+    failed[g.ghost_name] = (failed[g.ghost_name] or 0) + 1
+    nf = nf + 1
+  end
+  return {revived = revived, revived_count = n, failed = failed, failed_count = nf}
+end
+
+-- {x1, y1, x2, y2, dx, dy}: a player's copy and paste, for the blueprint copy check on the test
+-- server: a blueprint of the player force's buildings in the area (as the blueprint tool takes
+-- them: recipes, directions, inserter and chest settings; no items inside), built as ghosts moved
+-- dx, dy whole tiles (build_mode forced: trees and rocks in the way are marked, not built over).
+-- Returns blueprinted (count, by name), ghosts (count), offset (where the first entity's ghost
+-- landed relative to it: dx, dy when the paste lined up), the pasted area. Revive the ghosts with
+-- dev_revive_ghosts.
+handlers.dev_blueprint_paste = function(args)
+  local area = area_of(args)
+  local dx, dy = tonumber(args.dx), tonumber(args.dy)
+  if not area or not dx or not dy or dx ~= math.floor(dx) or dy ~= math.floor(dy) then
+    return {ok = false, error = "bad_args", detail = "x1 < x2, y1 < y2, whole dx, dy"}
+  end
+  local s, force = game.surfaces["nauvis"], game.forces["player"]
+  -- a hair inside the area: what only touches its edge (a belt beside it) is not taken
+  local inner = {{area[1][1] + 0.05, area[1][2] + 0.05}, {area[2][1] - 0.05, area[2][2] - 0.05}}
+  local inv = game.create_inventory(1)
+  local ok, res = pcall(function()
+    local stack = inv[1]
+    stack.set_stack{name = "blueprint", count = 1}
+    stack.create_blueprint{surface = s, force = force, area = inner, always_include_tiles = false,
+                           include_entities = true, include_modules = true, include_fuel = false}
+    local bp = stack.get_blueprint_entities() or {}
+    if #bp == 0 then return {ok = false, error = "empty_blueprint"} end
+    local names = {}
+    for _, b in pairs(bp) do names[b.name] = (names[b.name] or 0) + 1 end
+    -- build_blueprint puts the blueprint's centre at `position`: aim at the centre of the
+    -- blueprinted buildings' boxes moved dx, dy; then measure where the first building (in
+    -- name, x, y order) landed against where it should, and if the grid snapped it elsewhere,
+    -- take the ghosts back and build again corrected
+    local world = {}
+    local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
+    for _, e in pairs(s.find_entities_filtered{area = inner, force = force}) do
+      if e.valid and names[e.name] then
+        world[#world + 1] = e
+        local b = e.bounding_box
+        x1, y1 = math.min(x1, b.left_top.x), math.min(y1, b.left_top.y)
+        x2, y2 = math.max(x2, b.right_bottom.x), math.max(y2, b.right_bottom.y)
+      end
+    end
+    local fw = nil
+    for _, e in pairs(world) do
+      local p = e.position
+      if fw == nil or e.name < fw.name or (e.name == fw.name and
+         (p.x < fw.p.x or (p.x == fw.p.x and p.y < fw.p.y))) then
+        fw = {name = e.name, p = {x = p.x, y = p.y}}
+      end
+    end
+    if fw == nil then return {ok = false, error = "no_match"} end
+    local target = {x = fw.p.x + dx, y = fw.p.y + dy}
+    local function build(at, mode)
+      local ghosts = stack.build_blueprint{surface = s, force = force, position = at,
+                                           build_mode = mode, skip_fog_of_war = false} or {}
+      local landed, best_d = nil, nil
+      for _, g in pairs(ghosts) do
+        if g.valid and g.ghost_name == fw.name then
+          local d = math.abs(g.position.x - target.x) + math.abs(g.position.y - target.y)
+          if best_d == nil or d < best_d then
+            best_d = d
+            landed = {x = g.position.x, y = g.position.y}
+          end
+        end
+      end
+      return ghosts, landed
+    end
+    local at = {x = (x1 + x2) / 2 + dx, y = (y1 + y2) / 2 + dy}
+    local ghosts, landed = build(at, defines.build_mode.normal)
+    if landed == nil or landed.x ~= target.x or landed.y ~= target.y then
+      for _, g in pairs(ghosts) do if g.valid then g.destroy() end end
+      if landed == nil then return {ok = false, error = "paste_missed", at = at} end
+      at = {x = at.x + target.x - landed.x, y = at.y + target.y - landed.y}
+      ghosts, landed = build(at, defines.build_mode.forced)
+    end
+    landed = landed and {x = landed.x - fw.p.x, y = landed.y - fw.p.y} or nil
+    return {blueprinted = #bp, by_name = names, ghosts = #(ghosts or {}), offset = landed,
+            pasted = {x1 = area[1][1] + dx, y1 = area[1][2] + dy, x2 = area[2][1] + dx,
+                      y2 = area[2][2] + dy}}
+  end)
+  inv.destroy()
+  if not ok then return {ok = false, error = "lua_error", detail = tostring(res)} end
+  return res
+end
+
+-- {x, y, length, lanes = {north item?, south item?}, below? = 8}: the fake-Claude scenarios'
+-- fixture on the player force (not built by the run, so never counted as placed_by_run): the
+-- ground from x - 8 to x + length + 2 and y - 4 to y + below cleared (everything but characters)
+-- and landfilled, and charted; a yellow belt along +x on row y from x to x + length - 1, both
+-- lanes fed (fed_belt's side-loading, loaders from infinity chests on the player force) and
+-- backed up at its end; script power: a substation at (x - 1, y + 4) with an
+-- electric-energy-interface below it (two poles connect within the shorter one's wire reach:
+-- a small pole up to 7.5 tiles away, e.g. a module's first pole at x + 4.5). Returns
+-- {belt = {y, x1, x2}, substation, area}. clear_only = true: only clear and landfill that ground
+-- (a test's teardown).
+handlers.dev_e2e_trunk = function(args)
+  local x, y, length = tonumber(args.x), tonumber(args.y), tonumber(args.length)
+  if not (x and y and length) or length < 4 or length > 600 then
+    return {ok = false, error = "bad_args", detail = "x, y, length 4..600"}
+  end
+  x, y = math.floor(x), math.floor(y)
+  local below = tonumber(args.below) or 8
+  local lanes = args.lanes or {}
+  local s = game.surfaces["nauvis"]
+  local x1, y1, x2, y2 = x - 8, y - 4, x + length + 2, y + below
+  s.request_to_generate_chunks({(x1 + x2) / 2, (y1 + y2) / 2}, math.ceil((x2 - x1) / 64) + 1)
+  s.force_generate_chunk_requests()
+  for _, e in pairs(s.find_entities_filtered{area = {{x1, y1}, {x2, y2}}}) do
+    if e.valid and e.type ~= "character" then e.destroy() end
+  end
+  local tiles = {}
+  for tx = x1, x2 - 1 do
+    for ty = y1, y2 - 1 do tiles[#tiles + 1] = {name = "landfill", position = {tx, ty}} end
+  end
+  s.set_tiles(tiles)
+  if args.clear_only then return {cleared = {x1 = x1, y1 = y1, x2 = x2, y2 = y2}} end
+  chart_box(s, x1 - 32, y1 - 32, x2 + 32, y2 + 32)
+  local function mk(name, px, py, opts)
+    opts = opts or {}
+    local e = s.create_entity{name = name, position = {px, py}, force = "player",
+                              direction = opts.direction or defines.direction.north,
+                              type = opts.type, create_build_effect_smoke = false}
+    if not e then error("could not create " .. name .. " at " .. px .. "," .. py) end
+    return e
+  end
+  local E, S, N = defines.direction.east, defines.direction.south, defines.direction.north
+  for bx = x, x + length - 1 do mk("transport-belt", bx + 0.5, y + 0.5, {direction = E}) end
+  local fx = x + 1.5
+  local function feed(item, side)
+    local c = mk("infinity-chest", fx, y + 0.5 + 3 * side)
+    c.set_infinity_container_filter(1, {name = item, count = 100, mode = "exactly"})
+    mk("loader-1x1", fx, y + 0.5 + 2 * side, {direction = side < 0 and S or N, type = "output"})
+    mk("transport-belt", fx, y + 0.5 + side, {direction = side < 0 and S or N})
+  end
+  if lanes[1] then feed(lanes[1], -1) end
+  if lanes[2] then feed(lanes[2], 1) end
+  local sub = mk("substation", x - 1, y + 4)
+  local eei = mk("electric-energy-interface", x - 1, y + 7)
+  eei.electric_buffer_size = 1e10
+  eei.power_production = 1e9
+  return {belt = {y = y + 0.5, x1 = x + 0.5, x2 = x + length - 0.5}, substation = pos_of(sub.position),
+          area = {x1 = x1, y1 = y1, x2 = x2, y2 = y2}}
+end
 
 -- {msg}: writes to the server's factorio-current.log.
 -- {}: the burner-iron objective, judged from the world (for the end-to-end run's checks).

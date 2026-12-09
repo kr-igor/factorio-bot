@@ -101,9 +101,13 @@ CAP_NAMES = {"max_wall_s": "wall-time", "max_tool_calls": "tool-call",
 
 
 def resume_prompt(reason: str | None = None, cap: dict | None = None,
-                  checkpoint: str | None = None) -> str:
+                  checkpoint: str | None = None, check: dict | None = None) -> str:
     """The first message of a resumed session: why it stopped (a cap, with the checkpoint it was
-    saved as) or RESUME_PROMPT after a crash."""
+    saved as; the objective check's measured rate after a failed check) or RESUME_PROMPT after a
+    crash."""
+    if reason == "objective_check_failed":
+        from autopilot.judge import failure_text
+        return failure_text(check or {})
     if reason != "capped":
         if checkpoint:
             return (RESUME_PROMPT[:-1] + f" (it was saved as {checkpoint} when you stopped).")

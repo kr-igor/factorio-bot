@@ -10,7 +10,8 @@ itself is in the store and, when given inline, in the tool_call's args). Long ru
 `notes_snapshot` (the notebook every 50 calls), `summary` (calls, wall_s, game_ticks, tokens every
 100 calls), `compaction` (Claude Code compacted its history: the stream's event fields),
 `isolation` (what the session's init event showed and whether it passed; a run that fails it
-ends `isolation_refused`). A tool_call also carries `result_bytes` (its result's JSON size
+ends `isolation_refused`), `objective_check` (judge.py: stage start with the target at Claude's
+claim, stage end with the measured result). A tool_call also carries `result_bytes` (its result's JSON size
 before any trimming). Values JSON can't encode are written with str() rather than failing the
 run.
 """
@@ -24,7 +25,7 @@ from typing import Any
 
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
-         "isolation")
+         "isolation", "objective_check")
 
 
 def utc_now_iso() -> str:

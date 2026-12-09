@@ -113,7 +113,25 @@ one JSON line each:
 - `dev_track {start=true}` / `dev_track {}` → record the test character's position on every tick /
   return the samples `[{tick, x, y}]` and `running_speed` (stops recording)
 - `dev_commands` → every registered command and its help text (`commands.commands`)
-- `dev_kill {unit_number}` → the building dies (`entity.die()`: on_entity_died fires)
+- `dev_kill {unit_number, force?}` → the building dies (`entity.die(force)`: on_entity_died fires;
+  `force = "enemy"` counts as a loss in `dev_pollution_report`)
+- Judges (green-science plan, Task 13; read the world only, never visible to Claude):
+  `dev_science_check {item, seconds?=600, recipe?=item, x1?, y1?, x2?, y2?}` → `{id}`: the player
+  force's machines on the recipe sampled now and on the window's last tick; `{id}` → `pending`
+  until then, else crafts (products_finished gained; hand crafting never counts), products,
+  `rate_per_s`, production statistics beside it, machines {total, working, active, by_status,
+  placed_by_run (tagged by a build event: claude-autopilot's place path raises one, devtools'
+  set-up and revived ghosts none), not_placed_by_run, new, gone}. `dev_pollution_report
+  {reset?}` → total pollution, polluted chunks, the farthest (reach) and the most polluted,
+  spawners (count, nearest, those in polluted chunks), attacks {hits, attacked, lost,
+  lost_by_name} since the last reset, evolution factor (whole surface, not only what is charted).
+- Copy-check set-up (test server only): `dev_blueprint_paste {x1, y1, x2, y2, dx, dy}` →
+  blueprints the player force's buildings in the area and builds it as ghosts moved dx, dy
+  (`offset`: where it landed; `pasted`: the area); `dev_revive_ghosts {x1, y1, x2, y2}` → builds
+  the ghosts there (no items, no build event). `dev_e2e_trunk {x, y, length, lanes, below?,
+  clear_only?}` → the fake-Claude scenarios' fixture: cleared landfilled ground, a belt fed both
+  lanes from infinity chests, script power (`ingame/scenarios.py`).
+- `dev_speed {speed}` → game.speed 0.25..4 (test server only)
 - `dev_survey {radius?=400, x?, y?}` → generates the chunks, then resources / trees / rocks / enemy
   spawners and worms / water around a point: counts and nearest (used to pick seeds, `seeds.md`)
 - In-world measurements (green-science plan, Task 1; `tests_ingame/test_ingame_facts.py`): each

@@ -31,6 +31,18 @@ server has no player.
 - take_back: tests/fake_claude.py (no usage) calls observe_self, then walk_to ~50 tiles along a
   clear strip, and sleeps; once the mod reports the walk running the script presses the
   take-back key. Expected: the run ends `take_back`, the game unpauses, back to idle.
+- red, green, copy, green10 (ingame/scenarios.py): the green-science plan's objectives at 1/s
+  red, 1/s green as one module, a second copy at 2/s, 10/s green; the plan's caps by default
+  (red 4 h / 600 calls / 4 game h, green 6 h / 1000 / 6 game h, copy 2 h / 300, green10 16 h /
+  3000 / 16 game h). Real Claude: red on a fresh map with Freeplay's kit; the others normally
+  `--from-save` the previous checkpoint's end save. `--fake`: tests/fake_claude.py with a
+  scripted session on a test fixture (scenarios.py; no usage) - run these first. Judged after
+  the run: the companion's own objective check (run_end.objective_check), dev_science_check over
+  10 game minutes (rate >= 0.95 x target, every machine placed by the run), dev_pollution_report
+  (also sampled during the run: pollution reach over time, attacks, losses); copy also: a tiled
+  plan_check came back ok, and the blueprint copy check (Claude's module blueprinted, pasted
+  --paste-offset away, ghosts revived with dev_revive_ghosts: the module and its paste make
+  >= 1.9 x the module alone).
 
 Prints a JSON summary (tool calls with their whys, ticks, wall time, Claude's turns, how the run
 ended, the checks) and exits 1 if a check failed. Transcript text is never printed (it carries
@@ -48,6 +60,7 @@ import sys
 import time
 from pathlib import Path
 
+import scenarios as sc
 from harness import BASE_DIR, MAP_SEED, REPO, RCON_PORT, Harness
 
 COMPANION = REPO / "companion"
@@ -254,7 +267,8 @@ EMERGENCY_AFTER_S = 300  # past --max-wall-s with the run still going: press tak
 
 def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | None = None,
         resume: str | None = None, from_save: str | None = None,
-        speed: float | None = None) -> dict:
+        speed: float | None = None, fake: bool = False, module_plan: str | None = None,
+        paste_offset: tuple[int, int] | None = None) -> dict:
     h = Harness()
     E2E_DIR.mkdir(parents=True, exist_ok=True)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -275,7 +289,8 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
     summary: dict = {"scenario": scenario, "caps": {"max_wall_s": max_wall_s,
                                                     "max_calls": max_calls,
                                                     "max_game_min": max_game_min},
-                     "resume": resume, "from_save": from_save}
+                     "resume": resume, "from_save": from_save, "fake": fake}
+    science = scenario in sc.SCIENCE
     daemon = None
     try:
         p = poll(h)
@@ -286,6 +301,8 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
         if speed is not None:
             summary["speed"] = h.rcon("dev_speed", {"speed": speed})
         summary["chart"] = chart_like_a_client(h)
+        # attacks and losses are counted per run (dev_pollution_report's counters)
+        summary["pollution_at_start"] = h.rcon("dev_pollution_report", {"reset": True})
         # a resumed run, or one from a checkpoint save, keeps the world as it is
         fresh = resume is None and from_save is None
         if scenario == "chop":
@@ -296,6 +313,21 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             objective = IRON_OBJECTIVE
             summary["setup"] = setup_iron(h) if fresh else None
             claude_bin = None
+        elif science:
+            objective = sc.SCIENCE[scenario][0]
+            if fake:
+                summary["setup"] = sc.setup_fake(h, scenario, fresh=from_save is None
+                                                 and resume is None)
+                scen = E2E_DIR / f"{scenario}-scenario.json"
+                sc.write_fake_scenario(scen, scenario)
+                extra_env["FAKE_CLAUDE_SCENARIO"] = str(scen)
+                claude_bin = fake_claude_bin()
+            else:
+                summary["setup"] = setup_iron(h) if fresh else None
+                if fresh and scenario != "red":
+                    summary["setup_note"] = ("a fresh map: the plan starts this scenario from "
+                                             "the previous checkpoint's save (--from-save)")
+                claude_bin = None
         else:
             objective = "e2e: take back mid-walk"
             scen = E2E_DIR / "take_back-scenario.json"
@@ -335,6 +367,8 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
 
         pressed, capped = None, None
         end_entry = None
+        pollution_over_time = [sc.pollution_sample(h)] if science else []
+        last_sample = time.monotonic()
         while True:
             entries = read_jsonl(timeline)[n0:]
             calls = [e for e in entries if e.get("kind") == "tool_call"]
@@ -359,6 +393,9 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                 raise RuntimeError(f"run did not end {wall:.0f}s after take over\n{daemon.log()}")
             if daemon.proc.poll() is not None:
                 raise RuntimeError(f"daemon exited mid-run:\n{daemon.log()}")
+            if science and time.monotonic() - last_sample >= sc.POLLUTION_EVERY_S:
+                pollution_over_time.append(sc.pollution_sample(h))
+                last_sample = time.monotonic()
             time.sleep(0.5)
         wall_s = time.monotonic() - t0
         p_end = poll(h)
@@ -399,12 +436,19 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                                      for x in init.get("plugins") or []],
                          "memory_paths": sorted((init.get("memory_paths") or {}).keys())},
             isolation={"ok": isolation.get("ok"), "problems": isolation.get("problems")},
+            isolation_ok=isolation.get("ok") is True,
+            calls=len(calls),
             checkpoints=[{k: c.get(k) for k in ("n", "name", "reason", "tick", "ok")}
                          for c in entries if c.get("kind") == "checkpoint"],
             game_speed=setup.get("game_speed"),
             tool_calls=[summarise_call(c) for c in calls],
             run_end={k: end_entry.get(k) for k in ("reason", "exit_code", "objective_complete",
-                                                  "gave_up")},
+                                                  "gave_up", "objective_check")},
+            objective_checks=[{k: v for k, v in e.items() if k not in ("ts", "kind")}
+                              for e in entries if e.get("kind") == "objective_check"
+                              and e.get("stage") == "end"],
+            run_resumes=[{k: e.get(k) for k in ("after", "caps")}
+                         for e in entries if e.get("kind") == "run_resume"],
             final_message_starts_with=((end_entry.get("last_result") or "")[:20] or None),
             transcript=transcript_counts(run_dir / "transcript.jsonl"),
             setup_seed=setup.get("seed"), extra_mods=setup.get("extra_mods"),
@@ -428,16 +472,47 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
         else:
             checks["back_to_idle_unpaused"] = (p_end["state"] == "idle"
                                                and p_end["paused"] is False)
+        by_tool: dict = {}
+        blocked: dict = {}
+        for c in calls:
+            by_tool[c.get("tool")] = by_tool.get(c.get("tool"), 0) + 1
+            r = c.get("result") or {}
+            if r.get("status") == "blocked":
+                key = f"{c.get('tool')}:{r.get('reason')}"
+                blocked[key] = blocked.get(key, 0) + 1
+        if science:
+            item = sc.SCIENCE[scenario][1]
+            judge = sc.science_judge(h, scenario)
+            pollution_over_time.append(sc.pollution_sample(h))
+            oc = end_entry.get("objective_check") or {}
+            summary.update(judge=judge, pollution=sc.pollution(h),
+                           pollution_over_time=pollution_over_time, calls_by_tool=by_tool,
+                           blocked=blocked,
+                           inventory_end=h.rcon("dev_give", {"items": {}}).get("inventory"))
+            checks.update({
+                "judge_rate_met": judge["rate_met"],
+                "judge_machines_placed_by_run": judge["all_placed_by_run"],
+                "objective_check_passed": oc.get("status") == "passed",
+                "ended_claude_finished": end_entry.get("reason") == "claude_finished",
+                "not_capped": capped is None,
+            })
+            if scenario == "copy":
+                checks["plan_check_tiled_ok"] = sc.tiled_check_ok(calls) is True
+                plan_name = module_plan or (sc.FAKE_PLAN["copy"] if fake else None)
+                rec = sc.stored_plan(RUNS_DIR, setup.get("lineage_id"), plan_name) \
+                    if plan_name else None
+                bbox = ((rec or {}).get("summary") or {}).get("bbox")
+                if bbox:
+                    dx, dy = paste_offset or (2 * (bbox["x2"] - bbox["x1"]), 0)
+                    bp = sc.blueprint_copy_check(h, bbox, dx, dy, item)
+                    summary["blueprint_copy"] = {"plan": plan_name, **bp}
+                    checks["blueprint_copy_doubles"] = bool(bp.get("passed"))
+                else:
+                    summary["blueprint_copy"] = {
+                        "skipped": f"no stored plan {plan_name!r} of this game (--module-plan "
+                                   "names Claude's module)"}
         if scenario == "iron":
             iron = h.rcon("dev_iron_check", {})
-            by_tool: dict = {}
-            blocked: dict = {}
-            for c in calls:
-                by_tool[c.get("tool")] = by_tool.get(c.get("tool"), 0) + 1
-                r = c.get("result") or {}
-                if r.get("status") == "blocked":
-                    key = f"{c.get('tool')}:{r.get('reason')}"
-                    blocked[key] = blocked.get(key, 0) + 1
             summary.update(world=iron, calls_by_tool=by_tool, blocked=blocked,
                            inventory_end=h.rcon("dev_give", {"items": {}}).get("inventory"))
             checks.update({
@@ -457,7 +532,7 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                 "ended_claude_finished": end_entry.get("reason") == "claude_finished",
                 "not_capped": capped is None,
             })
-        else:
+        elif scenario == "take_back":
             walk = next((c for c in calls if c.get("tool") == "walk_to"), None)
             checks.update({
                 "ended_take_back": end_entry.get("reason") == "take_back",
@@ -488,13 +563,23 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenario", choices=["chop", "take_back", "iron"])
-    ap.add_argument("--max-wall-s", type=float, default=600,
-                    help="the run's wall-time cap (companion), all sessions together")
-    ap.add_argument("--max-calls", type=int, default=40,
-                    help="the run's tool-call cap (companion), all sessions together")
+    ap.add_argument("scenario", choices=["chop", "take_back", "iron", *sc.SCIENCE])
+    ap.add_argument("--max-wall-s", type=float, default=None,
+                    help="the run's wall-time cap (companion), all sessions together "
+                         "(default 600; science scenarios: the plan's)")
+    ap.add_argument("--max-calls", type=int, default=None,
+                    help="the run's tool-call cap (companion), all sessions together "
+                         "(default 40; science scenarios: the plan's)")
     ap.add_argument("--max-game-min", type=float, default=None,
-                    help="the run's game-time cap in game minutes from its start (companion)")
+                    help="the run's game-time cap in game minutes from its start (companion; "
+                         "science scenarios: the plan's)")
+    ap.add_argument("--fake", action="store_true",
+                    help="science scenarios: tests/fake_claude.py on a test fixture (no usage)")
+    ap.add_argument("--module-plan", metavar="NAME",
+                    help="copy: Claude's stored module plan to blueprint (fake: green-module)")
+    ap.add_argument("--paste-offset", metavar="DX,DY",
+                    help="copy: where the blueprint paste goes, whole tiles (default: twice the "
+                         "module's width east)")
     ap.add_argument("--resume", metavar="RUN",
                     help="resume this capped or suspended run (harness running, paused in it)")
     ap.add_argument("--from-save", metavar="NAME",
@@ -504,11 +589,26 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.speed is not None and not 0.25 <= a.speed <= 4:
         ap.error("--speed must be 0.25..4")
-    summary = run(a.scenario, a.max_wall_s, a.max_calls, a.max_game_min, a.resume,
-                  a.from_save, a.speed)
+    if a.fake and a.scenario not in sc.SCIENCE:
+        ap.error("--fake is for the science scenarios (take_back is always fake)")
+    wall, calls, game_min = (600, 40, None)
+    if a.scenario in sc.SCIENCE:
+        wall, calls, game_min = sc.SCIENCE[a.scenario][3]
+    wall = a.max_wall_s if a.max_wall_s is not None else wall
+    calls = a.max_calls if a.max_calls is not None else calls
+    game_min = a.max_game_min if a.max_game_min is not None else game_min
+    offset = None
+    if a.paste_offset:
+        try:
+            dx, dy = (int(v) for v in a.paste_offset.split(","))
+        except ValueError:
+            ap.error("--paste-offset is DX,DY in whole tiles")
+        offset = (dx, dy)
+    summary = run(a.scenario, wall, calls, game_min, a.resume, a.from_save, a.speed,
+                  fake=a.fake, module_plan=a.module_plan, paste_offset=offset)
     out = E2E_DIR / f"{a.scenario}-summary.json"
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
-    if a.scenario == "iron":  # hundreds of calls: print the totals, the full list is in the file
+    if a.scenario == "iron" or a.scenario in sc.SCIENCE:  # hundreds of calls: print the totals, the full list is in the file
         short = {k: v for k, v in summary.items() if k != "tool_calls"}
         short["tool_calls"] = len(summary.get("tool_calls") or [])
         short["summary_file"] = str(out)
