@@ -355,3 +355,45 @@ page, `scripts_total`, `start`). Per-plan (2 000 entries) and per-script sizes s
   script made the plan.
 - **`script_run` is in `PLAN_RESULT_TOOLS`** (the 48 KB budget) only so `show_plan` can return
   300 entries; without `show_plan` the result is trimmed to 10.5 KB.
+
+## Task 6: prompt, scenario, and the in-game check
+
+- **Prompt:** one self-contained paragraph ("Layout scripts: ...") in `system.md`'s planning
+  part, after the planning bullets: what `script_save` stores (this game's, starts empty), the
+  `layout(params)` entry point, the sandbox (no game, file or network access; `math`,
+  `itertools`, `plankit`, the reference in `script_save`'s description), the limits, determinism,
+  and that `script_run` checks by default and `save_as` stores the plan for `build_plan`. No
+  layout, no advice on what to script, no parameter suggestions. `system.md`'s sha256 changes
+  from `89ef13976128…` to `9dbd1c0da4cf…`; the run setup's `prompt_tools_sha256` changes with it.
+  The no-templates test passes with `ALLOWED` still empty.
+- **`call_report.py`:** `DESIGN_TOOLS` listed the script tools twice (`PLANNING_TOOLS` already
+  holds them since Task 5); it now keeps each name once (tested).
+- **The scripted session** is in `companion/tests/fake_claude.py` (`script_copy_sessions`, with the
+  test author's script: a row of n assembling machines with a small pole each), never shown to
+  Claude. `companion/tests/test_fake_claude_script_copy.py` plays it against FakeGame through the
+  daemon and the real sandbox: two sessions on one lineage, then a fresh lineage.
+- **In-game** (`companion/tests_ingame/test_ingame_script.py`, on a second test server, RCON
+  27046): script saved; run with two parameter sets (save_as a and b), both checked ok against
+  the real ground; a wooden chest placed by devtools where a third run goes makes its check fail
+  (`collides_with_world`); the game tick is the same before and after each `script_run`; both
+  plans built by `build_plan` from items given by `dev_give`; `area_status` counts the 5
+  machines; a new session of the same game lists the script and gets the same `plan_sha256`;
+  another lineage lists none. Passed (10 s).
+- **e2e scenario `script_copy`** (`ingame/e2e.py script_copy`, always fake, starts its own fresh
+  map): every check passed in 14 s of wall time. Script counts from `call_report.py`, per session:
+
+  | Session | written | runs | re-runs with other params | errors | planned | placed |
+  |---|---|---|---|---|---|---|
+  | 1 (fresh map) | 1 | 2 | 1 | 0 | 10 | 10 |
+  | 2 (same lineage) | 0 | 1 | 0 | 0 | 4 | 0 |
+
+### Departures from the plan's text, and why
+
+- **"A fresh map's `script_list` is empty"** is checked by the first session of the e2e scenario.
+  That session runs on a map the scenario creates itself, so the scenario refuses to start while
+  the harness is running. The in-game test cannot make a fresh map (in-game tests never start or
+  stop the server), so there it is another lineage's run.
+- **The in-game test uses the harness's RCON port** (27046 on the lane's second server), not a
+  hard-coded 27016; it never uses 27015 (asserted by `companion()`).
+- **`tools.py`'s `INSTRUCTIONS` is unchanged:** it names no tool list that the script tools
+  would be missing from.

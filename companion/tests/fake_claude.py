@@ -134,6 +134,74 @@ async def main(argv: list[str]) -> int:
     return code
 
 
+# ------------------------------------------------------------------ the script_copy session
+# A layout script written by the test author (plan_script Task 6), for scripted sessions only:
+# it lives under companion/tests/, which nothing shown to Claude reads (the player's rule: no
+# templates; Claude's scripts are its own). A row of n assembling machines, each with a small
+# pole on its left, from the tile corner (x0, y0).
+SCRIPT_COPY_NAME = "fake-row"
+SCRIPT_COPY_CODE = """\
+import plankit
+
+
+def layout(params):
+    n, x0, y0 = params["n"], params["x0"], params["y0"]
+    ents = []
+    for i in range(n):
+        left = x0 + 4 * i
+        ents.append(plankit.entity("small-electric-pole", left + 0.5, y0 + 1.5))
+        ents.append(plankit.entity("assembling-machine-1", left + 2.5, y0 + 1.5,
+                                   recipe="iron-gear-wheel"))
+    return plankit.plan(ents)
+"""
+SCRIPT_COPY_SCHEMA = {"n": {"type": "int", "min": 1, "max": 10},
+                      "x0": {"type": "int"}, "y0": {"type": "int"}}
+SCRIPT_COPY_SIZES = {"a": 2, "b": 3}  # machines in each copy
+SCRIPT_COPY_GAP = 5                   # rows from copy a's top to copy b's
+SCRIPT_COPY_AREA = (4 * max(SCRIPT_COPY_SIZES.values()), SCRIPT_COPY_GAP + 3)  # tiles w, h
+
+
+def script_copy_params(x0: int, y0: int) -> dict[str, dict]:
+    """The two parameter sets: copy a at (x0, y0), copy b SCRIPT_COPY_GAP rows below."""
+    return {"a": {"n": SCRIPT_COPY_SIZES["a"], "x0": x0, "y0": y0},
+            "b": {"n": SCRIPT_COPY_SIZES["b"], "x0": x0, "y0": y0 + SCRIPT_COPY_GAP}}
+
+
+def script_copy_items() -> dict[str, int]:
+    n = sum(SCRIPT_COPY_SIZES.values())
+    return {"assembling-machine-1": n, "small-electric-pole": n}
+
+
+def script_copy_sessions(x0: int, y0: int) -> tuple[list[dict], list[dict]]:
+    """The two scripted sessions of scenario script_copy: the first lists its scripts (none on
+    a fresh map), saves one, runs it with two parameter sets (save_as a and b), builds both and
+    reads the area; the second (a new session of the same game) lists its scripts and runs the
+    first parameter set again."""
+    params = script_copy_params(x0, y0)
+    w, h = SCRIPT_COPY_AREA
+    first = [
+        {"call": "script_list", "args": {}},
+        {"call": "script_save", "args": {"name": SCRIPT_COPY_NAME, "code": SCRIPT_COPY_CODE,
+                                         "params_schema": SCRIPT_COPY_SCHEMA,
+                                         "doc": "the test author's row"}},
+        {"call": "script_run", "args": {"name": SCRIPT_COPY_NAME, "params": params["a"],
+                                        "save_as": f"{SCRIPT_COPY_NAME}-a"}},
+        {"call": "script_run", "args": {"name": SCRIPT_COPY_NAME, "params": params["b"],
+                                        "save_as": f"{SCRIPT_COPY_NAME}-b"}},
+        {"call": "build_plan", "args": {"plan_name": f"{SCRIPT_COPY_NAME}-a",
+                                        "why": "build copy a of my row"}},
+        {"call": "build_plan", "args": {"plan_name": f"{SCRIPT_COPY_NAME}-b",
+                                        "why": "build copy b of my row"}},
+        {"call": "area_status", "args": {"x1": x0 - 1, "y1": y0 - 1, "x2": x0 + w + 1,
+                                         "y2": y0 + h + 1}},
+    ]
+    second = [
+        {"call": "script_list", "args": {}},
+        {"call": "script_run", "args": {"name": SCRIPT_COPY_NAME, "params": params["a"]}},
+    ]
+    return first, second
+
+
 class FakeClaude:
     """For tests: writes scenarios for this script and reads back what each invocation
     recorded (environment set through pytest's monkeypatch)."""

@@ -421,3 +421,5 @@ def test_scripts_counted(tmp_path):
     assert rep["entities_planned"] == 3 * 7 + 9
     assert rep["copies"][0]["copy"] and rep["copies"][0]["saved_by"] == "script_run"
     assert set(cr.SCRIPT_TOOLS) <= set(cr.DESIGN_TOOLS)
+    # PLANNING_TOOLS already holds the script tools: each design tool is listed once
+    assert len(cr.DESIGN_TOOLS) == len(set(cr.DESIGN_TOOLS))
