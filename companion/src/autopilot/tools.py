@@ -47,6 +47,7 @@ from autopilot import protocol
 from autopilot.config import Settings
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
+from autopilot.planning import script as plan_script
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
 from autopilot.rcon import RconUnavailable
@@ -129,6 +130,19 @@ RESULT_KEYS = ("status", "reason", "report", "events", "tick")
 RESULT_LIMIT = 12000
 PLAN_RESULT_LIMIT = 48000
 PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "plan_show")
+
+# The script tools (plan_script Task 5): Claude's layout code, run in the sandbox
+# (planning/script.py). Planning tools: no game time passes.
+SCRIPT_TOOLS = ("script_save", "script_run", "script_show", "script_list", "script_delete")
+PLANNING_TOOLS += SCRIPT_TOOLS
+PLAN_RESULT_TOOLS += ("script_run",)  # show_plan: a plan of up to 300 entries inline
+SCRIPT_LIST_CAP = plan_script.LIST_CAP  # scripts per script_list page
+SCRIPT_RUNS_SHOWN = 5  # script_show: the last runs listed
+MAX_SCHEMA_BYTES = 4096  # a params_schema as JSON (it is shown again by script_show)
+SCRIPT_CHECK_ERRORS = 10  # script_run: check errors listed when the plan is not ok
+SCRIPT_RESULT_BYTES = RESULT_LIMIT - 1500  # script_run's result without show_plan, before events
+TRIAL = "trial"  # script_run with inline code: the name its traceback frames carry
+PLAN_LIST_CAP = 50  # plan_list: plans per page (the store has no cap on their number)
 
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
@@ -542,10 +556,11 @@ class FactorioServer(MCPServer):
             "plan_list": self._plan_list, "plan_delete": self._plan_delete,
             "plan_bill": self._plan_bill,
         }
+        self._handlers.update(self._script_handlers())
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
-        for fn in _declarations(self):
+        for fn in _declarations(self) + _script_declarations(self):
             tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
                                       structured_output=False)
             tool.parameters["additionalProperties"] = False
@@ -1372,9 +1387,10 @@ class FactorioServer(MCPServer):
         return out
 
     async def _save_plan(self, gd: GameData, name: str, plan: dict, check: dict | None = None,
-                         inputs: Any = None) -> dict:
+                         inputs: Any = None, source: dict | None = None) -> dict:
         """Store `plan` under `name` with its plan_check result (run here against the world
-        unless given) and summary; returns {saved, replaced, summary, check}."""
+        unless given) and summary, and `source` (plans.plan_source) for a plan one of Claude's
+        scripts made; returns {saved, replaced, summary, check}."""
         n = len(plan.get("entities", [])) + len(plan.get("lines", []))
         if n > MAX_STORED_ENTRIES:
             raise ArgError("bad_args", f"a stored plan holds at most {MAX_STORED_ENTRIES} "
@@ -1396,7 +1412,8 @@ class FactorioServer(MCPServer):
         replaced = store.exists(name)
         try:
             store.save(name, {"plan": plan, "summary": info, "check": brief,
-                              "saved_tick": self.game.last_tick})
+                              "saved_tick": self.game.last_tick,
+                              **({"source": source} if source is not None else {})})
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
         self.run_record.timeline.record("plan_saved", name=name, entries=n,
@@ -1421,6 +1438,9 @@ class FactorioServer(MCPServer):
                            f"{summary_only!r}")
         out: dict[str, Any] = {"status": "ok", "name": name, "summary": rec.get("summary"),
                                "check": rec.get("check"), "saved_tick": rec.get("saved_tick")}
+        source = plans.source_of(rec)
+        if source is not None:  # made by one of Claude's scripts
+            out["source"] = source
         if summary_only:
             return out
         ents = rec["plan"].get("entities") or []
@@ -1445,21 +1465,33 @@ class FactorioServer(MCPServer):
 
     async def _plan_list(self, args: dict) -> dict:
         store = self._store()
-        out = []
-        for name in store.names():
+        names = store.names()
+        start = self._whole(args, "start", 1, max(1, len(names)), 1)
+        out: list[dict] = []
+        result: dict[str, Any] = {"status": "ok", "plans": out, "count": len(names),
+                                  "from": start}
+        shown = start - 1  # names gone through (an unreadable record is skipped)
+        for name in names[start - 1:start - 1 + PLAN_LIST_CAP]:
             try:
                 rec = store.load(name)
             except (KeyError, ValueError, OSError):
+                shown += 1
                 continue
             info = rec.get("summary") or {}
             out.append({"name": name, "entries": info.get("entries"),
                         "entities": info.get("entities"), "bbox": info.get("bbox"),
                         "ok": (rec.get("check") or {}).get("ok"),
                         "saved_tick": rec.get("saved_tick")})
-        result: dict[str, Any] = {"status": "ok", "plans": out, "count": len(out)}
-        while len(dumps(result)) > RESULT_BYTES and result["plans"]:
-            result["plans"].pop()
-            result["listed"] = len(result["plans"])
+            if plans.source_of(rec) is not None:
+                out[-1]["script"] = rec["source"]["script"]
+            if len(out) > 1 and len(dumps(result)) > RESULT_BYTES - 200:
+                out.pop()
+                break
+            shown += 1
+        if shown < len(names):
+            result["listed"] = len(out)
+            result["more"] = f"plans {shown + 1} to {len(names)} not listed: plan_list with " \
+                             f"start {shown + 1}"
         return result
 
     async def _plan_delete(self, args: dict) -> dict:
@@ -1866,6 +1898,322 @@ class FactorioServer(MCPServer):
                 check[key].pop()
                 check[f"{key}_listed"] = len(check[key])
         return {"status": "ok", **result}
+
+    # -------------------------------------------------------------- the script tools
+    # Claude's layout code (plan_script). The code is data here: it is parsed by the AST gate
+    # (planning/sandbox/gate.py) and run only by planning/script.run, in the sandbox child.
+    # No game time passes; a run is awaited and never blocks RCON polling.
+
+    def _script_handlers(self) -> dict[str, Callable[[dict], Awaitable[dict]]]:
+        return {"script_save": self._script_save, "script_run": self._script_run,
+                "script_show": self._script_show, "script_list": self._script_list,
+                "script_delete": self._script_delete}
+
+    def _scripts(self) -> plan_script.ScriptStore:
+        """Claude's scripts for this game (its lineage: runs.Run.scripts_dir)."""
+        return plan_script.ScriptStore(self.run_record.scripts_dir)
+
+    @staticmethod
+    def _script_name(args: dict, key: str = "name") -> str:
+        try:
+            return plan_script.ScriptStore.check_name(args.get(key))
+        except ValueError as e:
+            raise ArgError("bad_args", f"{key}: {e}") from None
+
+    def _load_script(self, name: str) -> dict:
+        store = self._scripts()
+        try:
+            return store.load(name)
+        except KeyError:
+            known = store.names()
+            raise ArgError("no_such_script", f"no stored script named {name!r}" + (
+                f" (yours: {', '.join(known[:30])})" if known else
+                " (none stored in this game yet: script_save one)")) from None
+
+    @staticmethod
+    def _bool_arg(args: dict, key: str, default: bool) -> bool:
+        v = args.get(key, default)
+        if v is None:
+            return default
+        if not isinstance(v, bool):
+            raise ArgError("bad_args", f"{key} must be true or false, got {v!r}")
+        return v
+
+    @staticmethod
+    def _script_failed(res: dict, head: dict) -> dict:
+        """A run that gave no plan, as Claude sees it: reason, detail, error {kind, message,
+        line?, traceback? (the script's own frames, trimmed by the child)}, printed?."""
+        raw = res.get("error") if isinstance(res.get("error"), dict) else {}
+        err = {k: raw[k] for k in ("kind", "message", "line", "traceback")
+               if raw.get(k) is not None}
+        out: dict[str, Any] = {"status": "error", "reason": res.get("reason") or "script_error",
+                               "detail": str(err.get("message", ""))[:300], **head,
+                               "error": err}
+        for k in ("printed", "printed_cut", "cpu_ms"):
+            if res.get(k) is not None:
+                out[k] = res[k]
+        return out
+
+    async def _script_save(self, args: dict) -> dict:
+        name = self._script_name(args)
+        code = args.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise ArgError("bad_args", "code must be Python source (a string) defining "
+                           "layout(params)")
+        try:
+            size = len(code.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ArgError("bad_args", "code is not valid UTF-8 text") from None
+        limit = plan_script.LIMITS.code_bytes
+        if size > limit:
+            raise ArgError("bad_args", f"code is {size} bytes; at most {limit}: nothing stored")
+        schema = None
+        if _given(args, "params_schema"):
+            try:
+                schema = plan_script.check_schema(args["params_schema"])
+            except ValueError as e:
+                raise ArgError("bad_args", str(e)) from None
+            if len(dumps(schema).encode("utf-8")) > MAX_SCHEMA_BYTES:
+                raise ArgError("bad_args", f"params_schema is over {MAX_SCHEMA_BYTES} bytes of "
+                               "JSON: shorten its docs or choices")
+        rejected = plan_script.gate_check(code, name)
+        if rejected:
+            err = rejected["error"]
+            where = f"line {err['line']}: " if err.get("line") else ""
+            return {"status": "error", "reason": "bad_args",
+                    "detail": f"{where}{err.get('message')} (nothing stored)", "error": err}
+        try:
+            rec, replaced = self._scripts().save(name, code, schema, args.get("doc"),
+                                                 saved_tick=self.game.last_tick)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        self.run_record.timeline.record("script_saved", name=name, bytes=size,
+                                        code_sha256=rec["code_sha256"])
+        return {"status": "ok", "saved": name, "replaced": replaced,
+                "code_sha256": rec["code_sha256"],
+                "params": list(schema) if schema is not None else None, "gate": "ok"}
+
+    async def _script_check(self, gd: GameData, plan: dict, tiled: tuple | None,
+                            inputs: Any) -> dict:
+        """plan_check's verdict on a script's plan (with tiled: two copies and the seam), or
+        {ok: None, skipped: why} when the ground can't be read for it in one go."""
+        try:
+            whole = geometry.tile(gd, plan, 2, *tiled) if tiled else plan
+            box = geometry.bbox(gd, whole)
+        except ValueError as e:
+            raise ArgError("bad_result", str(e)) from None
+        if box is None:
+            return {"ok": None, "skipped": "the plan has no entities to check"}
+        try:
+            world = await self._world_box(box)
+        except ArgError as e:
+            return {"ok": None, "skipped": e.detail}
+        try:
+            if tiled:
+                result = validate.validate_tiling(gd, plan, *tiled, world=world, inputs=inputs)
+            else:
+                result = validate.validate(gd, plan, world, inputs)
+        except ValueError as e:
+            raise ArgError("bad_result", str(e)) from None
+        if world.get("truncated"):
+            result.setdefault("stats", {})["world_truncated"] = True
+        return result
+
+    async def _script_rates(self, gd: GameData, plan: dict, inputs: Any) -> dict:
+        """plan_rates' estimate of a script's plan (the ore under its drills read when it has
+        any), its lists shortened to fit."""
+        world = None
+        if any(gd.entities.get(e["name"]) is not None and
+               gd.entities[e["name"]].type == "mining-drill" for e in plan.get("entities", [])):
+            box = geometry.bbox(gd, plan)
+            try:
+                world = await self._world_box(box) if box else None
+            except ArgError as e:
+                return {"skipped": e.detail}
+        try:
+            return _fit_rates(flow.estimate(gd, plan, inputs, world))
+        except ValueError as e:
+            return {"skipped": str(e)}
+
+    @staticmethod
+    def _check_brief(c: dict) -> dict:
+        if "skipped" in c:
+            return c
+        brief = plans.check_summary(c)
+        if c.get("ok") is False:
+            errors = c.get("errors") or []
+            brief["first_errors"] = errors[:SCRIPT_CHECK_ERRORS]
+            if len(errors) > SCRIPT_CHECK_ERRORS:
+                brief["errors_listed"] = SCRIPT_CHECK_ERRORS
+        if (c.get("stats") or {}).get("world_truncated"):
+            brief["world_truncated"] = True
+        return brief
+
+    async def _script_run(self, args: dict) -> dict:
+        has_name, has_code = _given(args, "name"), _given(args, "code")
+        if has_name == has_code:
+            raise ArgError("bad_args", "give name (one of your stored scripts) or code (a trial "
+                           "run, not stored), exactly one")
+        rec = None
+        if has_name:
+            name: str | None = self._script_name(args)
+            rec = self._load_script(name)
+            code, schema = rec["code"], rec.get("params_schema")
+        else:
+            name, code, schema = None, args["code"], None
+            if not isinstance(code, str):
+                raise ArgError("bad_args", "code must be Python source (a string) defining "
+                               "layout(params)")
+        try:
+            params = plan_script.check_params(schema, args.get("params"))
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        save_as = self._save_as(args)
+        check = self._bool_arg(args, "check", True)
+        want_rates = self._bool_arg(args, "rates", False)
+        show_plan = self._bool_arg(args, "show_plan", False)
+        inputs = self._inputs_arg(args)
+        tiled = None
+        if _given(args, "tiled"):
+            t = args["tiled"]
+            if not isinstance(t, dict) or set(t) - {"dx", "dy"}:
+                raise ArgError("bad_args", f"tiled must be an object {{dx, dy}} (whole tiles "
+                               f"from one copy to the next), got {t!r}")
+            dx = self._whole(t, "dx", -MAX_SHIFT, MAX_SHIFT, 0)
+            dy = self._whole(t, "dy", -MAX_SHIFT, MAX_SHIFT, 0)
+            if dx == 0 and dy == 0:
+                raise ArgError("bad_args", "tiled: dx and dy can't both be 0: the copies would "
+                               "stack")
+            if not check:
+                raise ArgError("bad_args", "tiled is part of the check: leave out check false")
+            tiled = (dx, dy)
+        gd = await self.gamedata()
+        res = await plan_script.run(code, params, plan_script.facts(gd), name=name or TRIAL)
+        head: dict[str, Any] = {"script": name} if name else {"trial": True}
+        if res.get("status") != "ok":
+            return self._script_failed(res, head)
+        try:
+            canon = plan_script.canonical_plan(res["plan"])
+            plan = self._plan_arg({"plan": canon}, MAX_STORED_ENTRIES)
+            info = plans.summary(gd, plan)
+        except (plan_script.BadResult, ValueError, KeyError, TypeError) as e:
+            return self._script_failed({**res, "reason": "bad_result", "error": {
+                "kind": "bad_result", "message": str(e)[:600]}}, head)
+        except ArgError as e:
+            return self._script_failed({**res, "reason": "bad_result", "error": {
+                "kind": "bad_result", "message": e.detail[:600]}}, head)
+        plan_sha = plan_script.plan_sha256(canon)
+        entries = info["entries"]
+        if show_plan and entries > MAX_PLAN_ENTITIES:
+            raise ArgError("bad_args", f"show_plan returns at most {MAX_PLAN_ENTITIES} entries "
+                           f"and this plan has {entries}: run it with save_as and read it with "
+                           "plan_show (in parts), or without show_plan")
+        try:
+            checked = await self._script_check(gd, plan, tiled, inputs) if check else None
+        except ArgError as e:
+            return self._script_failed({**res, "reason": e.reason, "error": {
+                "kind": e.reason, "message": e.detail[:600]}}, head)
+        out: dict[str, Any] = {"status": "ok", **head, "params": params,
+                               "plan_sha256": plan_sha, "code_sha256": res["code_sha256"],
+                               "summary": info,
+                               "check": self._check_brief(checked) if checked is not None
+                               else {"ok": None, "skipped": "check false"}}
+        if want_rates:
+            out["rates"] = await self._script_rates(gd, plan, inputs)
+        if save_as is not None:
+            source = plans.plan_source(name, params, res["code_sha256"], plan_sha) \
+                if name else None
+            if tiled:  # the store keeps the plan's own verdict: _save_plan checks it alone
+                stored_check = None
+            elif checked is not None:
+                stored_check = checked
+            else:
+                stored_check = {"ok": None, "skipped": "script_run with check false"}
+            saved = await self._save_plan(gd, save_as, plan, stored_check, inputs, source=source)
+            out["saved"], out["replaced"] = saved["saved"], saved["replaced"]
+        now = {"params": params, "plan_sha256": plan_sha, "entities": info["entities"],
+               "check_ok": (checked or {}).get("ok"), "saved_as": save_as,
+               "tick": self.game.last_tick, **{k: res.get(k) for k in plan_script.HASH_KEYS}}
+        if rec is not None:
+            before = plan_script.last_run(rec, params)
+            if before and before.get("plan_sha256") and before["plan_sha256"] != plan_sha:
+                out["differs_from_last"] = {
+                    "plan_sha256_before": before["plan_sha256"],
+                    "changed": plan_script.changed_hashes(before, now) or ["none recorded"]}
+            try:
+                self._scripts().record_run(name, now)
+            except KeyError:
+                pass
+        for k in ("printed", "printed_cut", "cpu_ms"):
+            if res.get(k) is not None:
+                out[k] = res[k]
+        if show_plan:
+            out["plan"] = plan
+        elif len(dumps(out)) > SCRIPT_RESULT_BYTES:
+            out = _trim(out, SCRIPT_RESULT_BYTES)
+        return out
+
+    async def _script_show(self, args: dict) -> dict:
+        name = self._script_name(args)
+        rec = self._load_script(name)
+        lines = rec["code"].splitlines() or [""]
+        total = len(lines)
+        start = self._whole(args, "from_line", 1, total, 1)
+        want = self._whole(args, "lines", 1, 10 ** 6, total)
+        kept = rec["runs"][-SCRIPT_RUNS_SHOWN:]
+        runs = [{k: r[k] for k in ("params", "plan_sha256", "entities", "check_ok",
+                                   "saved_as", "tick") if r.get(k) is not None} for r in kept]
+        out: dict[str, Any] = {"status": "ok", "name": name, "doc": rec.get("doc"),
+                               "code_sha256": rec.get("code_sha256"),
+                               "saved_tick": rec.get("saved_tick"),
+                               "params_schema": rec.get("params_schema"),
+                               "runs": runs, "lines_total": total, "from_line": start}
+        for shown, full in zip(runs, kept):  # older runs' params give way to their hash first
+            if len(dumps(out)) <= RESULT_BYTES // 2:
+                break
+            shown.pop("params", None)
+            shown["params_sha256"] = full.get("params_sha256")
+        room = RESULT_BYTES - len(dumps(out)) - 40
+        code: list[str] = []
+        for ln in lines[start - 1:start - 1 + want]:
+            cost = len(dumps(ln))  # the line as JSON, its quotes standing in for the \n
+            if cost > room:
+                if not code:  # always at least part of one line
+                    code.append(ln[:max(200, room // 2)])
+                    out["line_cut"] = True
+                break
+            code.append(ln)
+            room -= cost
+        end = start + len(code) - 1
+        out["to_line"] = end
+        out["code"] = "\n".join(code)
+        if end < total:
+            out["more"] = f"lines {end + 1} to {total} not shown: script_show with from_line " \
+                          f"{end + 1}"
+        return out
+
+    async def _script_list(self, args: dict) -> dict:
+        store = self._scripts()
+        names = store.names()
+        start = self._whole(args, "start", 1, max(1, len(names)), 1)
+        page = store.listing(SCRIPT_LIST_CAP, start - 1)["scripts"]
+        out: dict[str, Any] = {"status": "ok", "scripts": page, "scripts_total": len(names),
+                               "from": start}
+        while len(dumps(out)) > RESULT_BYTES and len(page) > 1:
+            page.pop()
+        shown = names.index(page[-1]["name"]) + 1 if page else \
+            min(len(names), start - 1 + SCRIPT_LIST_CAP)
+        if shown < len(names):
+            out["more"] = f"scripts {shown + 1} to {len(names)} not listed: script_list with " \
+                          f"start {shown + 1}"
+        return out
+
+    async def _script_delete(self, args: dict) -> dict:
+        name = self._script_name(args)
+        deleted = self._scripts().delete(name)
+        if deleted:
+            self.run_record.timeline.record("script_deleted", name=name)
+        return {"status": "ok", "name": name, "deleted": deleted}
 
     async def _notes_read(self, args: dict) -> dict:
         out = {"status": "ok", "notes": self.run_record.notes_read()}
@@ -2901,16 +3249,23 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Show entities from this one (1-based, default 1); a big plan comes "
                         "in parts (more says where to go on).")] = None,
     ) -> str:
-        """One of your stored plans: summary, check, and the plan itself (lines, then entities
+        """One of your stored plans: summary, check, source (when one of your scripts made it:
+        script, params, code_sha256, plan_sha256), and the plan itself (lines, then entities
         from start as far as fits in one reply)."""
         args = {"name": name, "summary_only": summary_only, "start": start}
         return dumps(await server.dispatch("plan_show", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    async def plan_list() -> str:
-        """Your stored plans in this game: name, entries, entities, bbox, ok (its check when
-        stored), saved_tick."""
-        return dumps(await server.dispatch("plan_list", {}))
+    async def plan_list(
+        start: Annotated[int | None, Field(
+            description="List from this plan on (1-based, in name order; default 1).")] = None,
+    ) -> str:
+        """Your stored plans in this game, in name order: name, entries, entities, bbox, ok
+        (its check when stored), saved_tick, script (when one of your scripts made it). count
+        is how many you have; a page lists at most 50 (more says where to go on)."""
+        args = {"start": start}
+        return dumps(await server.dispatch("plan_list", {k: v for k, v in args.items()
+                                                         if v is not None}))
 
     async def plan_delete(name: Annotated[str, Field(description="A stored plan's name.")]
                           ) -> str:
@@ -2942,6 +3297,137 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal]
+
+
+def _script_limits() -> str:
+    lim = plan_script.LIMITS
+    return (f"Limits per run: {lim.cpu_soft_s} s of CPU ({lim.wall_s:g} s of wall time), "
+            f"{lim.memory_bytes // 2**20} MB of memory, recursion depth {lim.recursion}, "
+            f"{lim.print_chars} characters of print output returned, a plan of at most "
+            f"{lim.plan_entries} entries. Code at most {lim.code_bytes} bytes; params at most "
+            f"{lim.params_keys} keys and {lim.params_bytes} bytes of JSON.")
+
+
+SCRIPT_SAVE_DOC = (
+    "Store Python code you write for this game under a name; nothing runs. A script defines "
+    "layout(params) and returns a plan in build_plan's format: {\"entities\": [{name, x, y, "
+    "direction?, item?, type?, recipe?}], \"lines\": [{item, from, to, direction?, "
+    "underground?}]}. script_run runs it. Only what you store is there: it starts empty in a "
+    "new game and stays with this game's saves. The code is parsed and checked against the "
+    "sandbox's rules first; code they refuse is not stored (bad_args with the line and the "
+    "reason). The sandbox: no game, file or network access; imports only math, itertools and "
+    "plankit (below); no names or attributes starting with _, no format / format_map, no "
+    "open, eval, exec, compile, getattr, setattr, type, object, id or hash; no async, await "
+    "or yield. The same code, params and game data always give the same plan. "
+    + _script_limits() + " Returns saved, replaced, code_sha256, params (the schema's names) "
+    "and gate.\nplankit reference: ")
+
+SCRIPT_RUN_DOC = (
+    "Run one of your stored scripts (name), or code given here (a trial, not stored), in the "
+    "sandbox and get its plan; no game time passes, nothing is built. params are checked "
+    "against the script's params_schema (defaults filled, unknown names refused); without a "
+    "schema they pass as given. The returned plan is put on the 0.5 grid and checked as "
+    "build_plan's format. Then, unless check is false, it is checked as plan_check checks it "
+    "against the ground your map shows (with tiled: two copies and their seam); with rates "
+    "true, plan_rates' estimate fed your inputs. save_as stores it for build_plan "
+    "{plan_name} and the other plan tools, with its source (script, params, code_sha256, "
+    "plan_sha256). Runs are deterministic: the same code, params and game data give the same "
+    "plan_sha256. Returns status, script (or trial), params (defaults filled), plan_sha256, "
+    "code_sha256, summary {entries, entities, bbox, width, height, names}, check (ok, counts, "
+    "first_errors when not ok), rates?, saved?, printed?, cpu_ms, differs_from_last (when the "
+    "same script and params gave another plan before: the plan_sha256 before and which of "
+    "code_sha256, facts_sha256 and runner_version changed), and plan only with show_plan. "
+    "Errors (reason): script_error (an exception in your code: error.traceback holds your "
+    "code's frames only), forbidden (the sandbox's rules), timeout, memory_limit, "
+    "output_too_large, bad_result (not a plan in build_plan's format, naming the first bad "
+    "entry), bad_args, no_such_script, script_unavailable (no sandbox on this system). "
+    + _script_limits())
+
+
+def _script_declarations(server: FactorioServer) -> list[Callable]:
+    """The script tools' signatures and descriptions (plan_script Task 5); calls go through
+    FactorioServer.dispatch like every other tool's."""
+
+    def call(name: str, args: dict) -> Awaitable[dict]:
+        return server.dispatch(name, {k: v for k, v in args.items() if v is not None})
+
+    async def script_save(
+        name: Annotated[str, Field(description="1 to 64 lowercase letters, digits, - and _; "
+                                               "replaces your script of that name.")],
+        code: Annotated[str, Field(description="Python source defining layout(params), at "
+                                               "most 16384 bytes (UTF-8).")],
+        params_schema: Annotated[dict[str, Any] | None, Field(
+            description="The parameters it takes: {param: {type: int, number, str, bool or "
+                        "list, default?, min?, max? (int and number), choices? (int, number, "
+                        "str), doc?}}, at most 30 parameters and 4096 bytes of JSON. A "
+                        "parameter without a default is required. Without a schema, params "
+                        "pass through as given.")] = None,
+        doc: Annotated[str | None, Field(
+            description="Your own note on the script, at most 300 characters.")] = None,
+    ) -> str:
+        return dumps(await call("script_save", {"name": name, "code": code,
+                                                "params_schema": params_schema, "doc": doc}))
+
+    async def script_run(
+        name: Annotated[str | None, Field(
+            description="One of your stored scripts. Give name or code.")] = None,
+        code: Annotated[str | None, Field(
+            description="Instead of name: code to run once without storing it (a trial).")
+        ] = None,
+        params: Annotated[dict[str, Any] | None, Field(
+            description="The params layout(params) receives (a JSON object).")] = None,
+        save_as: SaveAs = None,
+        check: Annotated[bool | None, Field(
+            description="Check the plan as plan_check does (default true).")] = None,
+        tiled: Annotated[dict[str, int] | None, Field(
+            description="{dx, dy}: check two copies, the second moved dx, dy whole tiles, "
+                        "and the seam between them.")] = None,
+        rates: Annotated[bool | None, Field(
+            description="Also estimate the plan's rates as plan_rates does (default "
+                        "false).")] = None,
+        inputs: Inputs = None,
+        show_plan: Annotated[bool | None, Field(
+            description="Return the plan itself too (default false; at most 300 entries).")
+        ] = None,
+    ) -> str:
+        return dumps(await call("script_run", {
+            "name": name, "code": code, "params": params, "save_as": save_as, "check": check,
+            "tiled": tiled, "rates": rates, "inputs": inputs, "show_plan": show_plan}))
+
+    async def script_show(
+        name: Annotated[str, Field(description="One of your stored scripts.")],
+        from_line: Annotated[int | None, Field(
+            description="Show the code from this line (1-based, default 1).")] = None,
+        lines: Annotated[int | None, Field(
+            description="At most this many lines (default: as many as fit in one reply; more "
+                        "says where to go on).")] = None,
+    ) -> str:
+        """One of your stored scripts: name, doc, code_sha256, saved_tick, params_schema, runs
+        (the last 5: params, plan_sha256, entities, check_ok, saved_as, tick), lines_total and
+        the code itself from from_line, as far as fits in one reply."""
+        return dumps(await call("script_show", {"name": name, "from_line": from_line,
+                                                "lines": lines}))
+
+    async def script_list(
+        start: Annotated[int | None, Field(
+            description="List from this script on (1-based, in name order; default 1).")
+        ] = None,
+    ) -> str:
+        """Your stored scripts in this game, in name order: name, doc, bytes, params (the
+        schema's names), last_run_tick. scripts_total is how many you have; a page lists at
+        most 20 (more says where to go on)."""
+        return dumps(await call("script_list", {"start": start}))
+
+    async def script_delete(
+        name: Annotated[str, Field(description="One of your stored scripts.")],
+    ) -> str:
+        """Delete one of your stored scripts. deleted: whether there was one. Plans saved from
+        it stay, with their source."""
+        return dumps(await call("script_delete", {"name": name}))
+
+    script_save.__doc__ = SCRIPT_SAVE_DOC + plan_script.reference_text()
+    script_run.__doc__ = SCRIPT_RUN_DOC
+    return [script_save, script_run, script_show, script_list, script_delete]
 
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,

@@ -1043,12 +1043,13 @@ class ScriptStore:
         self._write(rec)
         return rec
 
-    def listing(self, cap: int = LIST_CAP) -> dict:
+    def listing(self, cap: int = LIST_CAP, start: int = 0) -> dict:
         """{scripts: [{name, doc, bytes, params (the schema's names, or None without one),
-        last_run_tick}] for the first `cap` names; scripts_total when there are more}."""
+        last_run_tick}] for `cap` names from the `start`-th (0-based, in name order);
+        scripts_total when there are more than one page}."""
         names = self.names()
         out = []
-        for name in names[:cap]:
+        for name in names[start:start + cap]:
             try:
                 rec = self.load(name)
             except (KeyError, OSError):
@@ -1060,7 +1061,7 @@ class ScriptStore:
                         "params": list(schema) if isinstance(schema, dict) else None,
                         "last_run_tick": runs[-1].get("tick") if runs else None})
         res: dict[str, Any] = {"scripts": out}
-        if len(names) > cap:
+        if start > 0 or len(names) > cap:
             res["scripts_total"] = len(names)
         return res
 

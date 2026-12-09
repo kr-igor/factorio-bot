@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
@@ -538,3 +539,86 @@ def tiled_check_ok(calls: list[dict]) -> bool | None:
     """Whether a copy check came back ok (None: none was made); see tiled_check."""
     t = tiled_check(calls)
     return None if t is None else t["ok"]
+
+
+# ------------------------------------------------------------------ script_copy (plan_script)
+# Fake Claude only (tests/fake_claude.py's script_copy session; the layout script is the test
+# author's, under companion/tests/, never shown to Claude). On a fresh map: one script saved, run
+# with two parameter sets (save_as a and b), both checked ok, both built by build_plan from items
+# given at set-up (dev_give, set-up only), area_status confirming the machines; then a new
+# session on the same game (lineage) runs it again and gets the same plan_sha256. The first
+# session's script_list, on the fresh map, is empty.
+
+SCRIPT_COPY_OBJECTIVE = "e2e: build two copies of a layout script at two sizes"
+SCRIPT_COPY_AGAIN_OBJECTIVE = "e2e: run the layout script again"
+SCRIPT_COPY_CAPS = (600, 40, None)  # wall s, calls, game min (the companion's caps)
+
+
+def _fake_claude():
+    tests = Path(__file__).resolve().parents[1] / "companion" / "tests"
+    if str(tests) not in sys.path:
+        sys.path.insert(0, str(tests))
+    import fake_claude
+    return fake_claude
+
+
+def setup_script_copy(h) -> dict:
+    """Test set-up: a clear spot near the character, the character beside it, and the items the
+    two copies take. Never in a run Claude plays."""
+    fc = _fake_claude()
+    w, hh = fc.SCRIPT_COPY_AREA
+    spot = h.rcon("dev_find", {"what": "clear_area", "w": w + 4, "h": hh + 4})
+    if not spot.get("left_top"):
+        raise RuntimeError(f"no clear area for script_copy: {spot}")
+    x0, y0 = int(spot["left_top"]["x"]) + 2, int(spot["left_top"]["y"]) + 2
+    at = h.rcon("dev_teleport", {"x": x0 - 3, "y": y0 + 2}).get("position")
+    give = h.rcon("dev_give", {"items": fc.script_copy_items(), "clear": True})
+    return {"x0": x0, "y0": y0, "start": at, "inventory": give.get("inventory")}
+
+
+def script_copy_sessions(x0: int, y0: int) -> tuple[list[dict], list[dict]]:
+    return _fake_claude().script_copy_sessions(x0, y0)
+
+
+def write_session(path: Path, steps: list[dict], session_id: str) -> None:
+    path.write_text(json.dumps({"session_id": session_id, "exit_code": 0,
+                                "result": "Done. OBJECTIVE COMPLETE", "steps": steps}))
+
+
+def script_copy_checks(first: list[dict], second: list[dict], x0: int, y0: int) -> dict:
+    """The scenario's checks from the two sessions' tool calls (timeline entries)."""
+    fc = _fake_claude()
+    params = fc.script_copy_params(x0, y0)
+    by = [{"tool": c.get("tool"), "result": c.get("result") or {}} for c in first]
+    want = [s["call"] for s in script_copy_sessions(x0, y0)[0]]
+    checks = {"first_session_calls": [c["tool"] for c in by] == want}
+    if not checks["first_session_calls"]:
+        return checks
+    listed, saved, run_a, run_b, build_a, build_b, area = (c["result"] for c in by)
+    machines = (area.get("machines") or {}).get("assembling-machine-1") or {}
+    checks.update({
+        "fresh_map_script_list_empty": listed.get("scripts_total") == 0,
+        "script_saved": saved.get("status") == "ok",
+        "runs_ok_with_their_params": all(
+            r.get("status") == "ok" and r.get("params") == params[k]
+            for r, k in ((run_a, "a"), (run_b, "b"))),
+        "both_checked_ok": all((r.get("check") or {}).get("ok") is True
+                               for r in (run_a, run_b)),
+        "both_saved": (run_a.get("saved"), run_b.get("saved")) == (
+            f"{fc.SCRIPT_COPY_NAME}-a", f"{fc.SCRIPT_COPY_NAME}-b"),
+        "two_sizes_differ": bool(run_a.get("plan_sha256"))
+        and run_a.get("plan_sha256") != run_b.get("plan_sha256"),
+        "both_built": all(b.get("status") == "finished"
+                          and ((b.get("report") or {}).get("progress") or {}).get("done") is True
+                          for b in (build_a, build_b)),
+        "area_status_machines": sum(machines.values()) == sum(p["n"] for p in params.values()),
+    })
+    again = [c.get("result") or {} for c in second if c.get("tool") == "script_run"]
+    listed2 = [c.get("result") or {} for c in second if c.get("tool") == "script_list"]
+    checks.update({
+        "next_session_lists_the_script": bool(listed2)
+        and listed2[0].get("scripts_total") == 1,
+        "next_session_same_plan_sha256": bool(again) and again[0].get("status") == "ok"
+        and again[0].get("plan_sha256") == run_a.get("plan_sha256"),
+    })
+    return checks

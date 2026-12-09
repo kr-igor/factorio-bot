@@ -283,7 +283,7 @@ without a lineage); `timeline.py` the kinds `script_saved` and `script_deleted`;
 test (past the plan store's 200), and `listing()` returns 20 with `scripts_total`. Only
 per-script sizes are bounded: code 16 KB, 30 parameters, a parameter's doc 200 characters, 50
 choices, the script's doc 300 characters, 10 runs kept on its record. The plan store's own cap
-(200 plans) is unchanged.
+(200 plans) was left to Task 5, which removed it.
 
 ### Departures from the plan's text, and why
 
@@ -306,3 +306,94 @@ choices, the script's doc 300 characters, 10 runs kept on its record. The plan s
   number and str; parameter names are a letter then up to 39 letters, digits and `_`.
 - **`ScriptStore.save` checks sizes and formats** (code, schema, doc); the AST gate stays with
   `script_save` (Task 5), so the store never parses code.
+
+## Task 5: the script tools
+
+`tools.py` gains `script_save`, `script_run`, `script_show`, `script_list` and `script_delete`
+(in `PLANNING_TOOLS`: no game time passes; a run is awaited and never blocks RCON polling).
+`script_save` parses the code with the AST gate and stores it (nothing runs); its description
+holds the sandbox's rules, the limits and `reference_text()`. `script_run` runs a stored script
+or trial code, checks the params, canonicalises the plan (`canonical_plan`, then `_plan_arg`
+with `MAX_STORED_ENTRIES`), takes `plan_sha256` of the canonical plan, checks it as `plan_check`
+does (or `validate_tiling` with `tiled`), estimates rates on request, stores it with `save_as`
+(with `source`), and appends the run to the script's record. `plan_show` returns `source`;
+`_save_plan` stores it. Tests: `companion/tests/test_tools_script.py` (43, against FakeGame
+and the real sandbox), plus the tool listing in `test_tools.py` and the no-templates scan over
+the new descriptions (`ALLOWED` still empty).
+
+**No cap on the number of stored plans** (the player, 2026-12-09, as for scripts): `MAX_PLANS`
+is gone; a test stores 231 plans. `plan_list` pages (at most 50 per page, and within the result
+budget), with `count` (the total), `from` and `more`; `script_list` pages the same way (20 per
+page, `scripts_total`, `start`). Per-plan (2 000 entries) and per-script sizes stay bounded.
+
+| Result, with a 2 000-entry plan and a 16 KB script | Bytes (limit 12 000) |
+|---|---|
+| every `script_save`, `script_run` (with `save_as`, `rates`, `tiled`), `script_show`, `script_list`, `plan_show` | under 12 000 (asserted) |
+
+### Departures from the plan's text, and why
+
+- **The tests are in a new file, `test_tools_script.py`,** not in `test_tools.py`: another lane
+  changes `test_tools.py` at the same time; only the tool listing there gains the five names.
+- **`script_save`'s gate refusal is `bad_args`** (as the plan's table says) with `error {kind:
+  gate | SyntaxError, message, line}`; `script_run` of trial code the gate refuses is
+  `forbidden` (the run's own reason).
+- **`params_schema` is at most 4 096 bytes of JSON** (new): `script_show` returns the schema,
+  and its size was otherwise bounded only per field.
+- **The check's errors are `first_errors`** (at most 10) beside the brief's counts (`errors` is
+  the count in `plans.check_summary`).
+- **`check: false` with `save_as`** stores the plan with `{ok: null, skipped}`; **with
+  `tiled`** the stored verdict is the plan's own check (run again alone), not the two copies'.
+  `tiled` with `check: false` is refused.
+- **`show_plan` over 300 entries is refused before anything is stored or recorded,** since the
+  entry count is known only after the run.
+- **Only runs that give a plan are recorded** on the script's record (`runs` keeps
+  `plan_sha256`, which a failed run has none of).
+- **`differs_from_last`** is `{plan_sha256_before, changed: [code_sha256 | facts_sha256 |
+  runner_version]}`.
+- **A trial's `save_as`** stores the plan without a `source` (a source names a stored script).
+- **`plan_list` and `script_list` take `start`;** `plan_list` entries carry `script` when a
+  script made the plan.
+- **`script_run` is in `PLAN_RESULT_TOOLS`** (the 48 KB budget) only so `show_plan` can return
+  300 entries; without `show_plan` the result is trimmed to 10.5 KB.
+
+## Task 6: prompt, scenario, and the in-game check
+
+- **Prompt:** one self-contained paragraph ("Layout scripts: ...") in `system.md`'s planning
+  part, after the planning bullets: what `script_save` stores (this game's, starts empty), the
+  `layout(params)` entry point, the sandbox (no game, file or network access; `math`,
+  `itertools`, `plankit`, the reference in `script_save`'s description), the limits, determinism,
+  and that `script_run` checks by default and `save_as` stores the plan for `build_plan`. No
+  layout, no advice on what to script, no parameter suggestions. `system.md`'s sha256 changes
+  from `89ef13976128…` to `9dbd1c0da4cf…`; the run setup's `prompt_tools_sha256` changes with it.
+  The no-templates test passes with `ALLOWED` still empty.
+- **`call_report.py`:** `DESIGN_TOOLS` listed the script tools twice (`PLANNING_TOOLS` already
+  holds them since Task 5); it now keeps each name once (tested).
+- **The scripted session** is in `companion/tests/fake_claude.py` (`script_copy_sessions`, with the
+  test author's script: a row of n assembling machines with a small pole each), never shown to
+  Claude. `companion/tests/test_fake_claude_script_copy.py` plays it against FakeGame through the
+  daemon and the real sandbox: two sessions on one lineage, then a fresh lineage.
+- **In-game** (`companion/tests_ingame/test_ingame_script.py`, on a second test server, RCON
+  27046): script saved; run with two parameter sets (save_as a and b), both checked ok against
+  the real ground; a wooden chest placed by devtools where a third run goes makes its check fail
+  (`collides_with_world`); the game tick is the same before and after each `script_run`; both
+  plans built by `build_plan` from items given by `dev_give`; `area_status` counts the 5
+  machines; a new session of the same game lists the script and gets the same `plan_sha256`;
+  another lineage lists none. Passed (10 s).
+- **e2e scenario `script_copy`** (`ingame/e2e.py script_copy`, always fake, starts its own fresh
+  map): every check passed in 14 s of wall time. Script counts from `call_report.py`, per session:
+
+  | Session | written | runs | re-runs with other params | errors | planned | placed |
+  |---|---|---|---|---|---|---|
+  | 1 (fresh map) | 1 | 2 | 1 | 0 | 10 | 10 |
+  | 2 (same lineage) | 0 | 1 | 0 | 0 | 4 | 0 |
+
+### Departures from the plan's text, and why
+
+- **"A fresh map's `script_list` is empty"** is checked by the first session of the e2e scenario.
+  That session runs on a map the scenario creates itself, so the scenario refuses to start while
+  the harness is running. The in-game test cannot make a fresh map (in-game tests never start or
+  stop the server), so there it is another lineage's run.
+- **The in-game test uses the harness's RCON port** (27046 on the lane's second server), not a
+  hard-coded 27016; it never uses 27015 (asserted by `companion()`).
+- **`tools.py`'s `INSTRUCTIONS` is unchanged:** it names no tool list that the script tools
+  would be missing from.

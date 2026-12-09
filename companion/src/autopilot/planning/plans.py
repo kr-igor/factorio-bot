@@ -44,9 +44,10 @@ from autopilot.planning.gamedata import GameData
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MAX_STORED_ENTRIES = 2000  # entities + lines in one stored plan
-MAX_PLANS = 200  # plans in one lineage's store
 CHUNK_CAP = 300  # build_plan's cap per command (the mod's MAX_ENTRIES), lines expanded
 LIST_CAP = 20
+# No cap on the number of stored plans (the player, 2026-12-09, as for scripts): only a plan's
+# size is bounded, and plan_list pages its listing.
 SOURCE_KEYS = ("script", "params", "code_sha256", "plan_sha256")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Entity types whose direction is part of "built as planned" (build_plan.lua's DIRECTED, plus
@@ -92,8 +93,6 @@ class PlanStore:
             if not isinstance(src, dict) or set(src) != set(SOURCE_KEYS):
                 raise ValueError(f"source must be {{{', '.join(SOURCE_KEYS)}}}")
             record = {**record, "source": plan_source(**src)}
-        if not path.exists() and len(self.names()) >= MAX_PLANS:
-            raise ValueError(f"the store holds at most {MAX_PLANS} plans: delete some first")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         rec = {"name": name, **record}
         tmp = path.with_name(path.name + ".tmp")

@@ -52,6 +52,13 @@ server has no player.
   --sustained-informational keeps judge_sustained_rate_met out of ok (in the summary's
   informational_checks), e.g. to look at a save whose supply is known to drift. Summary:
   e2e/<scenario>-judge-only-summary.json.
+- script_copy (plan_script Task 6; always fake, tests/fake_claude.py's script_copy session):
+  starts the harness on a fresh map (stop it first), finds a clear spot and gives the items
+  (set-up only), then session 1: script_list (empty on a fresh map), script_save of the test
+  author's layout script, script_run with two parameter sets (save_as a and b, both checked ok),
+  build_plan of both, area_status confirming the machines; session 2 (a new run, the same game
+  and lineage): script_list, script_run of the first set again, the same plan_sha256. The
+  summary carries each session's script counts from call_report.py. Stops the harness at the end.
 
 Prints a JSON summary (tool calls with their whys, ticks, wall time, Claude's turns, how the run
 ended, the checks) and exits 1 if a check failed. Transcript text is never printed (it carries
@@ -593,6 +600,100 @@ def science_judges(h: Harness, scenario: str, summary: dict, checks: dict, calls
                        "names Claude's module)"}
 
 
+def _fake_session(h: Harness, daemon: Daemon, objective: str, timeout_s: float) -> dict:
+    """One fake-Claude session: take over with `objective`, wait for its run_end and the game
+    back to idle; its run dir, tool calls and end."""
+    r = h.rcon("dev_take_over", {"objective": objective})
+    if not r.get("ok"):
+        raise RuntimeError(f"dev_take_over failed: {r}")
+    run_dir = find_run_dir(r["run_id"])
+    deadline = time.monotonic() + timeout_s
+    while True:
+        entries = read_jsonl(run_dir / "timeline.jsonl")
+        end = next((e for e in reversed(entries) if e.get("kind") == "run_end"), None)
+        if end and poll(h)["state"] == "idle":
+            break
+        if daemon.proc.poll() is not None:
+            raise RuntimeError(f"daemon exited mid-run:\n{daemon.log()}")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"session {r['run_id']} did not end in {timeout_s:.0f}s")
+        time.sleep(0.5)
+    setup = json.loads((run_dir / "setup.json").read_text())
+    return {"run_id": r["run_id"], "run_dir": run_dir, "end": end,
+            "lineage_id": setup.get("lineage_id"),
+            "calls": [e for e in entries if e.get("kind") == "tool_call"]}
+
+
+def run_script_copy(speed: float | None = None) -> dict:
+    """Scenario script_copy (fake Claude, two sessions on one fresh map); see the module doc."""
+    import call_report
+    h = Harness()
+    E2E_DIR.mkdir(parents=True, exist_ok=True)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    if h._alive_pid("server") is not None:
+        raise RuntimeError("script_copy starts the harness on a fresh map: stop it first "
+                           "(harness.py stop)")
+    h.start(fresh_map=True)
+    wall, calls_cap, game_min = sc.SCRIPT_COPY_CAPS
+    summary: dict = {"scenario": "script_copy", "fake": True,
+                     "caps": {"max_wall_s": wall, "max_calls": calls_cap,
+                              "max_game_min": game_min}}
+    daemon = None
+    try:
+        if speed is not None:
+            summary["speed"] = h.rcon("dev_speed", {"speed": speed})
+        summary["chart"] = chart_like_a_client(h)
+        setup = sc.setup_script_copy(h)
+        summary["setup"] = setup
+        first, second = sc.script_copy_sessions(setup["x0"], setup["y0"])
+        scen = E2E_DIR / "script_copy-scenario.json"
+        sc.write_session(scen, first, "e2e-script-copy-1")
+        daemon = Daemon(h, E2E_DIR / "daemon-script_copy.log", fake_claude_bin(),
+                        {**cap_env(wall, calls_cap, game_min),
+                         "FAKE_CLAUDE_SCENARIO": str(scen),
+                         # the fake reads nothing there; keep it off the real config dir
+                         "AUTOPILOT_CLAUDE_CONFIG_DIR": str(E2E_DIR / "claude-config")})
+        daemon.wait_polling()
+        t0 = time.monotonic()
+        s1 = _fake_session(h, daemon, sc.SCRIPT_COPY_OBJECTIVE, wall)
+        sc.write_session(scen, second, "e2e-script-copy-2")
+        s2 = _fake_session(h, daemon, sc.SCRIPT_COPY_AGAIN_OBJECTIVE, wall)
+        summary["wall_s"] = round(time.monotonic() - t0, 1)
+        sessions = []
+        for s in (s1, s2):
+            rep = call_report.report(s["run_dir"])
+            sessions.append({"run_id": s["run_id"], "run_dir": str(s["run_dir"]),
+                             "lineage_id": s["lineage_id"],
+                             "run_end": {k: s["end"].get(k) for k in ("reason", "exit_code")},
+                             "tool_calls": [summarise_call(c) for c in s["calls"]],
+                             "scripts": rep["scripts"],
+                             "entities_planned": rep.get("entities_planned"),
+                             "entities_placed": rep.get("entities_placed")})
+        summary["sessions"] = sessions
+        checks = sc.script_copy_checks(s1["calls"], s2["calls"], setup["x0"], setup["y0"])
+        checks.update({
+            "both_sessions_claude_finished": all(s["end"].get("reason") == "claude_finished"
+                                                 for s in (s1, s2)),
+            "same_lineage": bool(s1["lineage_id"]) and s1["lineage_id"] == s2["lineage_id"],
+            "script_counts": sessions[0]["scripts"].get("written") == 1
+            and sessions[0]["scripts"].get("runs") == 2
+            and sessions[0]["scripts"].get("reruns_other_params") == 1
+            and sessions[1]["scripts"].get("runs") == 1,
+        })
+        p_end = poll(h)
+        checks["back_to_idle_unpaused"] = p_end["state"] == "idle" and p_end["paused"] is False
+        summary["checks"] = checks
+        summary["ok"] = all(checks.values())
+        return summary
+    finally:
+        if daemon is not None:
+            summary["daemon_exit"] = daemon.stop()
+            summary["daemon_warnings"] = [ln.split(": ", 1)[-1]
+                                          for ln in daemon.log().splitlines()
+                                          if " WARNING " in ln or " ERROR " in ln]
+        h.stop()
+
+
 def lineage_calls(lineage_id: str | None) -> tuple[Path | None, list[dict]]:
     """The tool calls of the lineage's latest run (its timeline), for the judges that read
     Claude's calls."""
@@ -658,7 +759,8 @@ def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenario", choices=["chop", "take_back", "iron", *sc.SCIENCE])
+    ap.add_argument("scenario", choices=["chop", "take_back", "iron", *sc.SCIENCE,
+                                         "script_copy"])
     ap.add_argument("--max-wall-s", type=float, default=None,
                     help="the run's wall-time cap (companion), all sessions together "
                          "(default 600; science scenarios: the plan's)")
@@ -706,6 +808,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.sustained_informational and not a.judge_only:
         ap.error("--sustained-informational is for --judge-only (a run's sustained window "
                  "always counts)")
+    if a.scenario == "script_copy" and (a.fake or a.resume or a.from_save or a.judge_only):
+        ap.error("script_copy is always fake and starts a fresh map (no --fake, --resume, "
+                 "--from-save, --judge-only)")
     gap = a.sustained_gap_min * 60 if a.sustained_gap_min > 0 else None
     wall, calls, game_min = (600, 40, None)
     if a.scenario in sc.SCIENCE:
@@ -725,6 +830,9 @@ def main(argv: list[str] | None = None) -> int:
         summary = judge_only(a.scenario, a.from_save, a.module_plan, a.lineage_id, a.speed,
                              offset, gap, a.sustained_informational)
         out = E2E_DIR / f"{a.scenario}-judge-only-summary.json"
+    elif a.scenario == "script_copy":
+        summary = run_script_copy(a.speed)
+        out = E2E_DIR / "script_copy-summary.json"
     else:
         summary = run(a.scenario, wall, calls, game_min, a.resume, a.from_save, a.speed,
                       fake=a.fake, module_plan=a.module_plan, paste_offset=offset,

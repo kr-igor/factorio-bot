@@ -43,7 +43,7 @@ Everything in the previous plans' Global Constraints still holds: the planning t
 - **Code is data until the sandbox runs it.** The companion never `exec`s, `eval`s, `compile`s for execution or imports Claude's code in its own process. Only the sandbox's child process runs it. The parent only parses it with `ast` (no execution) to reject it early with a line number.
 - **One entry point.** A script defines `layout(params)` returning `{"entities": [...], "lines": [...]}` in build_plan's format, with `recipe` allowed. Nothing else in the script is called.
 - **Deterministic by construction.** All of these are fixed: the inputs are only (code, params, facts); there is no clock, no randomness, no `id()` and no environment; `PYTHONHASHSEED=0`; positions are canonicalised to the 0.5 grid. The record of every run holds `code_sha256`, `params_sha256`, `facts_sha256`, `runner_version` (the sandbox's own version constant plus the Python version), and `plan_sha256` over the canonical plan JSON.
-- **Limits, constants in one place** (`planning/script.py`, measured in Task 2; the player confirmed these on 2026-12-09, and there is no cap on the number of scripts: only result sizes and per-run resources are bounded):
+- **Limits, constants in one place** (`planning/script.py`, measured in Task 2; the player confirmed these on 2026-12-09, and there is no cap on the number of scripts or of stored plans: only result sizes, per-plan and per-script sizes and per-run resources are bounded):
 
   | Limit | Value | Over it |
   |---|---|---|
@@ -56,6 +56,7 @@ Everything in the previous plans' Global Constraints still holds: the planning t
   | Params | 4 096 bytes JSON, 30 keys | `bad_args` |
   | Plan returned | 2 000 entries (`MAX_STORED_ENTRIES`) | `bad_result` |
   | Scripts per lineage | no cap (the player, 2026-12-09) | |
+  | Stored plans per lineage | no cap (the player, 2026-12-09; the plan store's old cap of 200 removed in Task 5) | |
   | Recursion depth | 400 | `RecursionError` in the traceback |
 
 - **Results stay bounded.** Every script tool's result is under `RESULT_LIMIT` (12 KB). A plan comes back inline only when asked (`show_plan: true`) and only up to the inline cap of 300 entries. Otherwise the result is a summary, the check in brief and the hashes.
@@ -239,7 +240,7 @@ docs/superpowers/specs/2026-12-09-plan-script-results.md
 | `script_save` | `name`; `code` (≤ 16 KB); `params_schema?`; `doc?` (≤ 300 chars, Claude's own note) | `{saved, replaced, code_sha256, params: [names], gate: "ok"}`. Code the AST gate rejects is not saved: `bad_args` with line and reason. Nothing is run. |
 | `script_run` | `name` **or** `code` (an unsaved trial); `params?`; `save_as?` (a plan name); `check?` (default `true`); `tiled?: {dx, dy}` (the check of two copies' seam); `rates?: bool` (default `false`); `inputs?` (as `plan_check` / `plan_rates`); `show_plan?: bool` (default `false`) | `{status, script, params (with defaults filled), plan_sha256, summary (plans.summary), check (brief; the errors `_fit` when not ok), rates?, saved?, plan? (show_plan, ≤ 300 entries), printed?, cpu_ms, differs_from_last?}`, or `{status: "error", reason, error: {kind, message, line?, traceback (trimmed)}, printed?}` |
 | `script_show` | `name`; `from_line?`, `lines?` (paging) | `{name, code (the requested lines), lines_total, params_schema, doc, code_sha256, saved_tick, runs: [last 5 {params, plan_sha256, entities, check_ok, saved_as?, tick}]}` |
-| `script_list` | `{}` | `{scripts: [{name, doc, bytes, params, last_run_tick}] (≤ 20, then `scripts_total`)}` |
+| `script_list` | `start?` (paging) | `{scripts: [{name, doc, bytes, params, last_run_tick}] (≤ 20 per page), scripts_total, more?}` |
 | `script_delete` | `name` | `{deleted: bool}`. Plans saved from it stay; their `source` keeps the hash. |
 
 - **`params_schema`** is a small format of our own, not JSON Schema:
@@ -594,7 +595,7 @@ Runs only after the player answers open question 8, within the caps stated there
 Decided by the player on 2026-12-09 (the controller's recommendations taken):
 
 1. **The sandbox. Decided:** Seatbelt now (a Seatbelt-confined CPython subprocess with four more layers); WASM only as the fallback, if Task 2's OS-layer tests fail or the memory peak is unacceptable. (Task 2: every OS-layer test passes with Seatbelt alone; the memory peak is at most 316 MB at a 5 ms poll.)
-2. **Limits. Decided:** 2 s CPU, 5 s wall, 256 MB, 16 KB of code, 2 000 entries per plan. **No cap on the number of scripts per game:** the player wants no limit on how much Claude may manage, only on result sizes and per-run resources.
+2. **Limits. Decided:** 2 s CPU, 5 s wall, 256 MB, 16 KB of code, 2 000 entries per plan. **No cap on the number of scripts or of stored plans per game:** the player wants no limit on how much Claude may manage, only on result sizes and per-run resources. `plan_list` and `script_list` page their listings, with a total.
 3. **`build_plan {script, params}`. Decided:** decide after Task 7 shows how many calls a copy takes with `script_run` + `build_plan`.
 4. **Scripts using Claude's other scripts. Decided:** no imports between scripts.
 5. **Ground as input. Decided:** no map access; Claude passes what it saw as params.

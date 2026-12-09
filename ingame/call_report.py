@@ -72,7 +72,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from autopilot.tools import ACTION_TOOLS, PLANNING_TOOLS
+from autopilot.tools import ACTION_TOOLS, PLANNING_TOOLS, SCRIPT_TOOLS
 
 STATUS_TOOLS = ("power", "area_status", "production", "entity", "finished", "observe_self")
 TRANSFER_TOOLS = ("insert", "take")
@@ -80,8 +80,8 @@ SEQUENCE_TOOLS = TRANSFER_TOOLS + ("walk_to",)
 NOT_ACTING = ("wait", "continue_command", "cancel")
 ACTING_TOOLS = tuple(t for t in ACTION_TOOLS if t not in NOT_ACTING)
 NO_TOOL = "(no tool)"
-SCRIPT_TOOLS = ("script_save", "script_run", "script_show", "script_list", "script_delete")
-DESIGN_TOOLS = tuple(PLANNING_TOOLS) + SCRIPT_TOOLS
+# PLANNING_TOOLS holds the script tools (tools.py adds SCRIPT_TOOLS to it); kept once each
+DESIGN_TOOLS = tuple(dict.fromkeys((*PLANNING_TOOLS, *SCRIPT_TOOLS)))
 COPY_TOOLS = ("plan_tile", "plan_transform", "script_run")
 TOOL_PREFIX = "mcp__factorio__"
 TRANSCRIPT_FILE = "transcript.jsonl"

@@ -54,14 +54,13 @@ def test_store_refuses_bad_names(tmp_path, name):
         P.PlanStore(tmp_path).save(name, {"plan": grid(1, 1)})
 
 
-def test_store_caps_the_number_of_plans(tmp_path, monkeypatch):
-    monkeypatch.setattr(P, "MAX_PLANS", 2)
+def test_store_has_no_cap_on_the_number_of_plans(tmp_path):
     s = P.PlanStore(tmp_path)
-    s.save("a", {"plan": grid(1, 1)})
-    s.save("b", {"plan": grid(1, 1)})
-    s.save("a", {"plan": grid(2, 1)})                            # replacing is fine
-    with pytest.raises(ValueError, match="at most 2"):
-        s.save("c", {"plan": grid(1, 1)})
+    n = 225                                                     # past the old cap of 200
+    for i in range(n):
+        s.save(f"p{i:03d}", {"plan": grid(1, 1)})
+    assert len(s.names()) == n and s.load("p224")["plan"] == grid(1, 1)
+    assert not hasattr(P, "MAX_PLANS")
 
 
 def test_two_lineages_never_see_each_others_plans(tmp_path):

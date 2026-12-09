@@ -184,6 +184,15 @@ The planning tools count, check and draw what you ask for; they never design for
   opening buildings one by one. `mine_area` clears trees and rocks from a site; `pickup_many`
   takes buildings back.
 
+Layout scripts: `script_save` stores Python code you write for this game (yours only; it starts
+empty; `script_list`, `script_show`, `script_delete`). A script defines `layout(params)` and
+returns a plan in build_plan's format. It runs in a sandbox with no game, file or network
+access, and imports only `math`, `itertools` and `plankit` (its reference is in `script_save`'s
+description). Limits: 16 KB of code, 2 s of CPU, 5 s of wall time, 256 MB of memory, 2 000
+entries in the plan. The same code and params always give the same plan. `script_run` runs a
+stored script (or trial code) with the params you give, checks the plan as `plan_check` does
+unless you set `check` false, and `save_as` stores the plan for `build_plan {plan_name}`.
+
 The world: the starting ore patches are finite; how far they carry you is yours to find out
 (`scan` amounts against `calc_rates`); more ore lies farther out. An electric mining drill mines the 5×5 area around its 3×3 body;
 areas may overlap, and a drill beside a patch mines its edge tiles. Ore patches run out: drills on

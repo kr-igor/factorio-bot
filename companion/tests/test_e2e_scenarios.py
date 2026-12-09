@@ -279,6 +279,9 @@ def test_e2e_judges_without_a_sustained_window(monkeypatch):
     ["copy", "--judge-only", "--from-save", "s", "--fake"],
     ["copy", "--from-save", "s", "--lineage-id", "abcdefgh"],  # lineage without judge-only
     ["copy", "--from-save", "s", "--sustained-informational"],  # informational: judge-only
+    ["script_copy", "--fake"],                                 # script_copy: always fake
+    ["script_copy", "--from-save", "s"],                       # script_copy: a fresh map
+    ["script_copy", "--resume", "r"],
 ])
 def test_judge_only_arguments(argv):
     import e2e
@@ -301,3 +304,17 @@ def test_judge_only_runs_no_claude(monkeypatch, tmp_path):
                      "m", "--lineage-id", "abcdefgh12", "--speed", "4"]) == 0
     assert (tmp_path / "copy-judge-only-summary.json").exists()
     assert seen["args"] == ("copy", "autopilot-x", "m", "abcdefgh12", 4.0, None, 1200.0, False)
+
+
+def test_script_copy_sessions_call_tools_and_dispatch(monkeypatch, tmp_path):
+    from autopilot.tools import PLANNING_TOOLS
+    import e2e
+    first, second = sc.script_copy_sessions(10, 20)
+    known = set(ACTION_TOOLS) | set(PLANNING_TOOLS) | {"area_status"}
+    assert {s["call"] for s in first + second} <= known
+    assert all(s["args"].get("why") for s in first + second if s["call"] in ACTION_TOOLS)
+    monkeypatch.setattr(e2e, "run_script_copy", lambda speed: {"ok": True, "speed": speed})
+    monkeypatch.setattr(e2e, "run", lambda *a, **k: pytest.fail("the science run was started"))
+    monkeypatch.setattr(e2e, "E2E_DIR", tmp_path)
+    assert e2e.main(["script_copy", "--speed", "2"]) == 0
+    assert (tmp_path / "script_copy-summary.json").exists()

@@ -545,9 +545,8 @@ def test_store_refuses_bad_scripts(tmp_path, code, schema, doc, says):
 
 
 def test_store_has_no_cap_on_the_number_of_scripts(tmp_path):
-    from autopilot.planning import plans
     s = script.ScriptStore(tmp_path)
-    n = plans.MAX_PLANS + 25                       # past the plan store's cap
+    n = 225                                        # past the plan store's old cap of 200
     for i in range(n):
         s.save(f"s{i:03d}", CODE, doc=f"n{i}", saved_tick=i)
     assert len(s.names()) == n
