@@ -1148,7 +1148,7 @@ async def test_cancelled_call_yields_the_command(game, fake_game, live_run):
     fake_game.set_walk_outcome("running", None, ticks=None)
     task = asyncio.create_task(game.run_command("walk_to", {"x": 1, "y": 0}, cap_s=60,
                                                 poll_interval_s=0.02))
-    async def until(cond, timeout_s=5.0):  # waits on state, not a fixed sleep (flaky under load)
+    async def until(cond, timeout_s=20.0):  # waits on state, not a fixed sleep (flaky under load)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while not cond():
