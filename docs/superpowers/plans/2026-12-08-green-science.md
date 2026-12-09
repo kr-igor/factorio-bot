@@ -361,6 +361,16 @@ Facts and advice only (the no-templates rule); every number from GameData or Tas
      line up with the original's belts and poles, and that the blueprint needs no item a
      paste can't carry.
 
+6. **The rate must hold (2026-12-09, after Checkpoint B):** the copy run passed its 10-minute
+   check at 2.0/s, then decayed to 1.33/s as its supply starved. From Checkpoint C on, the
+   companion's objective check also measures a second 10-minute window about 20 game minutes
+   later, and both must reach the rate. Claude's prompt says so. The e2e sustained judge counts
+   toward `ok`.
+7. **Player-client blueprint check (Task 15 step 3) deferred to Checkpoint D:** it would load a
+   424242 test save in the player's game. The test server's fed-paste check (2033773) already
+   shows Claude's module copies and produces 0.98/s. In D the paste check is done on modules
+   built in the player's own game.
+
 ## Riskiest parts
 
 - **Claude's design ability under "no templates"** at the scale of 118 assemblers + 224 furnaces: the tools check and estimate but don't design; modules may come out inefficient or non-tileable, and Claude may burn many calls iterating on `plan_check`.
