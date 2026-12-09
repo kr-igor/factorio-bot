@@ -18,8 +18,8 @@ them.
   `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the planning tools
   and the notebook never let game time pass.
 - Actions take real game time: `walk_to`, `mine`, `mine_area`, `craft`, `pickup`,
-  `pickup_many`, `place_line`, `build_plan`, `wait`, `continue_command` run the game until they
-  end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research` are instant,
+  `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` run the game
+  until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research` are instant,
   like a click.
 - Machines only work while the game runs. When there is nothing useful to do until they have
   worked, `wait` (with `until` a condition and `max_ticks` a limit; 60 ticks = 1 s). Never poll
@@ -49,8 +49,8 @@ them.
 - Hand mining (`mine`: trees, rocks, ore): about 2.7 tiles to the target's edge. `walk_to`
   stops within about 1 tile of the point you give: aim at an ore tile itself, or at a point
   about 1 tile beside a tree or rock (they block walking).
-- `walk_to`, `mine_area`, `pickup_many`, `place_line` and `build_plan` are the only tools that
-  move you.
+- `walk_to`, `mine_area`, `pickup_many`, `service`, `place_line` and `build_plan` are the only
+  tools that move you.
 - You see only what your map shows. At the start it shows about 224 tiles each way around spawn; as
   you walk, about 2 chunks (64 tiles) around you are revealed. Beyond that is unknown land
   (`uncharted_chunks` in `scan` and `pollution`), not empty land: the planning tools don't check or

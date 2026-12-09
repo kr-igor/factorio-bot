@@ -1004,7 +1004,12 @@ world.surface = {
     local force_name = nil
     if f.force then force_name = type(f.force) == "table" and f.force.name or f.force end
     for _, e in ipairs(world.entities) do
-      if e.valid and (f.name == nil or e.name == f.name) and (types == nil or types[e.type]) and
+      local name_ok = f.name == nil or e.name == f.name
+      if type(f.name) == "table" then
+        name_ok = false
+        for _, n in ipairs(f.name) do if n == e.name then name_ok = true end end
+      end
+      if e.valid and name_ok and (types == nil or types[e.type]) and
          (force_name == nil or (e.force and e.force.name) == force_name) then
         local ok = true
         if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end

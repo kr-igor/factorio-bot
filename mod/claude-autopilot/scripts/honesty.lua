@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-19, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-20, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -70,7 +70,8 @@
 --     data such as spoilage is not carried over: none of the early-game items have any).
 --     Only on a building of the character's force, after reach_entity (the game's
 --     can_reach_entity, as when a player opens it). Nothing goes on the ground; the sums of
---     character + building are equal before and after (tests).
+--     character + building are equal before and after (tests). service.lua (item 20) runs the
+--     same insert / take start, for one target per game tick.
 --  9. actions/configure.lua, recipe: `entity.set_recipe(name)` on an assembling machine of the
 --     character's force within reach_entity, after machine_recipe below passed (set_recipe itself
 --     checks nothing: on 2.1.25 it put iron-plate (smelting) on an assembling-machine-1 whose
@@ -134,6 +135,13 @@
 --     game. It saves the game; changes nothing in the world, and does not unpause it.
 -- 19. checkpoint.lua: `game.speed` for ap_speed, the controller's game speed (0.25..4), never one
 --     of Claude's tools. Every action still takes its game ticks; only wall time changes.
+-- 20. actions/service.lua writes nothing itself: walk.lua's steps (item 1: walking speed along
+--     the game's path, never teleported) to each stance, then transfer.lua's insert / take
+--     start for one target per game tick (item 8, with its reach check at that tick, the
+--     per-item rules and the stack-size cap, through insert_into / take_from below). Its target
+--     checks (the character's force and surface, inventories), its stance grouping (box
+--     distances, reach_entity) and its look at what a building holds (upto, nothing to take)
+--     only read.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

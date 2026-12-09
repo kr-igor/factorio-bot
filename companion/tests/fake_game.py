@@ -51,7 +51,8 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many")
+         "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
+         "service")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -529,6 +530,8 @@ class FakeGame:
             if outcome["status"] == "finished":
                 self._apply_effects(kind, act_args, cmd)
                 self._apply_research_and_configure(kind, act_args, cmd)
+                if kind == "service":
+                    self._apply_service(act_args, cmd)
             self._end_command(cmd, outcome["status"], outcome["reason"])
         return {"accepted": True, "command_id": cid}
 
@@ -732,6 +735,59 @@ class FakeGame:
             cmd["report"].setdefault("moved", moved)
             if e is not None:
                 cmd["report"].setdefault("contents", e.get("contents", {}))
+
+    def _apply_service(self, args: dict, cmd: dict) -> None:
+        """service over a list of unit_numbers (an area: the entities whose position is in it):
+        insert as the fake insert (counts, "fill" = 50, {upto} against the chest), then take as
+        the fake take; keep, on_short and order are not simulated. Empty lists come back as {}
+        as from the real game."""
+        t = args.get("targets")
+        if isinstance(t, dict):
+            a = t.get("area", {})
+            ents = [e for e in self.entities if "contents" in e or e.get("type") == "container"
+                    if a.get("x1", 0) <= e["position"]["x"] <= a.get("x2", 0) and
+                    a.get("y1", 0) <= e["position"]["y"] <= a.get("y2", 0)]
+        else:
+            ents = [e for u in t or [] if (e := self._entity(u)) is not None]
+        moved_in: dict[str, int] = {}
+        moved_out: dict[str, int] = {}
+        per_target = []
+        for e in ents:
+            box = e.setdefault("contents", {}).setdefault("chest", {})
+            moved: dict[str, int] = {}
+            for item, spec in sorted((args.get("insert") or {}).items()):
+                want = 50 if spec == "fill" else \
+                    spec["upto"] - box.get(item, 0) if isinstance(spec, dict) else spec
+                n = max(0, min(want, self.inventory.get(item, 0)))
+                if n:
+                    self.inventory[item] -= n
+                    box[item] = box.get(item, 0) + n
+                    moved[item] = moved.get(item, 0) + n
+                    moved_in[item] = moved_in.get(item, 0) + n
+            take = args.get("take")
+            if take:
+                for item in list(box):
+                    if take["items"] != "all" and item not in take["items"]:
+                        continue
+                    n = box.pop(item)
+                    self.inventory[item] = self.inventory.get(item, 0) + n
+                    moved[item] = moved.get(item, 0) - n
+                    moved_out[item] = moved_out.get(item, 0) + n
+            per_target.append([e["unit_number"], e["name"], moved or {}])
+        rep = cmd["report"]
+        rep.setdefault("targets", len(ents))
+        rep.setdefault("served", len(ents))
+        rep.setdefault("skipped", 0)
+        rep.setdefault("skipped_by", {})
+        rep.setdefault("moved_in", moved_in or {})
+        rep.setdefault("moved_out", moved_out or {})
+        rep.setdefault("per_target", per_target or {})
+        rep.setdefault("per_target_total", len(per_target))
+        rep.setdefault("remaining", {})
+        rep.setdefault("remaining_total", 0)
+        rep.setdefault("walked", 0)
+        rep.setdefault("stances", 1 if ents else 0)
+        rep.setdefault("transfers", len(per_target))
 
     def _apply_research_and_configure(self, kind: str, args: dict, cmd: dict) -> None:
         if kind == "configure":

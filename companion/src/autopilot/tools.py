@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", "build_plan",
-                "pickup", "pickup_many", "insert", "take",
+                "pickup", "pickup_many", "insert", "take", "service",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished")
@@ -99,6 +99,10 @@ MAX_POLLUTION_RADIUS = 2048
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
+MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
+MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
+MAX_SERVICE_ITEMS = 20  # service: insert / take / keep entries
+SERVICE_REMAINING_LISTED = 100  # service: report.remaining unit_numbers listed
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
 PLANNING_ENTITY_KEYS = PLAN_ENTITY_KEYS + ("recipe",)  # planning tools: the plan format's recipe
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
@@ -305,6 +309,124 @@ def _transfer_count(args: dict, *, required: bool) -> int | None:
     return count
 
 
+def _item_name(v: Any, where: str) -> str:
+    if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
+        raise ArgError("bad_args", f"{where} must be an item name like \"coal\" (lowercase, "
+                       f"dashes), got {v!r}")
+    return v
+
+
+def _item_map(v: Any, key: str) -> dict:
+    if not isinstance(v, dict) or not v:
+        raise ArgError("bad_args", f"{key} must be an object {{item: ...}} with 1 to "
+                       f"{MAX_SERVICE_ITEMS} items")
+    if len(v) > MAX_SERVICE_ITEMS:
+        raise ArgError("bad_args", f"{key}: at most {MAX_SERVICE_ITEMS} items, got {len(v)}")
+    for item in v:
+        _item_name(item, f"{key} key")
+    return v
+
+
+def _service_targets(t: Any) -> Any:
+    """A list of unit_numbers, or {area: {x1, y1, x2, y2}, names?, types?}."""
+    if isinstance(t, list):
+        if not 1 <= len(t) <= MAX_SERVICE_TARGETS:
+            raise ArgError("bad_args", f"targets: 1 to {MAX_SERVICE_TARGETS} unit_numbers per "
+                           f"call, got {len(t)}")
+        for i, u in enumerate(t, 1):
+            if not _is_int(u) or u <= 0:
+                raise ArgError("bad_args", f"targets[{i}] must be a positive integer (a "
+                               f"unit_number), got {u!r}")
+        if len(set(t)) != len(t):
+            raise ArgError("bad_args", "targets lists a building twice")
+        return list(t)
+    if not isinstance(t, dict):
+        raise ArgError("bad_args", "targets is required: a list of your buildings' unit_numbers, "
+                       "or {\"area\": {x1, y1, x2, y2}, \"names\"?: [...], \"types\"?: [...]}")
+    unknown = sorted(set(t) - {"area", "names", "types"})
+    if unknown:
+        raise ArgError("bad_args", f"targets: unknown field(s) {', '.join(unknown)} (area, "
+                       f"names, types)")
+    area = t.get("area")
+    if not isinstance(area, dict) or set(area) != {"x1", "y1", "x2", "y2"}:
+        raise ArgError("bad_args", "targets.area must be {x1, y1, x2, y2}")
+    a = {k: _number(area, k) for k in ("x1", "y1", "x2", "y2")}
+    if a["x2"] <= a["x1"] or a["y2"] <= a["y1"]:
+        raise ArgError("bad_args", "targets.area: x2 must be greater than x1 and y2 greater than "
+                       "y1 (x1, y1 is the top-left corner)")
+    if a["x2"] - a["x1"] > MAX_SERVICE_SIDE or a["y2"] - a["y1"] > MAX_SERVICE_SIDE:
+        raise ArgError("bad_args", f"targets.area is at most {MAX_SERVICE_SIDE} tiles per side")
+    out: dict[str, Any] = {"area": a}
+    for key, rx in (("names", PROTOTYPE_NAME_RE), ("types", ENTITY_TYPE_RE)):
+        if t.get(key) is not None:
+            v = t[key]
+            if not isinstance(v, list) or not 1 <= len(v) <= MAX_SCAN_TYPES or \
+                    any(not isinstance(n, str) or not rx.match(n) for n in v):
+                raise ArgError("bad_args", f"targets.{key} must be a list of 1 to "
+                               f"{MAX_SCAN_TYPES} entity {key[:-1]}s (lowercase, dashes), "
+                               f"got {v!r}")
+            out[key] = list(dict.fromkeys(v))
+    return out
+
+
+def _service_args(args: dict) -> dict[str, Any]:
+    game_args: dict[str, Any] = {"targets": _service_targets(args.get("targets"))}
+    if _given(args, "insert"):
+        ins = _item_map(args["insert"], "insert")
+        for item, spec in ins.items():
+            if spec == "fill":
+                continue
+            if isinstance(spec, dict):
+                if set(spec) != {"upto"} or not _is_int(spec["upto"]) or \
+                        not 1 <= spec["upto"] <= MAX_TRANSFER_COUNT:
+                    raise ArgError("bad_args", f"insert.{item}: {{\"upto\": n}} needs n an "
+                                   f"integer from 1 to {MAX_TRANSFER_COUNT}, got {spec!r}")
+                continue
+            if not _is_int(spec) or not 1 <= spec <= MAX_TRANSFER_COUNT:
+                raise ArgError("bad_args", f"insert.{item} must be a count (1 to "
+                               f"{MAX_TRANSFER_COUNT}), \"fill\" or {{\"upto\": n}}, got "
+                               f"{spec!r}")
+        game_args["insert"] = ins
+    if _given(args, "take"):
+        take = args["take"]
+        if not isinstance(take, dict) or "items" not in take or \
+                set(take) - {"items", "inventory"}:
+            raise ArgError("bad_args", "take must be {\"items\": [item, ...] or \"all\", "
+                           "\"inventory\"?}")
+        items = take["items"]
+        if items != "all":
+            if not isinstance(items, list) or not 1 <= len(items) <= MAX_SERVICE_ITEMS:
+                raise ArgError("bad_args", f"take.items must be \"all\" or a list of 1 to "
+                               f"{MAX_SERVICE_ITEMS} item names, got {items!r}")
+            for i, item in enumerate(items, 1):
+                _item_name(item, f"take.items[{i}]")
+            if len(set(items)) != len(items):
+                raise ArgError("bad_args", "take.items lists an item twice")
+        out: dict[str, Any] = {"items": items}
+        if take.get("inventory") is not None:
+            if take["inventory"] not in TAKE_INVENTORIES:
+                raise ArgError("bad_args", f"take.inventory must be one of "
+                               f"{', '.join(TAKE_INVENTORIES)}, got {take['inventory']!r}")
+            out["inventory"] = take["inventory"]
+        game_args["take"] = out
+    if "insert" not in game_args and "take" not in game_args:
+        raise ArgError("bad_args", "give insert and / or take: what to move")
+    if _given(args, "keep"):
+        keep = _item_map(args["keep"], "keep")
+        for item, n in keep.items():
+            if not _is_int(n) or not 0 <= n <= MAX_TRANSFER_COUNT:
+                raise ArgError("bad_args", f"keep.{item} must be an integer from 0 to "
+                               f"{MAX_TRANSFER_COUNT}, got {n!r}")
+        game_args["keep"] = keep
+    for key, allowed in (("on_short", ("skip", "stop")), ("order", ("route", "given"))):
+        if _given(args, key):
+            if args[key] not in allowed:
+                raise ArgError("bad_args", f"{key} must be {' or '.join(allowed)}, got "
+                               f"{args[key]!r}")
+            game_args[key] = args[key]
+    return game_args
+
+
 # ------------------------------------------------------------------ the server
 
 def _wait_condition(u: Any) -> dict[str, Any]:
@@ -371,7 +493,7 @@ class FactorioServer(MCPServer):
             "pickup_many": self._pickup_many, "craft": self._craft,
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
-            "insert": self._insert, "take": self._take,
+            "insert": self._insert, "take": self._take, "service": self._service,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -711,6 +833,18 @@ class FactorioServer(MCPServer):
             game_args["inventory"] = inventory
         return self._action_result(await self.game.run_command(
             protocol.TAKE, game_args, **self._wait_kwargs()))
+
+    async def _service(self, args: dict) -> dict:
+        result = self._action_result(await self.game.run_command(
+            protocol.SERVICE, _service_args(args), **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "per_target", "remaining")
+            remaining = report.get("remaining")
+            if isinstance(remaining, list) and len(remaining) > SERVICE_REMAINING_LISTED:
+                report["remaining"] = remaining[:SERVICE_REMAINING_LISTED]
+                report["remaining_listed"] = SERVICE_REMAINING_LISTED
+        return result
 
     async def _configure(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -1996,6 +2130,57 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("take", {k: v for k, v in args.items()
                                                     if v is not None}))
 
+    async def service(
+        targets: Annotated[list[int] | dict[str, Any], Field(
+            description="Your buildings: a list of 1 to 500 unit_numbers (no repeats), or "
+                        "{\"area\": {\"x1\", \"y1\", \"x2\", \"y2\"} (at most 256 tiles "
+                        "per side), \"names\"?: [entity names], \"types\"?: [entity types]}: "
+                        "every building of yours with an inventory standing there (at most "
+                        "500).")],
+        why: Why,
+        insert: Annotated[dict[str, Any] | None, Field(
+            description="{item: n} puts n into each target (fewer when you hold fewer); "
+                        "{item: \"fill\"} offers one stack and the building keeps what fits; "
+                        "{item: {\"upto\": n}} tops each target up to n of that item (its "
+                        "fuel, input and chest inventories counted). Items go in name order, "
+                        "one transfer each.")] = None,
+        take: Annotated[dict[str, Any] | None, Field(
+            description="{\"items\": [item, ...] or \"all\", \"inventory\"?: output "
+                        "(default for machines), chest (default for chests), fuel, input or "
+                        "any}: as take does, one transfer per item (one for all).")] = None,
+        keep: Annotated[dict[str, Any] | None, Field(
+            description="{item: n}: insert never takes your own count of that item below "
+                        "n.")] = None,
+        on_short: Annotated[str | None, Field(
+            description="When you hold none of an insert item (beyond keep): skip (default: "
+                        "go on with the other items; the call ends when no insert item and "
+                        "nothing to take is left) or stop (end the call there).")] = None,
+        order: Annotated[str | None, Field(
+            description="route (default: stances nearest first, several targets per stance) "
+                        "or given (the list's order, one stance per target).")] = None,
+    ) -> str:
+        """Fill and / or empty many of your buildings in one call: you walk a route and insert /
+        take at each, exactly as insert and take do (reach 10 tiles to a building's edge, the
+        same slot rules and the one-stack-per-slot cap), one transfer per game tick, walking at
+        walking speed between stances; game time passes. The route groups targets into stances:
+        a stance's targets are all within reach from one spot; stances are taken nearest first
+        from where you stand. Every target is checked first: one that is not your building, has
+        no inventory (or not the one take names), or is on another surface refuses the call
+        (bad_args naming it) and nothing moves. A target whose work would move nothing as it
+        stands (an upto it already holds, nothing to take) is not walked to. finished:
+        report.moved_in / moved_out (totals per item), served / skipped (skipped_by reason:
+        not_accepted, out_of_item, unreachable (no path), out_of_reach, gone), per_target
+        [[unit_number, name, {item: +in / -out}, reason?]] (at most 60, per_target_total),
+        remaining (unit_numbers not done; remaining_total), walked, stances, transfers;
+        report.stopped (out_of_item with on_short stop, inventory_full when a take filled your
+        inventory) if it ended early. blocked: nothing moved (reason inventory_full,
+        out_of_item, or why every target was skipped). interrupted: what moved stays moved,
+        report.remaining lists the rest; call it again to continue."""
+        args = {"targets": targets, "why": why, "insert": insert, "take": take, "keep": keep,
+                "on_short": on_short, "order": order}
+        return dumps(await server.dispatch("service", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
     async def configure(
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
@@ -2490,7 +2675,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, place,
             place_line, build_plan, pickup, pickup_many,
-            insert, take,
+            insert, take, service,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write]
 

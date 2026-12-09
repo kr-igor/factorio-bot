@@ -24,7 +24,7 @@ MINING_SPEED = 0.5  # the character's hand-mining speed
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
-               "ap_pollution", "ap_tiles", "ap_finished", "ap_save"}
+               "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed"}
 
 
 @pytest.fixture

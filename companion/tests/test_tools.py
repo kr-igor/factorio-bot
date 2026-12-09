@@ -14,7 +14,7 @@ from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many",
-             "insert", "take", "configure", "set_research", "wait",
+             "insert", "take", "service", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished",
              "continue_command", "cancel",
@@ -1211,6 +1211,7 @@ VALID = {
     "take": {"unit_number": 103}, "configure": {"unit_number": 103, "rotate": "cw"},
     "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
     "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
+    "service": {"targets": [103], "insert": {"iron-plate": 2}},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 
@@ -1476,6 +1477,77 @@ async def test_pickup_many_bad_args(tools, fake_game, units):
     r = await tools.call("pickup_many", args)
     assert r["status"] == "error" and r["reason"] == "bad_args", r
     assert fake_game.acts == []
+
+
+async def test_service_fills_and_empties_listed_buildings(tools, fake_game, run):
+    r = await tools.call("service", {"targets": [103], "insert": {"iron-plate": {"upto": 5}},
+                                     "keep": {"iron-plate": 1}, "on_short": "stop",
+                                     "why": "stock the chest"})
+    assert r["status"] == "finished", r
+    rep = r["report"]
+    assert rep["moved_in"] == {"iron-plate": 5} and rep["per_target"] == [
+        [103, "wooden-chest", {"iron-plate": 5}]]
+    assert rep["remaining"] == [] and fake_game.inventory["iron-plate"] == 3
+    assert fake_game.acts == [("service", {"targets": [103],
+                                           "insert": {"iron-plate": {"upto": 5}},
+                                           "keep": {"iron-plate": 1}, "on_short": "stop"})]
+    assert _tool_calls(run)[-1]["why"] == "stock the chest"
+    r = await tools.call("service", {"targets": {"area": {"x1": 0, "y1": -5, "x2": 5, "y2": 0},
+                                                 "names": ["wooden-chest"]},
+                                     "take": {"items": "all"}, "order": "given", "why": "empty"})
+    assert r["report"]["moved_out"] == {"iron-plate": 5}, r
+    assert fake_game.acts[-1][1] == {
+        "targets": {"area": {"x1": 0, "y1": -5, "x2": 5, "y2": 0}, "names": ["wooden-chest"]},
+        "take": {"items": "all"}, "order": "given"}
+
+
+async def test_service_lists_at_most_100_remaining(tools, fake_game):
+    fake_game.set_outcome("service", "interrupted", "damaged", 10,
+                          {"remaining": list(range(1, 401)), "remaining_total": 400})
+    r = await tools.call("service", {"targets": [103], "take": {"items": ["coal"]}, "why": "w"})
+    assert r["status"] == "interrupted" and len(r["report"]["remaining"]) == 100, r
+    assert r["report"]["remaining_listed"] == 100 and r["report"]["remaining_total"] == 400
+
+
+@pytest.mark.parametrize("args", [
+    {"insert": {"coal": 1}},
+    {"targets": [], "insert": {"coal": 1}},
+    {"targets": [103, 103], "insert": {"coal": 1}},
+    {"targets": [0], "insert": {"coal": 1}},
+    {"targets": ["103"], "insert": {"coal": 1}},
+    {"targets": list(range(1, 502)), "insert": {"coal": 1}},
+    {"targets": 103, "insert": {"coal": 1}},
+    {"targets": {"area": {"x1": 0, "y1": 0, "x2": 300, "y2": 5}}, "insert": {"coal": 1}},
+    {"targets": {"area": {"x1": 5, "y1": 0, "x2": 0, "y2": 5}}, "insert": {"coal": 1}},
+    {"targets": {"area": {"x1": 0, "y1": 0, "x2": 5}}, "insert": {"coal": 1}},
+    {"targets": {"area": {"x1": 0, "y1": 0, "x2": 5, "y2": 5}, "names": "chest"},
+     "insert": {"coal": 1}},
+    {"targets": {"area": {"x1": 0, "y1": 0, "x2": 5, "y2": 5}, "radius": 3},
+     "insert": {"coal": 1}},
+    {"targets": [103]},
+    {"targets": [103], "insert": {}},
+    {"targets": [103], "insert": {"coal": 0}},
+    {"targets": [103], "insert": {"coal": "lots"}},
+    {"targets": [103], "insert": {"coal": {"upto": 0}}},
+    {"targets": [103], "insert": {"coal": {"upto": 5, "more": 1}}},
+    {"targets": [103], "insert": {"Coal!": 1}},
+    {"targets": [103], "take": {"items": []}},
+    {"targets": [103], "take": {"items": ["coal", "coal"]}},
+    {"targets": [103], "take": {"inventory": "output"}},
+    {"targets": [103], "take": {"items": "all", "inventory": "pocket"}},
+    {"targets": [103], "insert": {"coal": 1}, "keep": {"coal": -1}},
+    {"targets": [103], "insert": {"coal": 1}, "on_short": "panic"},
+    {"targets": [103], "insert": {"coal": 1}, "order": "random"},
+])
+async def test_service_bad_args(tools, fake_game, args):
+    r = await tools.call("service", {**args, "why": "w"})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
+
+
+async def test_service_needs_why(tools, fake_game):
+    r = await tools.call("service", {"targets": [103], "insert": {"coal": 1}})
+    assert r["reason"] == "why_required" and fake_game.acts == []
 
 
 async def test_save_through_the_game_client(game, fake_game):

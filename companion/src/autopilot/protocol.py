@@ -49,6 +49,7 @@ PLACE_LINE = "place_line"
 BUILD_PLAN = "build_plan"
 WAIT = "wait"
 MINE_AREA, PICKUP_MANY = "mine_area", "pickup_many"
+SERVICE = "service"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind",
                "not_multiplayer", "save_failed")

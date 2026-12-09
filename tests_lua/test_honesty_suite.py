@@ -605,6 +605,101 @@ def test_pickup_many_is_never_faster_than_each_buildings_mining_time(rt):
     assert after["entities"] == {}
 
 
+# ====================================================================== service
+
+def test_service_of_a_far_building_walks_and_transfers_only_within_reach(rt):
+    """A furnace 40 tiles away: service walks there (no step longer than the running speed,
+    never teleported), and every transfer happens on a tick where the character is within reach
+    of that building. Conservation: character plus building."""
+    give(rt, coal=20, iron_ore=20)
+    far = furnace(rt, x=40, unit=70)
+    before = snapshot(rt)
+    rt.act("sv", "service", {"targets": [70], "insert": {"coal": 5, "iron-ore": 10}})
+    moved_at = []
+    answered, last = 0, {}
+    for _ in range(3000):
+        reqs = rt.path_requests()
+        while answered < len(reqs):
+            answered += 1
+            g = reqs[answered - 1].params.goal
+            rt.path_found([(g.x, g.y)], request=answered)
+        p = rt.character.position
+        here = (float(p.x), float(p.y))
+        if rt.run_ticks(1) == 0:
+            break
+        now = {k: int(v) for i in range(1, len(far.inventories) + 1)
+               for k, v in far.inventories[i]["items"].items()}
+        if now != last:
+            moved_at.append(math.hypot(here[0] - 40, here[1]))
+            last = now
+    s = rt.status("sv")
+    assert s["status"] == "finished", s
+    assert len(moved_at) == 2 and max(moved_at) <= rt.character.reach_distance, moved_at
+    pts = [(0.0, 0.0)] + rt.positions()
+    steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    assert max(steps) <= 0.15 + 1e-9 and s["report"]["walked"] >= 29
+    assert s["report"]["ticks"] >= 29 / 0.15
+    assert snapshot(rt)["items"] == before["items"]  # conserved
+
+
+def test_service_never_makes_more_transfers_than_ticks(rt):
+    """Six furnaces in reach, two items each: 12 transfers take at least 12 ticks, and no tick
+    changes more than one building."""
+    give(rt, coal=60, iron_ore=60)
+    fs = [furnace(rt, x=3, y=y, unit=70 + i) for i, y in enumerate((-4, -2, 0, 2, 4, 6))]
+    before = snapshot(rt)
+    rt.act("sv", "service", {"targets": [f.unit_number for f in fs],
+                             "insert": {"coal": 2, "iron-ore": 3}})
+
+    def contents():
+        return [sorted((k, int(v)) for i in range(1, len(f.inventories) + 1)
+                       for k, v in f.inventories[i]["items"].items()) for f in fs]
+    last = contents()
+    for _ in range(200):
+        if rt.run_ticks(1) == 0:
+            break
+        now = contents()
+        assert sum(1 for a, b in zip(last, now) if a != b) <= 1
+        last = now
+    s = rt.status("sv")
+    assert s["status"] == "finished" and s["report"]["transfers"] == 12, s
+    assert s["report"]["ticks"] >= 12
+    assert snapshot(rt)["items"] == before["items"]
+
+
+def test_service_of_another_forces_chest(rt):
+    """One target is another force's chest: the whole call is refused before anything moves."""
+    give(rt, coal=10)
+    furnace(rt)
+    rt.add_entity(name="wooden-chest", type="container", x=2, y=2, unit_number=90, half=0.35,
+                  force=rt.lua.table_from({"name": "enemy"}))
+    r = bad_args(rt, "service", {"targets": [70, 90], "insert": {"coal": 1}})
+    assert "targets[2]" in r["detail"] and "not your building" in r["detail"]
+
+
+def test_service_of_a_building_on_another_surface(rt):
+    """A building of the force on another surface: refused (a player's hands reach only where the
+    character stands), nothing moves."""
+    give(rt, coal=10)
+    furnace(rt)
+    other = chest(rt, x=1, y=1, unit=91)
+    other.surface = rt.lua.table_from({"name": "vulcanus", "valid": True})
+    r = bad_args(rt, "service", {"targets": [70, 91], "insert": {"coal": 1}})
+    assert "targets[2]" in r["detail"] and "you are on nauvis" in r["detail"], r
+    assert "vulcanus" in r["detail"]
+
+
+def test_service_typed_in_chat_is_rcon_only(rt):
+    give(rt, coal=10)
+    furnace(rt)
+    before = snapshot(rt)
+    args = {"command_id": "chat", "kind": "service",
+            "args": {"targets": [70], "insert": {"coal": 5}}}
+    out = rt.m.invoke("ap_act", json.dumps(args), player_index=1)
+    assert out == {"ok": False, "error": "rcon_only"}
+    assert snapshot(rt) == before and rt.game.tick_paused is True
+
+
 @pytest.mark.parametrize("name", ["my-base", "autopilot-", "autopilot-../evil", "autopilot-a.zip",
                                   "Autopilot-x", "autopilot-a b", "", 5])
 def test_ap_save_under_a_name_without_the_prefix(rt, name):
@@ -760,7 +855,7 @@ DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
 
 
 def audit_items(text=None):
-    """The audit list in honesty.lua: {key: text} for items 1-19, P and R."""
+    """The audit list in honesty.lua: {key: text} for items 1-20, P and R."""
     text = HONESTY.read_text() if text is None else text
     block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
     items, key = {}, None
@@ -818,7 +913,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 20)} | {"P", "R"}
+    assert set(items) == {str(i) for i in range(1, 21)} | {"P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():
