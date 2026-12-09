@@ -119,7 +119,8 @@ INSTRUCTIONS = (
     "walking speed, mining by hand within reach, crafting at crafting speed, building, picking "
     "up and filling or emptying buildings within reach, nothing created from nothing. The game is "
     "paused while you think and runs only while an action tool is running. Observe before "
-    "acting; every action needs a short `why`."
+    "acting; every action needs a short `why`. The planning tools (calc_rates, plan_check, "
+    "plan_rates, route, ...) count and check designs you make; they never design for you."
 )
 
 
@@ -1736,7 +1737,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
         tile of it. Game time passes while you walk. finished: report.position,
         distance_walked. blocked: no_path (nothing leads there: choose another point) or stuck
-        (something is in the way: walk around it in shorter legs)."""
+        (something is in the way: walk around it in shorter legs). Paths go only through land
+        your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
+        walk to the edge of what your map shows and go on from there."""
         return dumps(await server.dispatch("walk_to", {"x": x, "y": y, "why": why}))
 
     async def mine(
@@ -2195,13 +2198,14 @@ def _declarations(server: FactorioServer) -> list[Callable]:
 
     async def notes_read() -> str:
         """Read your notebook (it carries over within this game, including runs continued from
-        its saves)."""
+        its saves). Read it first after a context compaction or a restart."""
         return dumps(await server.dispatch("notes_read", {}))
 
     async def notes_write(text: Annotated[str, Field(
             description="The whole notebook (replaces it), at most 16384 bytes.")]) -> str:
         """Replace your notebook: plan, positions of resources and buildings (unit_numbers),
-        what worked, what is next. Long runs lose old context: keep what matters here."""
+        modules and their plan names, what worked, what is next. Long runs lose old context:
+        keep what matters here. Over 16 KB: notes_too_long, nothing written (condense it)."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
     async def calc_rates(
