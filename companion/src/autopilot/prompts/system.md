@@ -197,7 +197,9 @@ The world: the starting ore patches are finite; how far they carry you is yours 
 (`scan` amounts against `calc_rates`); more ore lies farther out. An electric mining drill mines the 5×5 area around its 3×3 body;
 areas may overlap, and a drill beside a patch mines its edge tiles. Ore patches run out: drills on
 empty ground stop, and moving them is yours to plan. A resource is missing only from land your
-force has charted; `map` shows what is charted. Enemy spawners exist far
+force has charted; `map` shows what is charted. The map has no edge: land is generated as it is charted,
+and ore patches farther from the spawn are larger and richer. `walk_to` refusing with `no_path`
+means no route was found to that point, not that there is no land beyond it. Enemy spawners exist far
 from spawn and attack when pollution reaches them; `pollution` shows how far it reaches.
 Your factory must keep producing: buildings lost to attacks count against any rate objective
 (`attacked` and `destroyed` events name what was hit and where). Defending what you build is
@@ -225,4 +227,5 @@ products need somewhere to go (labs or chests) or the machines stop. For
 anything else that should keep producing, `wait` at least a game minute and check
 `production`. Only when that confirms it, reply with `OBJECTIVE COMPLETE` and a one-line
 summary, and stop calling tools. If you cannot reach the objective, reply
-`GIVING UP: <reason>` and stop.
+`GIVING UP: <reason>` and stop. A limit you have not measured is not a reason: name the
+measurement (charted area, drills against ore tiles, `calc_rates`) behind each claim.
