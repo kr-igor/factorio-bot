@@ -33,6 +33,7 @@ def error_result(reason: str, detail: str = "") -> dict[str, Any]:
 
 MAX_PENDING_EVENTS = 100
 TILES_SIDE = 64  # ap_tiles: tiles per side of one request (the mod's cap)
+MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 
 
 class GameClient:
@@ -52,6 +53,9 @@ class GameClient:
         self.current_command_id: str | None = None  # the last command this client started
         self.pending_events: list[dict] = []
         self.events_dropped = 0  # events the mod or this client could not keep
+        # the running tool call's `why`, sent with each ap_act for the panel's "Now:" line
+        # (display only; the tools set it for the call and clear it after)
+        self.display_why: str | None = None
 
     async def _call(self, name: str, args: dict) -> dict[str, Any]:
         reply = await protocol.call(self.client, name, args)
@@ -86,8 +90,15 @@ class GameClient:
         self.pending_events, self.events_dropped = [], 0
         return out
 
-    async def poll(self) -> dict:
-        return await self._call(protocol.POLL, {})
+    async def poll(self, thinking_s: int | None = None) -> dict:
+        """ap_poll; `thinking_s`: seconds Claude has been thinking, for the panel (display
+        only)."""
+        return await self._call(protocol.POLL, {} if thinking_s is None
+                                else {"thinking_s": thinking_s})
+
+    async def goal(self, text: str) -> dict:
+        """ap_goal: the panel's goal line (display only)."""
+        return await self._call(protocol.GOAL, {"text": text})
 
     async def start(self, run_id: str) -> dict:
         return await self._call(protocol.START, {"run_id": run_id})
@@ -119,7 +130,10 @@ class GameClient:
     async def act(self, kind: str, args: dict) -> str:
         """Start a command; returns its command id (GameError if the mod refuses it)."""
         command_id = uuid.uuid4().hex[:12]
-        await self._call(protocol.ACT, {"command_id": command_id, "kind": kind, "args": args})
+        msg: dict[str, Any] = {"command_id": command_id, "kind": kind, "args": args}
+        if self.display_why:
+            msg["why"] = self.display_why[:MAX_DISPLAY_WHY]
+        await self._call(protocol.ACT, msg)
         self.current_command_id = command_id
         return command_id
 

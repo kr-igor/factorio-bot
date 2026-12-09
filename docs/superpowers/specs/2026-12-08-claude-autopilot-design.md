@@ -156,6 +156,15 @@ Why it exists:
    the character to the player, unpauses, and the companion kills Claude Code.
 6. The companion writes the final score to the timeline.
 
+While a run is live the panel also shows three status lines, display only (nothing Claude
+observes or does changes; mod storage only, audit item R): **Goal:** Claude's short-term goal, set
+with the `goal` tool (at most 120 characters; kept per game lineage beside the notebook, on the
+timeline and in `notes_read`, sent again when a session starts); **Now:** the running command and
+its `why` (sent with ap_act), "Last:" once it ended; **Thinking… 42 s** while the paused game waits
+for Claude (the companion counts the real seconds since the last action ended and sends them on
+its ap_poll, at most once per 5 s; the mod drops the figure when a command starts or ends). Long
+lines are cut with an ellipsis, the whole text in the tooltip.
+
 ### The turn loop (pacing)
 
 - The game is paused (`game.tick_paused`) whenever Claude is thinking.

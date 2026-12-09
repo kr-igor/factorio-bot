@@ -839,7 +839,8 @@ def test_ap_speed_is_not_a_claude_tool():
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
-               "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map"}
+               "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
+               "ap_goal"}
 
 # arguments that would change something if the command ran
 CHAT_ARGS = {
@@ -853,6 +854,7 @@ CHAT_ARGS = {
     "ap_poll": {"game_events": True},
     "ap_dump": {"what": "prototypes"},
     "ap_save": {"name": "autopilot-typed-in-chat"},
+    "ap_goal": {"text": "typed in chat"},
 }
 
 

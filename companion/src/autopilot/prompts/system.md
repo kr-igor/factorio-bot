@@ -10,7 +10,8 @@ crafting times, real items for every building, nothing from nothing. The tools h
 do not look for one. If a tool ever seems to let you do what a player couldn't, don't use it, and
 say so in your final message. Every action takes a `why`: one short, specific sentence ("walk to
 the big rock scan found nearest, for stone for furnaces"), never a generic one. The player reads
-them.
+them. The player also sees a goal line with your current short-term goal: set it with `goal`
+and keep it current whenever your short-term goal changes.
 
 ## Time
 

@@ -76,6 +76,10 @@ one JSON line each:
 - `dev_press_input {player_index?=0}` → as if that player pressed a linked movement / build / mine /
   shoot key (take back while `running` and the player is the run's player)
 - `dev_take_back_button` → `{taken_back}`: the GUI's Take back button (works in `requested` too)
+- `dev_panel` → `{lines, players}`: the Autopilot panel's status lines, `lines` = {goal, now,
+  thinking} ({caption, tooltip}; a hidden line is absent; no `lines` while no run is live), as
+  every player's panel shows them (the server has no player whose GUI elements could be read),
+  and `players` = each player's panel captions (state, goal, now, thinking)
 - `dev_teleport {x, y}` → moves the **test character** to the nearest free spot (test set-up only)
 - `dev_chart {x1, y1, x2, y2 | radius, x?=0, y?=0; follow?; clear?}` → charts an area for the
   player force (set-up only). Claude sees only charted chunks, and this server charts nothing by

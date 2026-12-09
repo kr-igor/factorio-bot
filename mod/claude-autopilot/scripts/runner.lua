@@ -224,6 +224,10 @@ local function report_of(cmd, ctx, report)
 end
 
 -- End the live command: stop what it set, record, pause, in this tick.
+-- function(): a command ended (control.lua: the panel's status lines; display only)
+local on_end = nil
+function runner.set_on_end(fn) on_end = fn end
+
 local function finish(cmd, status, reason, report, ctx)
   ctx = ctx or ctx_of(cmd)
   crafting_events(cmd, ctx.character)
@@ -240,6 +244,7 @@ local function finish(cmd, status, reason, report, ctx)
   local d = data()
   if d.live == cmd then d.live = nil end
   game.tick_paused = true  -- audit: 3
+  if on_end then on_end() end
 end
 
 local function end_with(cmd, res, ctx)
@@ -350,6 +355,12 @@ function runner.cancel(command_id)
     finish(cmd, "interrupted", "cancelled")
   end
   return runner.status(command_id)
+end
+
+-- True while a command is running (not yielded, not ended).
+function runner.running()
+  local cmd = data().live
+  return cmd ~= nil and cmd.status == "running"
 end
 
 -- For ap_poll: the live command, or nil.

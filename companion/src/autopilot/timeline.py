@@ -13,7 +13,8 @@ itself is in the store and in the script_save tool_call's args). Long runs
 100 calls), `compaction` (Claude Code compacted its history: the stream's event fields),
 `isolation` (what the session's init event showed and whether it passed; a run that fails it
 ends `isolation_refused`), `objective_check` (judge.py: stage start with the target at Claude's
-claim, stage end with the measured result). A tool_call also carries `result_bytes` (its result's JSON size
+claim, stage end with the measured result), `goal` (Claude's short-term goal for the player's
+panel, from the `goal` tool). A tool_call also carries `result_bytes` (its result's JSON size
 before any trimming). Values JSON can't encode are written with str() rather than failing the
 run.
 """
@@ -27,7 +28,7 @@ from typing import Any
 
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
-         "isolation", "objective_check", "script_saved", "script_deleted")
+         "isolation", "objective_check", "script_saved", "script_deleted", "goal")
 
 
 def utc_now_iso() -> str:

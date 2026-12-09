@@ -77,6 +77,7 @@ import socket
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 
@@ -174,6 +175,7 @@ class ActiveRun:
     run: Run
     claude: launcher.ClaudeProcess | None = None
     http: McpHttpServer | None = None
+    server: Any = None  # the session's FactorioServer (the panel's thinking count)
     session_id: str | None = None
     suspended: bool = False
     tool_defs_sha: str | None = None
@@ -295,7 +297,7 @@ class Daemon:
         elif a is not None and a.claude is not None and a.claude.done:
             await self._claude_exited()
         try:
-            reply = await self.game.poll()
+            reply = await self.game.poll(thinking_s=self._thinking(a))
         except RconUnavailable as e:
             if not self._unreachable:
                 log.warning("game unreachable: %s (still polling; logged once per outage)", e)
@@ -318,6 +320,14 @@ class Daemon:
             if await self._end_stale(state, run_id):
                 return
         await self._handle(state, run_id, reply)
+
+    @staticmethod
+    def _thinking(a: ActiveRun | None) -> int | None:
+        """The panel's thinking seconds to send with this poll (display only): while Claude
+        plays and no action runs, one figure per tools.THINKING_STEP_S step; else None."""
+        if a is None or a.suspended or a.server is None or a.claude is None or a.claude.done:
+            return None
+        return a.server.thinking_report()
 
     async def _handle(self, state: str, run_id: str | None, reply: dict) -> None:
         a = self.active
@@ -439,6 +449,13 @@ class Daemon:
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a))
         a.http = McpHttpServer(server)
+        a.server = server
+        goal = run.goal_read()
+        if goal:  # the panel's goal line, as Claude last set it in this game (display only)
+            try:
+                await self.game.goal(goal)
+            except (GameError, RconUnavailable) as e:
+                log.warning("run %s: could not show the goal on the panel: %s", run.dir_name, e)
         try:
             await a.http.start()
             config_path = run.dir / MCP_CONFIG_FILE

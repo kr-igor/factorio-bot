@@ -175,8 +175,14 @@ function fake.gui_element(spec, parent)
     assert(s.name == nil or rawget(el, s.name) == nil, "duplicate child name " .. tostring(s.name))
     local child = fake.gui_element(s, el)
     if s.name then el[s.name] = child end
-    el.children[#el.children + 1] = child
+    table.insert(el.children, math.min(s.index or (#el.children + 1), #el.children + 1), child)
     return child
+  end
+  el.get_index_in_parent = function()
+    for i, c in ipairs(parent and parent.children or {}) do
+      if c == el then return i end
+    end
+    return 0
   end
   el.destroy = function()
     el.valid = false

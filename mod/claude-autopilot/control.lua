@@ -8,6 +8,7 @@ local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
 local events = require("scripts.events")
 local crafting = require("scripts.crafting")
+local panel = require("scripts.panel")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -39,6 +40,11 @@ local TAKE_BACK_INPUTS = {
 
 run.set_on_change(gui.refresh_all)
 run.set_interrupt(runner.interrupt)
+gui.set_command_running(runner.running)
+runner.set_on_end(function()
+  panel.command_ended()
+  gui.refresh_all()
+end)
 
 local function init()
   run.init()
@@ -120,7 +126,19 @@ local function with_game_events(args, reply)
   return reply
 end
 
+-- ap_poll {thinking_s?}: thinking_s is the companion's count of seconds Claude has been
+-- thinking since the last command ended (sent at most once per 5 s); display only (panel.lua).
 bridge.register("ap_poll", function(args)
+  local thinking = args.thinking_s
+  if thinking ~= nil then
+    if not targets.finite(thinking) or thinking < 0 then
+      bridge.fail("bad_args", "thinking_s must be a number of seconds, 0 or more")
+    end
+    if run.state() == "running" then
+      panel.set_thinking(thinking)
+      gui.refresh_all()
+    end
+  end
   run.note_poll()
   local r = run.current()
   return with_game_events(args, {
@@ -142,6 +160,8 @@ bridge.register("ap_start", function(args)
   end
   runner.reset()
   events.reset()
+  panel.reset_run()
+  gui.refresh_all()
   return {paused = true}
 end)
 
@@ -529,10 +549,33 @@ local function args_table(args)
   return a
 end
 
+-- ap_act {command_id, kind, args, why?}: why is the action's one-line reason, for the panel's
+-- "Now:" line only (display only: no action reads it).
 bridge.register("ap_act", function(args)
   local command_id = bridge.string_arg(args, "command_id")
   local kind = bridge.string_arg(args, "kind")
-  return runner.act(command_id, kind, args_table(args))
+  local why = args.why
+  if why ~= nil and type(why) ~= "string" then bridge.fail("bad_args", "why must be a string") end
+  local reply = runner.act(command_id, kind, args_table(args))
+  panel.command_started(kind, why)
+  gui.refresh_all()
+  return reply
+end)
+
+-- ap_goal {text}: Claude's short-term goal for the panel's "Goal:" line (at most
+-- panel.GOAL_MAX characters, trimmed; "" clears it). Display only: kept in mod storage, read by
+-- no observation or action.
+bridge.register("ap_goal", function(args)
+  local text = args.text
+  if type(text) ~= "string" then bridge.fail("bad_args", "text must be a string") end
+  local trimmed = text:match("^%s*(.-)%s*$")
+  if panel.shorten(trimmed, panel.GOAL_MAX) ~= trimmed then
+    bridge.fail("bad_args", "the goal is at most " .. panel.GOAL_MAX .. " characters")
+  end
+  if run.state() == "idle" then bridge.fail("no_run", "no run") end
+  local goal = panel.set_goal(text)
+  gui.refresh_all()
+  return {goal = goal}
 end)
 
 bridge.register("ap_status", function(args)
@@ -594,6 +637,16 @@ if script.active_mods["autopilot-devtools"] then
     set_character = function(character)
       storage.test_character = character
       storage.test_respawn = nil
+    end,
+    -- the panel's status lines (gui.lua, display only): `lines`, what every player's panel shows
+    -- now (the server has no player, so this is how a test reads them), and `players`, each
+    -- player's panel captions as they stand
+    panel_lines = function()
+      local players = {}
+      for _, p in pairs(game.players) do
+        players[#players + 1] = {index = p.index, captions = gui.captions(p)}
+      end
+      return {lines = gui.status_lines(), players = players}
     end,
     -- whether the player force has charted chunk (cx, cy) of `surface` as Claude's map sees it
     -- (the game's charting or the marks above): devtools' free-spot search for the blueprint

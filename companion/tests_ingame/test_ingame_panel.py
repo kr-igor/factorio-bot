@@ -1,0 +1,83 @@
+"""The Autopilot panel's status lines against the real game (2.1.25), through the companion's own
+tools on the test server: `goal` sets the Goal line, an action's `why` goes with its ap_act to
+the Now line, the thinking seconds come on the poll. The server has no player, so the lines are
+read with devtools' dev_panel (what every player's panel shows). Display only: nothing Claude
+observes changes."""
+import asyncio
+
+from test_ingame_actions import end_any_run, poll, start_run, teleport
+from test_ingame_build_plan import companion
+
+
+def panel(h):
+    r = h.rcon("dev_panel", {})
+    assert r["ok"] is True, r
+    lines = r.get("lines") or {}
+    return {k: (lines[k]["caption"] if k in lines else None)
+            for k in ("goal", "now", "thinking")}, r
+
+
+def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
+    h = harness
+    end_any_run(h)
+    try:
+        teleport(h, 0, 0)
+        start_run(h)
+        settings, client, game, Run, build_server = companion(h, tmp_path)
+
+        async def main():
+            await client.connect()
+            setup = await game.setup(lineage_id="ingame-panel-0123456789")
+            run = Run.create(settings.runs_dir, "ingame-panel", "test", setup, {})
+            server = build_server(game, run, settings)
+            seen = {}
+            seen["start"] = (await asyncio.to_thread(panel, h))[0]
+            before = await server.dispatch("observe_self", {})
+            r = await server.dispatch("goal", {"text": "Smelt iron for the first labs"})
+            assert r == {"status": "ok", "goal": "Smelt iron for the first labs"}, r
+            seen["goal"] = (await asyncio.to_thread(panel, h))[0]
+            # a command that runs long enough to be seen running
+            task = asyncio.create_task(server.dispatch(
+                "wait", {"ticks": 120, "why": "Let the furnaces smelt a few plates"}))
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                p = await game.poll()
+                if (p.get("command") or {}).get("status") == "running":
+                    break
+            seen["running"] = (await asyncio.to_thread(panel, h))[0]
+            res = await task
+            assert res["status"] == "finished", res
+            seen["after"] = (await asyncio.to_thread(panel, h))[0]
+            await game.poll(thinking_s=40)
+            seen["thinking"], raw = await asyncio.to_thread(panel, h)
+            after = await server.dispatch("observe_self", {})
+            notes = await server.dispatch("notes_read", {})
+            await client.close()
+            return seen, raw, before, after, notes, run
+
+        seen, raw, before, after, notes, run = asyncio.run(main())
+        print("panel", seen, raw)
+        # (the goal line keeps a goal set earlier in this game: none, or this test's own)
+        assert seen["start"]["goal"] in ("Goal: (none set yet)",
+                                         "Goal: Smelt iron for the first labs")
+        assert seen["start"]["now"] == "Now: (no command yet)"
+        assert seen["start"]["thinking"] == "Thinking…"
+        assert seen["goal"]["goal"] == "Goal: Smelt iron for the first labs"
+        assert seen["running"] == {"goal": "Goal: Smelt iron for the first labs",
+                                   "now": "Now: wait: Let the furnaces smelt a few plates",
+                                   "thinking": None}
+        assert seen["after"]["now"] == "Last: wait: Let the furnaces smelt a few plates"
+        assert seen["after"]["thinking"] == "Thinking…"
+        assert seen["thinking"]["thinking"] == "Thinking… 40 s"
+        assert raw["lines"]["now"]["tooltip"] == "Last: wait: Let the furnaces smelt a few plates"
+        # display only: what Claude observes is the same (but the tick the wait spent)
+        for k in ("position", "inventory", "health"):
+            assert before.get(k) == after.get(k), k
+        assert notes["goal"] == "Smelt iron for the first labs"
+        assert run.goal_read() == "Smelt iron for the first labs"
+        assert poll(h)["paused"] is True
+    finally:
+        end_any_run(h)
+    # no run live: the lines are hidden
+    lines, _ = panel(h)
+    assert lines == {"goal": None, "now": None, "thinking": None}

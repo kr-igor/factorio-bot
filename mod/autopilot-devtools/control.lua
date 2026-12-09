@@ -924,6 +924,15 @@ handlers.dev_commands = function(args)
   return {commands = commands.commands, game_commands = commands.game_commands}
 end
 
+-- The Autopilot panel's status lines (Goal / Now / Thinking): `lines` {goal, now, thinking}
+-- ({caption, tooltip} each; absent: hidden; null when no run is live), what every player's panel
+-- shows (the server has no player to read GUI elements from), and `players`, the captions of
+-- each player's panel (state, goal, now, thinking). Reads only.
+handlers.dev_panel = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  return remote.call(AUTOPILOT, "panel_lines")
+end
+
 -- As if the run's player pressed the GUI's Take back button (works in `requested` too).
 handlers.dev_take_back_button = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end

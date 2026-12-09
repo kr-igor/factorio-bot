@@ -31,9 +31,10 @@ FINISHED = "finished"
 SAVE = "save"
 DUMP = "dump"
 MAP = "map"
+GOAL = "goal"  # the panel's goal line (display only)
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
-            SAVE, DUMP, MAP)
+            SAVE, DUMP, MAP, GOAL)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
 

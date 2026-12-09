@@ -20,6 +20,12 @@ save, a notes snapshot or a run summary is made when one is due. Every result is
 size (RESULT_LIMIT: 12 KB, 48 KB for the tools that return a plan): past it the longest lists
 are shortened from the end, and `trimmed` says which and how long they were; the tool_call entry
 records `result_bytes` (the size before trimming).
+
+The player's panel (display only; nothing Claude reads changes): `goal` sets the panel's goal line
+(ap_goal; kept per game lineage beside the notebook, a `goal` timeline entry, returned by
+notes_read, sent again when a session starts); every action's `why` goes with its ap_act for the
+"Now:" line; `thinking_since` / `thinking_report` count the seconds since the last action ended,
+which the daemon's poll sends as ap_poll's thinking_s at most once per THINKING_STEP_S.
 """
 from __future__ import annotations
 
@@ -54,7 +60,9 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map")
-NOTE_TOOLS = ("notes_read", "notes_write")
+NOTE_TOOLS = ("notes_read", "notes_write", "goal")
+GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
+THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
                   "plan_footprint", "plan_check", "plan_rates", "route", "plan_save", "plan_show",
                   "plan_list", "plan_delete", "plan_bill")
@@ -505,6 +513,11 @@ class FactorioServer(MCPServer):
         self.app_settings = settings
         self.guard = guard  # longrun.RunGuard: caps, checkpoints (None: no long-run bookkeeping)
         self.gate = gate  # the session's isolation verdict (None: not checked)
+        # the panel's "Thinking" count: since the last action ended (or the session started);
+        # None while an action runs. _thinking_sent: the last step sent.
+        self._clock = time.monotonic
+        self.thinking_since: float | None = self._clock()
+        self._thinking_sent: int | None = None
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
@@ -520,6 +533,7 @@ class FactorioServer(MCPServer):
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
+            "goal": self._goal,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
@@ -570,7 +584,14 @@ class FactorioServer(MCPServer):
                                f"{name} takes: {allowed}")
             if name in ACTION_TOOLS:
                 _check_why(args)
-            result = await self._handlers[name](args)
+                self.game.display_why = why.strip()
+                self.thinking_since, self._thinking_sent = None, None
+            try:
+                result = await self._handlers[name](args)
+            finally:
+                if name in ACTION_TOOLS:
+                    self.game.display_why = None
+                    self.thinking_since = self._clock()
             if name in ACTION_TOOLS and result.get("reason") == "died":
                 result = await self._with_death(result)
         except _CapReached:
@@ -600,6 +621,20 @@ class FactorioServer(MCPServer):
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
         return result
+
+    def thinking_report(self) -> int | None:
+        """The seconds Claude has been thinking (since the last action ended, or the session
+        started), in whole THINKING_STEP_S steps, when a step was reached that was not sent yet;
+        else None. The daemon sends it with its poll (ap_poll thinking_s), so the mod hears at
+        most one figure per step."""
+        if self.thinking_since is None:
+            return None
+        elapsed = int(self._clock() - self.thinking_since)
+        step = elapsed - elapsed % THINKING_STEP_S
+        if step < THINKING_STEP_S or step == self._thinking_sent:
+            return None
+        self._thinking_sent = step
+        return step
 
     async def _after_call(self, tick: int | None, result: dict) -> None:
         """Count the call; save a checkpoint (not past a cap: the daemon saves then), snapshot
@@ -1833,7 +1868,26 @@ class FactorioServer(MCPServer):
         return {"status": "ok", **result}
 
     async def _notes_read(self, args: dict) -> dict:
-        return {"status": "ok", "notes": self.run_record.notes_read()}
+        out = {"status": "ok", "notes": self.run_record.notes_read()}
+        goal = self.run_record.goal_read()
+        if goal:
+            out["goal"] = goal
+        return out
+
+    async def _goal(self, args: dict) -> dict:
+        text = args.get("text")
+        if not isinstance(text, str):
+            raise ArgError("bad_args", f"text must be a string, got {text!r}")
+        text = " ".join(text.split())
+        if not text:
+            raise ArgError("bad_args", "text must not be blank: one sentence, your current "
+                           "short-term goal")
+        if len(text) > GOAL_MAX:
+            raise ArgError("bad_args", f"the goal is at most {GOAL_MAX} characters, got "
+                           f"{len(text)}: shorten it to one short sentence")
+        await self.game.goal(text)
+        self.run_record.goal_write(text)
+        return {"status": "ok", "goal": text}
 
     async def _notes_write(self, args: dict) -> dict:
         text = args.get("text")
@@ -2595,6 +2649,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         keep what matters here. Over 16 KB: notes_too_long, nothing written (condense it)."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
+    async def goal(text: Annotated[str, Field(
+            description=f"One sentence, at most {GOAL_MAX} characters.")]) -> str:
+        """Set your current short-term goal, shown to the player on their Autopilot panel
+        until you change it (it carries over within this game; notes_read returns it). Set it
+        again whenever your short-term goal changes. No game time passes."""
+        return dumps(await server.dispatch("goal", {"text": text}))
+
     async def calc_rates(
         targets: Annotated[dict[str, float], Field(
             description="What to make: {item name: items per second}, 1 to 10 items.")],
@@ -2880,7 +2941,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             place_line, build_plan, pickup, pickup_many,
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,
-            notes_read, notes_write]
+            notes_read, notes_write, goal]
 
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,

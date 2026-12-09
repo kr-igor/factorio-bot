@@ -14,7 +14,8 @@ per game lineage, not per run: setup.json's
 `lineage_id` is the game's own id (created with the fresh map by the first ap_setup, kept in the
 game's storage, so every checkpoint save of that game carries it). The plan store lives in
 `<runs_dir>/lineages/<lineage_id>/plans/`, the script store in `<runs_dir>/lineages/<lineage_id>/
-scripts/`, the notebook in `<runs_dir>/lineages/<lineage_id>/notes.md`: a run continuing that
+scripts/`, the notebook in `<runs_dir>/lineages/<lineage_id>/notes.md` (with `goal.txt`, Claude's current short-term goal from the `goal` tool, shown on the
+player's panel): a run continuing that
 game (a resume, or a new run from one of its saves) sees them; a new fresh map has a new id,
 empty stores and an empty notebook; nothing is ever put there but what Claude wrote in that
 game. A run without a lineage id (a mod too old to give one) keeps all three in its own
@@ -36,6 +37,7 @@ log = logging.getLogger(__name__)
 TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails", "recycler"})  # built-in in 2.1
 OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
+GOAL_FILE = "goal.txt"  # Claude's short-term goal (the `goal` tool), beside the notebook
 LINEAGES_DIR, PLANS_DIR, SCRIPTS_DIR = "lineages", "plans", "scripts"
 _MAX_SUFFIX = 100
 
@@ -203,6 +205,25 @@ class Run:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.notes_path)
         self.timeline.record("notes", text=text)
+
+    @property
+    def goal_path(self) -> Path:
+        """Claude's current short-term goal, kept beside the notebook (per game lineage)."""
+        return self.notes_path.with_name(GOAL_FILE)
+
+    def goal_read(self) -> str | None:
+        try:
+            return self.goal_path.read_text(encoding="utf-8").strip() or None
+        except FileNotFoundError:
+            return None
+
+    def goal_write(self, text: str) -> None:
+        """Replace the goal (atomically) and record it on the timeline (`goal`)."""
+        self.goal_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.goal_path.with_name(GOAL_FILE + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.goal_path)
+        self.timeline.record("goal", goal=text)
 
     def timeline_entries(self) -> list[dict]:
         return self.timeline.entries()

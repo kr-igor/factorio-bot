@@ -13,8 +13,14 @@
 -- When a run ends, the objective box is cleared (typing the next objective no longer appends to
 -- the old one); the last objective stays readable in a small label under the box and in the box's
 -- tooltip.
+--
+-- While a run is live, three status lines under the state (panel.lua, display only): "Goal:"
+-- (Claude's short-term goal), "Now:" / "Last:" (the command and its why) and "Thinking… 42 s"
+-- (while the paused game waits for Claude). Each is one line, cut with an ellipsis at
+-- panel.LINE_MAX characters (320 px at the default UI scale), the whole text in its tooltip.
 
 local run = require("scripts.run")
+local panel = require("scripts.panel")
 
 local gui = {}
 
@@ -27,6 +33,14 @@ local STATE = "autopilot_state"
 local OBJECTIVE = "autopilot_objective"
 local LAST = "autopilot_last"
 local ACTION = "autopilot_action"
+local GOAL = "autopilot_goal"
+local NOW = "autopilot_now"
+local THINKING = "autopilot_thinking"
+local LINE_WIDTH = 320
+
+-- function() -> true while a command is running (set by control.lua: the runner's live command)
+local command_running = function() return false end
+function gui.set_command_running(fn) command_running = fn end
 
 gui.WINDOW, gui.TOGGLE, gui.FRAME = WINDOW, TOGGLE, FRAME
 
@@ -86,12 +100,55 @@ local function refresh(player)
   local button = f[ACTION]
   button.caption = idle and "Take over" or "Take back"
   button.enabled = idle or r.state == "requested" or r.state == "running"  -- audit: R
+  local lines = gui.status_lines()
+  for name, key in pairs({[GOAL] = "goal", [NOW] = "now", [THINKING] = "thinking"}) do
+    local el = f[name]
+    if el ~= nil then
+      local line = lines and lines[key]
+      el.visible = line ~= nil
+      local caption, tooltip = line and line.caption or "", line and line.tooltip or ""
+      if el.caption ~= caption then el.caption = caption end
+      if el.tooltip ~= tooltip then el.tooltip = tooltip end
+    end
+  end
+end
+
+-- The status lines every player's panel shows now ({goal, now, thinking}: {caption, tooltip}
+-- each, thinking nil when not thinking), or nil when no run is live (the lines are hidden).
+function gui.status_lines()
+  if run.state() ~= "running" then return nil end
+  return panel.lines(command_running(), game.tick_paused)
+end
+
+-- What player `player`'s panel shows: {state, goal, now, thinking} captions (nil: hidden), or
+-- nil when the player has no panel. Reads only (the devtools' dev_panel, through the test
+-- interface).
+function gui.captions(player)
+  local f = panel_of(player)
+  if f == nil then return nil end
+  local out = {state = f[STATE].caption}
+  for name, key in pairs({[GOAL] = "goal", [NOW] = "now", [THINKING] = "thinking"}) do
+    local el = f[name]
+    if el ~= nil and el.visible then out[key] = el.caption end
+  end
+  return out
+end
+
+local function status_label(f, name, index)
+  local el = f.add{type = "label", name = name, caption = "", index = index}
+  el.style.maximal_width = LINE_WIDTH
+  el.style.single_line = true
+  el.visible = false
+  return el
 end
 
 local function build_panel(window)
   local f = window.add{type = "flow", name = FRAME, direction = "vertical"}
   f.visible = false
   f.add{type = "label", name = STATE, caption = ""}
+  status_label(f, GOAL)
+  status_label(f, NOW)
+  status_label(f, THINKING)
   local box = f.add{type = "text-box", name = OBJECTIVE, text = ""}
   box.word_wrap = true
   box.style.width = 320
@@ -129,6 +186,12 @@ end
 function gui.ensure(player)
   remove_old(player)
   if window_of(player) == nil then build_window(player) end
+  -- a window from before the status lines: add them after the state label
+  local f = panel_of(player)
+  if f ~= nil and f[GOAL] == nil then
+    local idx = f[STATE] and f[STATE].get_index_in_parent() or 1
+    for i, name in ipairs({GOAL, NOW, THINKING}) do status_label(f, name, idx + i) end
+  end
   refresh(player)
 end
 

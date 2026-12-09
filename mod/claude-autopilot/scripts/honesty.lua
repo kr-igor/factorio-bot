@@ -175,7 +175,10 @@
 --     lines, products_finished), electric networks (flow_last_tick, network statistics), chunk
 --     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
 --     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
---     and destroyed), ap_setup's lineage id (kept in the mod's own storage, as storage.run;
+--     and destroyed; its status lines show panel.lua's storage.panel: Claude's goal (ap_goal),
+--     the current command's kind and why (ap_act's display-only why) and the companion's
+--     thinking seconds (ap_poll's thinking_s), mod storage only, read by no observation or
+--     action), ap_setup's lineage id (kept in the mod's own storage, as storage.run;
 --     not the world), the devtools mod (test-only, never active in a player's run). Changes
 --     nothing in the world. Read-only, but restricted to what the player could see: every
 --     observation that reveals world content other than the force's own buildings (scan,

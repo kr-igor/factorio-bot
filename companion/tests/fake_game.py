@@ -179,6 +179,10 @@ class FakeGame:
         self.dump_calls = 0
         self.multiplayer = True
         self.acts: list[tuple[str, dict]] = []
+        # the panel's display-only lines: ap_act's why per command, ap_goal, ap_poll's thinking_s
+        self.whys: list[str | None] = []
+        self.goal: str | None = None
+        self.thinking: list[int] = []
         # called with the number of finished `wait`s so far after each one's effects (tests of
         # the objective check change the factory between its windows)
         self.on_wait = None
@@ -403,7 +407,21 @@ class FakeGame:
 
     # ---------------------------------------------------------------- protocol commands
 
+    def _cmd_goal(self, args: dict) -> dict:
+        text = args.get("text")
+        if not isinstance(text, str) or len(text.strip()) > 120:
+            raise _BadArgs("text must be a string of at most 120 characters")
+        if self.state == "idle":
+            raise _Error("no_run", "no run")
+        self.goal = text.strip() or None
+        return {"goal": self.goal}
+
     def _cmd_poll(self, args: dict) -> dict:
+        if "thinking_s" in args:
+            t = args["thinking_s"]
+            if not _num(t) or t < 0:
+                raise _BadArgs("thinking_s must be a number of seconds, 0 or more")
+            self.thinking.append(t)
         live = self._live_command()
         summary = None if live is None else {"command_id": live["command_id"],
                                              "kind": live["kind"], "status": live["status"]}
@@ -542,6 +560,7 @@ class FakeGame:
         if live is not None:  # a yielded command is superseded by a new one
             live["status"], live["reason"] = "interrupted", "superseded"
         self.acts.append((kind, act_args))
+        self.whys.append(args.get("why"))
         outcome = self._outcomes[kind]
         cmd = {"command_id": cid, "kind": kind, "args": act_args, "status": "running",
                "reason": None, "report": outcome["report"],
