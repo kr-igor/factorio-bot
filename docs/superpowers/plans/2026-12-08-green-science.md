@@ -344,7 +344,10 @@ Facts and advice only (the no-templates rule); every number from GameData or Tas
 2. **Game speed:**
    - Test server: up to 4× is allowed. Only wall time changes; every action still takes its
      game ticks, and the speed is recorded in the run's setup.
-   - Player's client: 1×, so the player's game is never changed.
+   - Player's client: 1×, so the player's game is never changed. **Changed by the player
+     (2026-12-09): "you can run my game at x4 too"**: Checkpoint D runs at 4×. The controller sets
+     it with a controller-only RCON command in claude-autopilot, not one of Claude's tools and not
+     a console `/c` (which marks the save as using commands).
 3. **Caps and starting points:**
    - Caps as proposed: A 4 h / 600 calls, B 6 h / 1000, copy 2 h / 300, C 16 h / 3000, D 24 h / 5000.
    - At most two runs per checkpoint.
