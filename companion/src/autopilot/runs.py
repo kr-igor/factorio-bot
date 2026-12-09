@@ -6,16 +6,18 @@ maps started from the same seed, so the timestamp keeps them apart). If that nam
 here, contains the player's account email.
 
 Files: setup.json (the mod's ap_setup merged with Claude metadata, plus run_id, objective,
-started_at, dir_name and, when the mod reported active_mods, extra_mods), timeline.jsonl,
-notes.md.
+started_at, dir_name and, when the mod reported active_mods, extra_mods; the companion adds the
+run's caps, start_tick and checkpoint settings, longrun.py), timeline.jsonl.
 
-Claude's stored plans (planning/plans.py) are kept per game lineage, not per run: setup.json's
+Claude's notebook and stored plans (planning/plans.py) are kept per game lineage, not per run:
+setup.json's
 `lineage_id` is the game's own id (created with the fresh map by the first ap_setup, kept in the
 game's storage, so every checkpoint save of that game carries it). The store lives in
-`<runs_dir>/lineages/<lineage_id>/plans/`: a run continuing that game (a resume, or a new run
-from one of its saves) sees the plans; a new fresh map has a new id and an empty store; nothing
-is ever put there but what Claude saved in that game. A run without a lineage id (a mod too old
-to give one) keeps its plans in its own directory (`<run>/plans/`), seen by no other run.
+`<runs_dir>/lineages/<lineage_id>/plans/`, the notebook in `<runs_dir>/lineages/<lineage_id>/
+notes.md`: a run continuing that game (a resume, or a new run from one of its saves) sees them; a
+new fresh map has a new id, an empty store and an empty notebook; nothing is ever put there but
+what Claude wrote in that game. A run without a lineage id (a mod too old to give one) keeps
+both in its own directory (`<run>/plans/`, `<run>/notes.md`), seen by no other run.
 """
 from __future__ import annotations
 
@@ -96,8 +98,22 @@ class Run:
         return self.dir.parent / LINEAGES_DIR / lid / PLANS_DIR
 
     @property
+    def lineage_dir(self) -> Path | None:
+        lid = self.lineage_id
+        return None if lid is None else self.dir.parent / LINEAGES_DIR / lid
+
+    @property
     def notes_path(self) -> Path:
-        return self.dir / NOTES_FILE
+        """The game lineage's notebook (see the module docstring)."""
+        lineage = self.lineage_dir
+        return self.dir / NOTES_FILE if lineage is None else lineage / NOTES_FILE
+
+    def update_setup(self, **fields: Any) -> None:
+        """Change fields of setup.json (atomically) and of `setup`."""
+        self.setup.update(fields)
+        tmp = self.dir / (SETUP_FILE + ".tmp")
+        _write_json(tmp, self.setup)
+        os.replace(tmp, self.dir / SETUP_FILE)
 
     @classmethod
     def create(cls, runs_dir: Path, run_id: str, objective: str, setup: dict,
@@ -128,8 +144,11 @@ class Run:
                             "comparable runs", path.name, ", ".join(sorted(TEST_MODS)),
                             ", ".join(record["extra_mods"]))
         _write_json(path / SETUP_FILE, record)
-        (path / NOTES_FILE).write_text("", encoding="utf-8")
         run = cls(path, record)
+        # the lineage's notebook carries over; a new lineage (or a run without one) starts empty
+        run.notes_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not run.notes_path.exists():
+            run.notes_path.write_text("", encoding="utf-8")
         run.timeline.record("run_start", run_id=run_id, dir_name=path.name,
                             objective=objective, setup=record)
         return run
@@ -170,6 +189,7 @@ class Run:
 
     def notes_write(self, text: str) -> None:
         """Replace the notebook (atomically) and record the full text on the timeline."""
+        self.notes_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self.notes_path.with_name(NOTES_FILE + ".tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.notes_path)

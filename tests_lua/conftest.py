@@ -208,6 +208,7 @@ function fake.new_game()
   game = {
     tick = 1000,
     tick_paused = false,
+    speed = 1,
     players = {},
     surfaces = { nauvis = { name = "nauvis", map_gen_settings = {
       seed = 1234567, width = 0, height = 0, starting_area = 1, peaceful_mode = false,

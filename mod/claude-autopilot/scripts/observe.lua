@@ -33,6 +33,10 @@ function observe.setup()
     game_version = mods["base"],
     mod_version = mods["claude-autopilot"],
     active_mods = mods,
+    -- the game's speed (1 = normal; the test server may run faster, set up by devtools'
+    -- dev_speed) and the tick the run starts at: recorded in the run's setup
+    game_speed = game.speed,
+    tick = game.tick,
   }
 end
 

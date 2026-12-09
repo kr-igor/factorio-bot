@@ -3,6 +3,7 @@
 Run with the companion's venv (it reuses autopilot.rcon.RconClient):
 
     cd companion && uv run python ../ingame/harness.py start [--keep-map] [--client]
+    cd companion && uv run python ../ingame/harness.py start --save autopilot-<run>-<n>
     cd companion && uv run python ../ingame/harness.py status | stop
     cd companion && uv run python ../ingame/harness.py logs [server|client] [-n 60]
     cd companion && uv run python ../ingame/harness.py screenshot [name]
@@ -24,6 +25,7 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -209,10 +211,22 @@ class Harness:
         self._pidfile(role).write_text(f"{proc.pid}\n")
         return proc.pid
 
-    def start(self, *, fresh_map: bool = True, client: bool = False) -> dict:
+    def saved_game(self, name: str) -> Path:
+        """A save the server wrote (ap_save checkpoints: <server write-data>/saves/<name>.zip)."""
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            raise HarnessError(f"bad save name {name!r}")
+        path = self.server_dir / "saves" / (name if name.endswith(".zip") else f"{name}.zip")
+        if not path.is_file():
+            raise HarnessError(f"no save {path}")
+        return path
+
+    def start(self, *, fresh_map: bool = True, client: bool = False,
+              save: str | None = None) -> dict:
         """Start the server, wait until RCON answers and spawn the test character (dev_character).
         With client=True also start the graphical test client and wait for the test player to be
-        connected with a character (needs a non-Steam client binary, see CLIENT_BIN)."""
+        connected with a character (needs a non-Steam client binary, see CLIENT_BIN). With
+        save=<name> the server starts from that save in its own saves dir (a checkpoint the
+        companion wrote with ap_save) instead of the test map; the map is left as it is."""
         if self._alive_pid("server") or self._alive_pid("client"):
             raise HarnessError("harness already running; stop it first")
         if client and "steamapps" in str(self.client_bin):
@@ -223,17 +237,22 @@ class Harness:
                                "AUTOPILOT_FACTORIO_CLIENT_BIN (see ingame/README.md)")
         t0 = time.monotonic()
         try:
-            return self._start(t0, fresh_map, client)
+            return self._start(t0, fresh_map, client, save)
         except BaseException:
             self.stop()  # leave nothing running; logs stay for inspection
             raise
 
-    def _start(self, t0: float, fresh_map: bool, client: bool) -> dict:
+    def _start(self, t0: float, fresh_map: bool, client: bool, save: str | None = None) -> dict:
         self.prepare()
-        if fresh_map or not self.save.exists():
+        start_file = self.save
+        if save is not None:
+            # a copy: the server writes its save on exit, and the checkpoint stays as it was
+            start_file = self.save.parent / "from-save.zip"
+            shutil.copyfile(self.saved_game(save), start_file)
+        elif fresh_map or not self.save.exists():
             self.create_map()
         self._spawn("server", [
-            "--start-server", str(self.save),
+            "--start-server", str(start_file),
             "--server-settings", str(INGAME_SRC / "server-settings.json"),
             "--bind", f"127.0.0.1:{self.game_port}",
             "--rcon-bind", f"{RCON_HOST}:{self.rcon_port}",
@@ -407,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"map seed for a fresh map (default {MAP_SEED})")
     s.add_argument("--client", action="store_true",
                    help="also start the graphical test client (needs a non-Steam binary)")
+    s.add_argument("--save", help="start from this save in the server's saves dir (a checkpoint, "
+                   "autopilot-<run>-<n>) instead of the test map")
     sub.add_parser("stop")
     sub.add_parser("status")
     lg = sub.add_parser("logs")
@@ -421,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     h = Harness(seed=getattr(a, "seed", MAP_SEED))
     try:
         if a.cmd == "start":
-            r = h.start(fresh_map=not a.keep_map, client=a.client)
+            r = h.start(fresh_map=not a.keep_map, client=a.client, save=a.save)
             print(json.dumps(r))
         elif a.cmd == "stop":
             print(json.dumps(h.stop()))

@@ -26,6 +26,7 @@ def test_argv_has_every_isolation_flag(tmp_path):
     assert argv[argv.index("--allowedTools") + 1] == "mcp__factorio__*"
     assert argv[argv.index("--disallowedTools") + 1] == "Agent,Task,Skill"
     assert argv[argv.index("--setting-sources") + 1] == ""
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"autoMemoryEnabled": False}
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert argv[argv.index("--mcp-config") + 1] == str(tmp_path / "mcp.json")
     assert argv[argv.index("--system-prompt-file") + 1] == str(tmp_path / "sys.md")
@@ -53,7 +54,9 @@ def test_env_isolates_config_dir(tmp_path):
                          "CLAUDE_CODE_SESSION_ID": "parent", "CLAUDE_CONFIG_DIR": "/elsewhere",
                          "MCP_TOOL_TIMEOUT": "5"})
     assert env == {"PATH": "/bin", "HOME": "/h", "CLAUDE_CONFIG_DIR": str(s.claude_config_dir),
-                   "MCP_TOOL_TIMEOUT": "600000"}
+                   "MCP_TOOL_TIMEOUT": "600000", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                   "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                   "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"}
 
 
 def test_system_prompt_is_package_data_with_objective():

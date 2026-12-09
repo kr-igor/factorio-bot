@@ -33,6 +33,27 @@ What each poll leads to:
 - Shutdown (Ctrl-C, SIGTERM): a run with Claude playing is ended ("companion_stopped"); a
   suspended run is left as it is, for `resume`.
 
+Long runs (longrun.py):
+
+- Caps (setup.json `caps`, from Settings; raised with `resume --max-...`): a tool call past a cap
+  returns `cap_reached` without running; on the next poll (and on every poll for the wall-time
+  cap) the daemon stops Claude, saves a checkpoint and records `run_end` reason "capped" with
+  the cap and the checkpoint's name. The game stays paused in the run, as after a crash: resume
+  it with a raised cap (`python -m autopilot resume <run> --max-tool-calls N`), or Take back.
+- Checkpoint saves on a game-time interval and when a technology on the objective's path is
+  researched (the tools do these after a call), and at the run's end: before ap_end when Claude
+  finished or the companion stops, and when a run is suspended or capped.
+- Resume (`python -m autopilot resume <run>`): a run whose last `run_end` is "suspended" or
+  "capped", or one with no `run_end` since its last session started (the companion itself died
+  while Claude played; its session id is the last `claude_init`'s). The resume prompt names the
+  cap and the checkpoint. The run's own timeline goes on: one run, a `run_resume` per session.
+- Isolation: before launch, no CLAUDE.md-like file may be readable (launcher.instruction_files);
+  when the init event arrives it must list only the game's tools, no skills, plugins (but Claude
+  Code's built-in ones), slash commands or memory (launcher.isolation_problems). Tool calls wait
+  for that verdict; a failing session gets `isolation_refused` for every call and the run is
+  ended "isolation_refused" (an `isolation` timeline entry lists the problems).
+- The stream's token usage feeds the run summaries; compaction events are recorded.
+
 Claude's actual model and Claude Code version come from its stream-json init event, which arrives
 after the run directory exists: they go into a `claude_init` timeline entry. setup.json holds what
 is known before launch: the requested model (`model`, None = the account default), the version
@@ -51,7 +72,7 @@ from pathlib import Path
 
 import uvicorn
 
-from autopilot import launcher, protocol
+from autopilot import launcher, longrun, protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -67,6 +88,12 @@ SYSTEM_PROMPT_FILE = "system-prompt.md"
 TRANSCRIPT_FILE = "transcript.jsonl"
 STDERR_FILE = "claude-stderr.log"
 SERVER_STOP_TIMEOUT_S = 3.0
+INIT_WAIT_S = 30.0  # a tool call waits this long for the init event's isolation verdict
+RESUMABLE_ENDS = ("suspended", "capped")
+# run_end reasons that save a checkpoint first (the game is still ours to save)
+SAVE_AT_END = ("claude_finished", "companion_stopped")
+CAP_FLAGS = {"max_wall_s": "--max-wall-s", "max_tool_calls": "--max-tool-calls",
+             "max_game_ticks": "--max-game-ticks"}
 
 
 class ResumeError(Exception):
@@ -142,6 +169,10 @@ class ActiveRun:
     suspended: bool = False
     tool_defs_sha: str | None = None
     extra: dict = field(default_factory=dict)
+    guard: longrun.RunGuard | None = None
+    # None until the init event is checked; [] when it passed; the problems when it did not
+    isolation: list[str] | None = None
+    init_seen: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def run_id(self) -> str:
@@ -152,17 +183,41 @@ def work_dir(settings: Settings, run: Run) -> Path:
     return Path(settings.runs_dir) / WORK_DIR / run.dir_name
 
 
-def suspended_session(run: Run) -> str | None:
-    """The session id of the last `run_end` with reason "suspended", if that is the last end."""
-    for e in reversed(run.timeline_entries()):
-        if e.get("kind") == "run_end":
-            return e.get("session_id") if e.get("reason") == "suspended" else None
+def resume_point(run: Run) -> dict | None:
+    """Where a run can be resumed from: {session_id, reason, cap?, checkpoint?}, or None.
+
+    Resumable: the last `run_end` is "suspended" or "capped"; or there is no `run_end` after the
+    last `run_start` / `run_resume` and a session was playing (the companion died under it;
+    reason "companion_lost", the session id of the last `claude_init` since)."""
+    entries = run.timeline_entries()
+    session = None
+    for e in reversed(entries):
+        kind = e.get("kind")
+        if kind == "run_end":
+            if e.get("reason") not in RESUMABLE_ENDS or not e.get("session_id"):
+                return None
+            return {"session_id": e["session_id"], "reason": e["reason"],
+                    "cap": e.get("cap"), "checkpoint": e.get("checkpoint")}
+        if kind == "claude_init" and session is None and e.get("session_id"):
+            session = e["session_id"]
+        if kind in ("run_start", "run_resume"):
+            if session is None:
+                session = e.get("session_id") if kind == "run_resume" else None
+            if session is None:
+                return None
+            return {"session_id": session, "reason": "companion_lost", "cap": None,
+                    "checkpoint": None}
     return None
+
+
+def suspended_session(run: Run) -> str | None:
+    point = resume_point(run)
+    return point["session_id"] if point else None
 
 
 class Daemon:
     def __init__(self, settings: Settings, *, resume: str | None = None,
-                 rcon: RconClient | None = None):
+                 rcon: RconClient | None = None, raise_caps: dict | None = None):
         self.settings = settings
         self.rcon = rcon or RconClient(settings.rcon_host, settings.rcon_port,
                                        settings.rcon_password,
@@ -171,17 +226,38 @@ class Daemon:
                                give_up_s=settings.unreachable_give_up_s)
         self.active: ActiveRun | None = None
         self.resume_run: Run | None = None
+        self.resume_from: dict | None = None
         if resume is not None:
             self.resume_run = Run.open(settings.runs_dir, resume)
-            if suspended_session(self.resume_run) is None:
-                raise ResumeError(f"run {self.resume_run.dir_name} was not suspended (its last "
-                                  "run_end is not 'suspended'); nothing to resume")
+            self.resume_from = resume_point(self.resume_run)
+            if self.resume_from is None:
+                raise ResumeError(f"run {self.resume_run.dir_name} was not suspended or capped "
+                                  "(its last run_end is neither, or no session was playing it); "
+                                  "nothing to resume")
+            self._apply_caps(self.resume_run, raise_caps or {})
         self._startup_done = False
         self._unreachable = False
         self._pending_end: tuple[str, str] | None = None  # (run_id, reason) ap_end to retry
         self._claude_version: str | None = None
         self._claude_version_known = False
         self._tool_defs: list[dict] | None = None
+
+    def _apply_caps(self, run: Run, new: dict) -> None:
+        """Raise (or set, or clear with 0) the run's caps for its resume; refuse a resume that
+        would stop at once on the cap it stopped at."""
+        caps = longrun.run_caps(run)
+        changed = {k: (v or None) for k, v in new.items() if k in longrun.CAP_KEYS}
+        caps.update(changed)
+        cap = (self.resume_from or {}).get("cap") or {}
+        key = cap.get("cap")
+        if self.resume_from and self.resume_from["reason"] == "capped" and key in caps:
+            limit, used = caps.get(key), cap.get("used")
+            if limit is not None and used is not None and used >= limit:
+                raise ResumeError(
+                    f"run {run.dir_name} stopped at its {key} cap ({used} of {cap.get('limit')}); "
+                    f"resume it with a higher cap: {CAP_FLAGS[key]} N (N > {used}), or 0 for none")
+        if changed:
+            run.update_setup(caps=caps)
 
     # -------------------------------------------------------------- main loop
 
@@ -197,7 +273,13 @@ class Daemon:
 
     async def step(self) -> None:
         """One poll and whatever it leads to."""
-        if self.active and self.active.claude and self.active.claude.done:
+        a = self.active
+        if a is not None and not a.suspended and a.isolation:
+            await self._end_run(a, "isolation_refused", problems=a.isolation)
+        elif a is not None and not a.suspended and a.claude is not None and a.guard is not None \
+                and (a.guard.cap_hit or a.guard.check_wall()):
+            await self._cap_run(a)
+        elif a is not None and a.claude is not None and a.claude.done:
             await self._claude_exited()
         try:
             reply = await self.game.poll()
@@ -218,7 +300,7 @@ class Daemon:
         if not self._startup_done:
             self._startup_done = True
             if self.resume_run is not None:
-                await self._resume(state, run_id)
+                await self._resume(state, run_id, reply.get("tick"))
                 return
             if await self._end_stale(state, run_id):
                 return
@@ -245,7 +327,7 @@ class Daemon:
             else:
                 return
         if state == protocol.REQUESTED and run_id:
-            await self._start_run(run_id, reply.get("objective") or "")
+            await self._start_run(run_id, reply.get("objective") or "", reply.get("tick"))
         elif state in (protocol.RUNNING, protocol.TAKE_BACK) and run_id:
             reason = "take_back" if state == protocol.TAKE_BACK else "orphaned"
             log.warning("ending run %s that no Claude of ours is playing (%s)", run_id, reason)
@@ -269,23 +351,25 @@ class Daemon:
         await self._send_end(run_id, reason)
         return True
 
-    async def _resume(self, state: str, run_id: str | None) -> None:
+    async def _resume(self, state: str, run_id: str | None, tick: int | None) -> None:
         run = self.resume_run
-        assert run is not None
+        point = self.resume_from
+        assert run is not None and point is not None
         if state != protocol.RUNNING or run_id != run.run_id:
             raise ResumeError(
                 f"cannot resume {run.dir_name}: the game reports state {state!r} with run "
                 f"{run_id!r}, not the suspended run {run.run_id!r} (the run is resumable only "
                 "while the game is still paused in it)")
-        session = suspended_session(run)
-        log.info("resuming run %s (Claude session %s)", run.dir_name, session)
+        session = point["session_id"]
+        log.info("resuming run %s (Claude session %s, after %s)", run.dir_name, session,
+                 point["reason"])
         active = ActiveRun(run)
         self.active = active
-        await self._launch(active, resume_session=session)
+        await self._launch(active, resume_session=session, tick=tick, resume_from=point)
 
     # -------------------------------------------------------------- starting a run
 
-    async def _start_run(self, run_id: str, objective: str) -> None:
+    async def _start_run(self, run_id: str, objective: str, tick: int | None = None) -> None:
         try:
             # the game's lineage id: kept by the game once set (its saves carry it); a fresh
             # map takes this random proposal (Claude's stored plans are keyed by it)
@@ -298,7 +382,11 @@ class Daemon:
         meta = {"model": self.settings.claude_model,
                 "claude_code_version": await self._get_claude_version(),
                 "prompt_tools_sha256": launcher.prompt_tools_sha256(
-                    prompt, await self._tool_definitions())}
+                    prompt, await self._tool_definitions()),
+                "caps": longrun.caps_from_settings(self.settings),
+                "start_tick": setup.get("tick", tick),
+                "checkpoint_game_min": self.settings.checkpoint_game_min,
+                "checkpoint_techs": list(self.settings.checkpoint_techs)}
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
@@ -309,9 +397,10 @@ class Daemon:
             return
         active = ActiveRun(run)
         self.active = active
-        await self._launch(active, resume_session=None)
+        await self._launch(active, resume_session=None, tick=setup.get("tick", tick))
 
-    async def _launch(self, a: ActiveRun, resume_session: str | None) -> None:
+    async def _launch(self, a: ActiveRun, resume_session: str | None, *, tick: int | None = None,
+                      resume_from: dict | None = None) -> None:
         run, s = a.run, self.settings
         prompt = launcher.render_system_prompt(run.objective)
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
@@ -320,9 +409,18 @@ class Daemon:
         cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
         if any(cwd.iterdir()):
             log.warning("Claude's working dir %s is not empty", cwd)
+        found = launcher.instruction_files(cwd, s.claude_config_dir)
+        if found:
+            problems = [f"instruction files Claude Code could read: {', '.join(found)}"]
+            log.error("run %s refused: %s", run.dir_name, problems[0])
+            run.timeline.record("isolation", ok=False, stage="launch", problems=problems)
+            await self._end_run(a, "isolation_refused", problems=problems)
+            return
+        a.guard = longrun.RunGuard(run, s, tick=tick)
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                                 give_up_s=s.unreachable_give_up_s)
-        server = build_server(tools_game, run, s)
+        server = build_server(tools_game, run, s, guard=a.guard,
+                              gate=lambda: self._isolation_gate(a))
         a.http = McpHttpServer(server)
         try:
             await a.http.start()
@@ -335,10 +433,15 @@ class Daemon:
                 if changed:
                     log.warning("run %s: system prompt or tools changed since the run started",
                                 run.dir_name)
+                point = resume_from or {}
                 run.timeline.record("run_resume", session_id=resume_session,
-                                    prompt_tools_sha256=sha, prompt_tools_changed=changed)
+                                    prompt_tools_sha256=sha, prompt_tools_changed=changed,
+                                    after=point.get("reason"), caps=longrun.run_caps(run),
+                                    usage=a.guard.usage())
+            resume_text = launcher.resume_prompt(**{k: (resume_from or {}).get(k) for k in
+                                                    ("reason", "cap", "checkpoint")})
             argv = launcher.claude_argv(s, config_path, prompt_path, run.objective,
-                                        resume_session)
+                                        resume_session, resume_text)
             a.claude = await launcher.ClaudeProcess.start(
                 argv, launcher.claude_env(s), cwd, run.dir / TRANSCRIPT_FILE,
                 stderr_path=run.dir / STDERR_FILE,
@@ -352,21 +455,46 @@ class Daemon:
         log.info("run %s: Claude Code playing; run dir %s", run.dir_name, run.dir)
 
     def _on_claude_event(self, a: ActiveRun, event: dict) -> None:
-        if event.get("type") == "system" and event.get("subtype") == "init":
+        etype, subtype = event.get("type"), event.get("subtype")
+        if etype == "system" and subtype == "init":
             a.session_id = event.get("session_id") or a.session_id
-            tools = event.get("tools") or []
-            servers = event.get("mcp_servers") or []
+            seen = launcher.init_summary(event)
+            tools, servers = seen["tools"], seen["mcp_servers"]
             a.run.timeline.record(
                 "claude_init", session_id=event.get("session_id"), model=event.get("model"),
-                claude_code_version=event.get("claude_code_version"), tools=tools,
-                mcp_servers=servers, permission_mode=event.get("permissionMode"))
-            not_game = [t for t in tools if not str(t).startswith("mcp__factorio__")]
-            if not_game:
-                log.warning("Claude Code reports tools beyond the game's: %s", not_game)
+                claude_code_version=event.get("claude_code_version"),
+                permission_mode=event.get("permissionMode"), **seen)
+            problems = launcher.isolation_problems(event)
+            a.run.timeline.record("isolation", ok=not problems, stage="init", problems=problems)
+            if problems:
+                log.error("run %s: Claude Code's session is not isolated; refusing the run: %s",
+                          a.run.dir_name, "; ".join(problems))
             if not any(str(t).startswith("mcp__factorio__") for t in tools):
                 log.warning("Claude Code lists no factorio tools (MCP server status: %s)",
                             [(x.get("name"), x.get("status")) for x in servers
                              if isinstance(x, dict)])
+            a.isolation = problems
+            a.init_seen.set()
+        elif etype == "system" and isinstance(subtype, str) and "compact" in subtype:
+            fields = {k: v for k, v in event.items()
+                      if k not in ("type", "message", "content", "summary", "uuid")}
+            a.run.timeline.record("compaction", **fields)
+            log.info("run %s: Claude Code compacted its history", a.run.dir_name)
+        elif etype == "assistant" and a.guard is not None:
+            message = event.get("message")
+            if isinstance(message, dict):
+                a.guard.add_usage(message.get("id"), message.get("usage"))
+
+    async def _isolation_gate(self, a: ActiveRun) -> str | None:
+        """None when the session passed the init check; else why its tool calls are refused."""
+        if a.isolation is None:
+            try:
+                await asyncio.wait_for(a.init_seen.wait(), INIT_WAIT_S)
+            except asyncio.TimeoutError:
+                a.isolation = [f"no init event from Claude Code within {INIT_WAIT_S:g} s"]
+        if a.isolation:
+            return "; ".join(a.isolation)
+        return None
 
     async def _get_claude_version(self) -> str | None:
         if not self._claude_version_known:
@@ -387,30 +515,73 @@ class Daemon:
         assert a is not None and a.claude is not None
         info = await a.claude.wait()
         session = info.session_id or a.session_id
+        if a.guard is not None and a.guard.cap_hit:
+            await self._cap_run(a, exit_info=info)
+            return
         if info.code == 0:
             log.info("run %s: Claude Code finished", a.run.dir_name)
             await self._end_run(a, "claude_finished", exit_info=info)
             return
         await self._stop_http(a)
         a.claude, a.suspended, a.session_id = None, True, session
+        cp = await self._checkpoint(a, "suspended")
         a.run.timeline.record("run_end", reason="suspended", session_id=session,
-                              exit_code=info.code, last_result=info.last_result)
+                              exit_code=info.code, last_result=info.last_result,
+                              checkpoint=cp, **self._usage(a))
         log.warning("run %s: Claude Code exited with code %d; the run is suspended and the game "
                     "stays paused. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
                     a.run.dir_name, info.code, a.run.dir_name)
 
+    async def _cap_run(self, a: ActiveRun, exit_info: launcher.ExitInfo | None = None) -> None:
+        """A cap was reached: stop Claude, save, record run_end "capped"; the game stays paused
+        in the run (resumable with a raised cap)."""
+        assert a.guard is not None
+        cap = a.guard.cap_hit or a.guard.check() or {}
+        if exit_info is None and a.claude is not None:
+            exit_info = await a.claude.kill()
+        await self._stop_http(a)
+        session = (exit_info.session_id if exit_info else None) or a.session_id
+        a.claude, a.suspended, a.session_id = None, True, session
+        cp = await self._checkpoint(a, "cap")
+        a.run.timeline.record("run_end", reason="capped", session_id=session, cap=cap,
+                              checkpoint=cp,
+                              exit_code=exit_info.code if exit_info else None,
+                              last_result=exit_info.last_result if exit_info else None,
+                              **self._usage(a))
+        flag = CAP_FLAGS.get(cap.get("cap"), "--max-tool-calls")
+        log.warning("run %s reached its %s cap (%s of %s); Claude stopped, the game is paused%s. "
+                    "To go on: stop this companion (Ctrl-C), then run `python -m autopilot "
+                    "resume %s %s N` with a higher N. Take back in the game ends the run.",
+                    a.run.dir_name, cap.get("cap"), cap.get("used"), cap.get("limit"),
+                    f" and saved as {cp}" if cp else "", a.run.dir_name, flag)
+
+    async def _checkpoint(self, a: ActiveRun, reason: str) -> str | None:
+        """Save a checkpoint with the daemon's client; its name, or None if it failed."""
+        if a.guard is None:
+            return None
+        entry = await a.guard.checkpoint(self.game, reason)
+        return entry["name"] if entry.get("ok") else None
+
+    @staticmethod
+    def _usage(a: ActiveRun) -> dict:
+        return {"usage": a.guard.usage()} if a.guard is not None else {}
+
     async def _end_run(self, a: ActiveRun, reason: str, *, send_end: bool = True,
-                       exit_info: launcher.ExitInfo | None = None) -> None:
-        """Kill Claude (if running), tell the mod, record run_end, stop the MCP server."""
+                       exit_info: launcher.ExitInfo | None = None, **extra) -> None:
+        """Kill Claude (if running), save (SAVE_AT_END), tell the mod, record run_end, stop the
+        MCP server."""
         if exit_info is None and a.claude is not None:
             exit_info = await a.claude.kill()
         self.active = None
         fields: dict = {"session_id": (exit_info.session_id if exit_info else None)
-                        or a.session_id}
+                        or a.session_id, **extra}
         if exit_info is not None:
             fields.update(exit_code=exit_info.code, last_result=exit_info.last_result,
                           **launcher.verdict(exit_info.last_result))
+        if send_end and reason in SAVE_AT_END:
+            fields["checkpoint"] = await self._checkpoint(a, "run_end")
+        fields.update(self._usage(a))
         if send_end:
             await self._send_end(a.run_id, reason)
         a.run.timeline.record("run_end", reason=reason, **fields)

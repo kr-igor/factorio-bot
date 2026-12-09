@@ -18,7 +18,8 @@ async def step_until(daemon, cond, timeout=10.0):
 
 
 def run_dirs(settings):
-    return sorted(d for d in settings.runs_dir.iterdir() if not d.name.startswith("."))
+    return sorted(d for d in settings.runs_dir.iterdir()
+                  if not d.name.startswith(".") and d.name != "lineages")
 
 
 def ends(run):

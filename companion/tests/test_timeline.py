@@ -29,7 +29,8 @@ def test_unknown_kind_rejected_and_nothing_written(tmp_path):
 
 def test_kinds_are_the_planned_set():
     assert set(KINDS) == {"run_start", "tool_call", "notes", "run_end", "error",
-                          "claude_init", "run_resume", "plan_saved", "plan_deleted"}
+                          "claude_init", "run_resume", "plan_saved", "plan_deleted",
+                          "checkpoint", "notes_snapshot", "summary", "compaction", "isolation"}
 
 
 def test_ts_field_cannot_be_overridden(tmp_path):

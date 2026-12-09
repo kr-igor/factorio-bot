@@ -5,8 +5,14 @@ Every entry has `ts` (ISO 8601, UTC) and `kind`. A `tool_call` carries `tool`, `
 reported when a session started (session id, actual model, Claude Code version, tools);
 `run_resume` marks a suspended run relaunched with `python -m autopilot resume`. `plan_saved` /
 `plan_deleted` record changes to Claude's plan store (name, entries, entities, check; the plan
-itself is in the store and, when given inline, in the tool_call's args). Values JSON can't
-encode are written with str() rather than failing the run.
+itself is in the store and, when given inline, in the tool_call's args). Long runs
+(longrun.py): `checkpoint` (n, name, reason, tick, ok / error, the notebook's text, usage),
+`notes_snapshot` (the notebook every 50 calls), `summary` (calls, wall_s, game_ticks, tokens every
+100 calls), `compaction` (Claude Code compacted its history: the stream's event fields),
+`isolation` (what the session's init event showed and whether it passed; a run that fails it
+ends `isolation_refused`). A tool_call also carries `result_bytes` (its result's JSON size
+before any trimming). Values JSON can't encode are written with str() rather than failing the
+run.
 """
 from __future__ import annotations
 
@@ -17,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
-         "plan_saved", "plan_deleted")
+         "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
+         "isolation")
 
 
 def utc_now_iso() -> str:

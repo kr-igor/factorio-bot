@@ -7,6 +7,12 @@ Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_UNREACHA
 AUTOPILOT_RUNS_DIR,
 AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN, AUTOPILOT_CLAUDE_MODEL (unset: the account's
 default model; set: passed to Claude Code as --model).
+Long runs (longrun.py): AUTOPILOT_MAX_WALL_S, AUTOPILOT_MAX_TOOL_CALLS, AUTOPILOT_MAX_GAME_TICKS
+(the run's caps; unset or 0: no cap; copied into the run's setup.json when it starts, raised on
+resume with `python -m autopilot resume <run> --max-...`), AUTOPILOT_CHECKPOINT_GAME_MIN (game
+minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHECKPOINT_TECHS
+(comma-separated technologies whose research finishing saves a checkpoint; default: the green
+science path, CHECKPOINT_TECHS).
 
 `claude_bin` is the Claude Code executable: a path or name, or (in tests) a list such as
 [sys.executable, "fake_claude.py"]; the launcher puts it in front of the arguments.
@@ -36,6 +42,23 @@ def _read_password_file(path: Path) -> str:
         return ""
 
 
+# Technologies on the way to green science at scale (the plan's research path through
+# automation-2): finishing one saves a checkpoint.
+CHECKPOINT_TECHS = ("automation", "electric-mining-drill", "logistics", "steel-processing",
+                    "logistic-science-pack", "fast-inserter", "automation-2")
+
+
+def _positive(env: Mapping[str, str], key: str, kind: type) -> float | int | None:
+    """A cap from the environment: unset, empty or 0 means no cap; negative is an error."""
+    raw = env.get(key, "").strip()
+    if not raw:
+        return None
+    value = kind(float(raw)) if kind is int else kind(raw)
+    if value < 0:
+        raise ValueError(f"{key} must be >= 0, got {raw}")
+    return value or None
+
+
 @dataclass
 class Settings:
     rcon_host: str = "127.0.0.1"
@@ -51,6 +74,12 @@ class Settings:
     claude_config_dir: Path = None  # type: ignore[assignment]
     claude_bin: str | Sequence[str] = "claude"
     claude_model: str | None = None
+    # Long runs: caps (None: off) and checkpoint saves.
+    max_wall_s: float | None = None
+    max_tool_calls: int | None = None
+    max_game_ticks: int | None = None
+    checkpoint_game_min: float = 30
+    checkpoint_techs: tuple[str, ...] = CHECKPOINT_TECHS
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -76,7 +105,14 @@ class Settings:
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or None,
+            "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),
+            "max_tool_calls": _positive(env, "AUTOPILOT_MAX_TOOL_CALLS", int),
+            "max_game_ticks": _positive(env, "AUTOPILOT_MAX_GAME_TICKS", int),
+            "checkpoint_game_min": float(env.get("AUTOPILOT_CHECKPOINT_GAME_MIN", "30")),
         }
+        techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
+        if techs is not None:
+            kwargs["checkpoint_techs"] = tuple(t.strip() for t in techs.split(",") if t.strip())
         if "AUTOPILOT_RUNS_DIR" in env:
             kwargs["runs_dir"] = Path(env["AUTOPILOT_RUNS_DIR"]).expanduser()
         if "AUTOPILOT_CLAUDE_CONFIG_DIR" in env:

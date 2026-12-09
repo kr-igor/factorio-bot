@@ -123,6 +123,12 @@ def test_setup_reports_seed_mods_and_versions(lua_mod):
     assert out["active_mods"]["claude-autopilot"] == "0.1.0"
     assert out["active_mods"]["base"] == "2.1.25"
     assert len(out["active_mods"]) == 6
+    assert out["game_speed"] == 1 and out["tick"] == 1000
+
+
+def test_setup_reports_the_game_speed(lua_mod):
+    lua_mod.game.speed = 4
+    assert lua_mod.invoke("ap_setup", "{}")["game_speed"] == 4
 
 
 def test_setup_lists_extra_mods():

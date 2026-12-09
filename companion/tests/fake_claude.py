@@ -8,8 +8,11 @@ $FAKE_CLAUDE_SCENARIO:
      "ignore_sigterm": false, "connect": true}
 
 connects to the `factorio` server in the --mcp-config file it was given (streamable HTTP, the MCP
-client library), lists its tools, prints a stream-json init event (tools as mcp__factorio__*),
-performs the steps (printing each tool result as a stream-json event), prints a result event and
+client library), lists its tools, prints a stream-json init event (tools as mcp__factorio__*, and
+the fields Claude Code 2.1.340's init carries about skills, plugins, slash commands, agents and
+memory as a well-isolated session shows them; scenario "init" overrides any of them), performs
+the steps (printing an assistant event with token usage and each tool result as stream-json
+events; a {"compact": true} step prints a compact_boundary event), prints a result event and
 exits with exit_code. A step's args may hold {"$ref": "<i>.<key>.<key>..."}: the value at that path
 in the i-th call's result (0-based; list indexes are numbers), e.g. a unit_number built earlier.
 Each invocation appends one JSON line (argv, cwd, selected env, results) to $FAKE_CLAUDE_RECORD,
@@ -58,6 +61,20 @@ def arg_after(argv: list[str], flag: str) -> str | None:
     return argv[argv.index(flag) + 1] if flag in argv else None
 
 
+# Claude Code's own plugins, as a real 2.1.340 init event lists them (allowed by the isolation
+# check); everything else in a clean init is empty.
+BUILTIN_PLUGINS = [{"name": n, "path": "builtin", "source": f"{n}@builtin"}
+                   for n in ("cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy")]
+
+
+def init_event(session: str, tools: list[str], servers: list[dict], overrides: dict) -> dict:
+    return {"type": "system", "subtype": "init", "session_id": session, "model": "fake-model",
+            "claude_code_version": "9.9.9", "tools": tools, "mcp_servers": servers,
+            "skills": [], "slash_commands": [], "plugins": BUILTIN_PLUGINS,
+            "agents": ["general-purpose"], "memory_paths": {}, "additional_directories": [],
+            "output_style": "default", **overrides}
+
+
 async def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
         print("9.9.9 (Claude Code)")
@@ -80,22 +97,29 @@ async def main(argv: list[str]) -> int:
             url = json.load(f)["mcpServers"]["factorio"]["url"]
         async with Client(url) as client:
             tools = [t.name for t in (await client.list_tools()).tools]
-            emit({"type": "system", "subtype": "init", "session_id": session,
-                  "model": "fake-model", "claude_code_version": "9.9.9",
-                  "tools": [f"mcp__factorio__{t}" for t in tools],
-                  "mcp_servers": [{"name": "factorio", "status": "connected"}]})
-            for step in scenario.get("steps", []):
+            emit(init_event(session, [f"mcp__factorio__{t}" for t in tools],
+                            [{"name": "factorio", "status": "connected"}],
+                            scenario.get("init", {})))
+            for i, step in enumerate(scenario.get("steps", [])):
                 if "sleep" in step:
                     await asyncio.sleep(step["sleep"])
                     continue
+                if step.get("compact"):
+                    emit({"type": "system", "subtype": "compact_boundary", "session_id": session,
+                          "compact_metadata": {"trigger": "auto", "pre_tokens": 150000}})
+                    continue
+                emit({"type": "assistant", "session_id": session,
+                      "message": {"id": f"msg-{session}-{i}", "content": [
+                          {"type": "tool_use", "name": f"mcp__factorio__{step['call']}"}],
+                          "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000 + i,
+                                    "output_tokens": 20}}})
                 r = await client.call_tool(step["call"], resolve(step.get("args", {}), results))
                 text = r.content[0].text
                 results.append(json.loads(text))
                 emit({"type": "user", "session_id": session,
                       "message": {"content": [{"type": "tool_result", "content": text}]}})
     else:
-        emit({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model",
-              "claude_code_version": "9.9.9", "tools": [], "mcp_servers": []})
+        emit(init_event(session, [], [], scenario.get("init", {})))
         for step in scenario.get("steps", []):
             if "sleep" in step:
                 await asyncio.sleep(step["sleep"])

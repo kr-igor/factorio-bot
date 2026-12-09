@@ -13,6 +13,18 @@ server has no player.
 
 - every scenario: dev_chart charts ~200 tiles around spawn and follows the test character (the
   server charts nothing by itself; Claude sees only charted chunks).
+- caps (every scenario): --max-wall-s, --max-calls, --max-game-min are the companion's own run
+  caps (AUTOPILOT_MAX_WALL_S / _MAX_TOOL_CALLS / _MAX_GAME_TICKS): at a cap the companion stops
+  Claude, saves a checkpoint and leaves the run capped and resumable; the script presses the
+  take-back key only if the run is still going 300 s past --max-wall-s.
+- --resume <run>: resume a capped or suspended run (the harness still running, paused in it) with
+  the caps given (the run's totals, all sessions together): `python -m autopilot resume`.
+- --from-save <name>: start the harness from a checkpoint the companion saved
+  (`harness.py start --save`, a copy of <server write-data>/saves/<name>.zip; the harness must be
+  stopped first), then take over as usual: the run continues that game's lineage (its notes and
+  stored plans).
+- --speed N: game.speed for the test server (dev_speed, 0.25..4; decided 2026-12-08: up to 4x on
+  the test server, never on the player's client); ap_setup records it in the run's setup.
 - chop: the test character is first moved (dev_teleport, set-up only) to ~15 tiles west of the
   nearest tree, so a default `scan` sees it. Objective "Walk to the nearest tree and chop it down".
   Capped: past --max-wall-s or --max-calls tool calls the script presses the take-back key.
@@ -83,9 +95,10 @@ def dist(a: dict, b: dict) -> float:
 
 
 class Daemon:
-    """`python -m autopilot` as a subprocess, stopped by its own PID (SIGTERM)."""
+    """`python -m autopilot [args]` as a subprocess, stopped by its own PID (SIGTERM)."""
 
-    def __init__(self, h: Harness, log_path: Path, claude_bin: str | None, extra_env: dict):
+    def __init__(self, h: Harness, log_path: Path, claude_bin: str | None, extra_env: dict,
+                 args: list[str] | None = None):
         env = dict(os.environ)
         env.update({"FACTORIO_RCON_PORT": str(RCON_PORT),
                     "FACTORIO_RCON_PASSWORD": h._password(),
@@ -94,7 +107,8 @@ class Daemon:
             env["AUTOPILOT_CLAUDE_BIN"] = claude_bin
         self.log_path = log_path
         out = open(log_path, "w")
-        self.proc = subprocess.Popen([sys.executable, "-m", "autopilot"], cwd=COMPANION, env=env,
+        self.proc = subprocess.Popen([sys.executable, "-m", "autopilot", *(args or [])],
+                                     cwd=COMPANION, env=env,
                                      stdout=out, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True)
         out.close()
@@ -219,29 +233,68 @@ def fake_claude_bin() -> str:
 
 # ------------------------------------------------------------------ main
 
-def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
+def cap_env(max_wall_s: float, max_calls: int, max_game_min: float | None) -> dict:
+    env = {"AUTOPILOT_MAX_WALL_S": str(max_wall_s), "AUTOPILOT_MAX_TOOL_CALLS": str(max_calls)}
+    if max_game_min is not None:
+        env["AUTOPILOT_MAX_GAME_TICKS"] = str(int(max_game_min * 3600))
+    return env
+
+
+def resume_args(run: str, max_wall_s: float, max_calls: int,
+                max_game_min: float | None) -> list[str]:
+    args = ["resume", run, "--max-wall-s", str(max_wall_s), "--max-tool-calls", str(max_calls)]
+    if max_game_min is not None:
+        args += ["--max-game-min", str(max_game_min)]
+    return args
+
+
+STOPPED_ENDS = ("capped", "suspended")  # the run stays in the game, paused, resumable
+EMERGENCY_AFTER_S = 300  # past --max-wall-s with the run still going: press take back
+
+
+def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | None = None,
+        resume: str | None = None, from_save: str | None = None,
+        speed: float | None = None) -> dict:
     h = Harness()
     E2E_DIR.mkdir(parents=True, exist_ok=True)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     started_harness = False
-    if h._alive_pid("server") is None:
+    if from_save is not None:
+        if resume is not None:
+            raise RuntimeError("--from-save starts a new run; --resume continues one")
+        if h._alive_pid("server") is not None:
+            raise RuntimeError("--from-save starts the harness from the save: stop it first "
+                               "(harness.py stop)")
+        h.start(fresh_map=False, save=from_save)
+        started_harness = True
+    elif h._alive_pid("server") is None:
+        if resume is not None:
+            raise RuntimeError("--resume needs the harness still running, paused in that run")
         h.start(fresh_map=True)
         started_harness = True
-    summary: dict = {"scenario": scenario}
+    summary: dict = {"scenario": scenario, "caps": {"max_wall_s": max_wall_s,
+                                                    "max_calls": max_calls,
+                                                    "max_game_min": max_game_min},
+                     "resume": resume, "from_save": from_save}
     daemon = None
     try:
         p = poll(h)
-        if p["state"] != "idle":
+        if p["state"] != "idle" and resume is None:
             h.rcon("ap_end", {"run_id": p["run_id"], "reason": "e2e_cleanup"})
-        extra_env: dict = {}
+        extra_env: dict = {} if resume is not None else cap_env(max_wall_s, max_calls,
+                                                                  max_game_min)
+        if speed is not None:
+            summary["speed"] = h.rcon("dev_speed", {"speed": speed})
         summary["chart"] = chart_like_a_client(h)
+        # a resumed run, or one from a checkpoint save, keeps the world as it is
+        fresh = resume is None and from_save is None
         if scenario == "chop":
             objective = CHOP_OBJECTIVE
-            summary["setup"] = setup_chop(h)
+            summary["setup"] = setup_chop(h) if fresh else None
             claude_bin = None  # the real `claude`
         elif scenario == "iron":
             objective = IRON_OBJECTIVE
-            summary["setup"] = setup_iron(h)
+            summary["setup"] = setup_iron(h) if fresh else None
             claude_bin = None
         else:
             objective = "e2e: take back mid-walk"
@@ -251,26 +304,43 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
             claude_bin = fake_claude_bin()
         wood0 = h.rcon("dev_state", {}).get("wood", 0)
 
-        daemon = Daemon(h, E2E_DIR / f"daemon-{scenario}.log", claude_bin, extra_env)
-        daemon.wait_polling()
-        t0 = time.monotonic()
-        r = h.rcon("dev_take_over", {"objective": objective})
-        if not r.get("ok"):
-            raise RuntimeError(f"dev_take_over failed: {r}")
-        run_id = r["run_id"]
+        if resume is not None:
+            run_dir = RUNS_DIR / resume
+            if not (run_dir / "setup.json").is_file():
+                found = sorted(RUNS_DIR.glob(f"*-{resume}"))
+                if not found:
+                    raise RuntimeError(f"no run {resume} under {RUNS_DIR}")
+                run_dir = found[-1]
+            timeline = run_dir / "timeline.jsonl"
+            n0 = len(read_jsonl(timeline))
+            daemon = Daemon(h, E2E_DIR / f"daemon-{scenario}.log", claude_bin, extra_env,
+                            resume_args(run_dir.name, max_wall_s, max_calls, max_game_min))
+            daemon.wait_polling()
+            t0 = time.monotonic()
+            run_id = json.loads((run_dir / "setup.json").read_text())["run_id"]
+            objective = json.loads((run_dir / "setup.json").read_text())["objective"]
+        else:
+            daemon = Daemon(h, E2E_DIR / f"daemon-{scenario}.log", claude_bin, extra_env)
+            daemon.wait_polling()
+            t0 = time.monotonic()
+            r = h.rcon("dev_take_over", {"objective": objective})
+            if not r.get("ok"):
+                raise RuntimeError(f"dev_take_over failed: {r}")
+            run_id = r["run_id"]
+            run_dir = find_run_dir(run_id)
+            timeline = run_dir / "timeline.jsonl"
+            n0 = 0
         tick0 = poll(h)["tick"]
-        run_dir = find_run_dir(run_id)
-        timeline = run_dir / "timeline.jsonl"
         summary.update(run_id=run_id, run_dir=str(run_dir), objective=objective)
 
         pressed, capped = None, None
         end_entry = None
         while True:
-            entries = read_jsonl(timeline)
+            entries = read_jsonl(timeline)[n0:]
             calls = [e for e in entries if e.get("kind") == "tool_call"]
-            end_entry = next((e for e in entries if e.get("kind") == "run_end"), None)
+            end_entry = next((e for e in reversed(entries) if e.get("kind") == "run_end"), None)
             p = poll(h)
-            if end_entry and p["state"] == "idle":
+            if end_entry and (p["state"] == "idle" or end_entry.get("reason") in STOPPED_ENDS):
                 break
             wall = time.monotonic() - t0
             if pressed is None and p["state"] == "running":
@@ -281,11 +351,11 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
                     pressed = {"at_wall_s": round(time.monotonic() - t0, 1),
                                "state": h.rcon("dev_state", {})}
                     h.rcon("dev_press_input", {})
-                elif wall > max_wall_s or len(calls) > max_calls:
-                    capped = {"wall_s": round(wall, 1), "tool_calls": len(calls)}
-                    pressed = {"at_wall_s": round(wall, 1), "cap": True}
+                elif wall > max_wall_s + EMERGENCY_AFTER_S:
+                    # the companion's own caps should have stopped it long ago
+                    pressed = {"at_wall_s": round(wall, 1), "cap": True, "emergency": True}
                     h.rcon("dev_press_input", {})
-            if wall > max_wall_s + 120:
+            if wall > max_wall_s + EMERGENCY_AFTER_S + 120:
                 raise RuntimeError(f"run did not end {wall:.0f}s after take over\n{daemon.log()}")
             if daemon.proc.poll() is not None:
                 raise RuntimeError(f"daemon exited mid-run:\n{daemon.log()}")
@@ -297,9 +367,14 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
             pressed["after"] = {"position": after["position"],
                                 "walking": after["walking_state"].get("walking")}
 
-        entries = read_jsonl(timeline)
+        if pressed and pressed.get("emergency"):
+            capped = {"emergency_take_back": pressed}
+        entries = read_jsonl(timeline)[n0:]
         calls = [e for e in entries if e.get("kind") == "tool_call"]
-        init = next((e for e in entries if e.get("kind") == "claude_init"), {})
+        init = next((e for e in reversed(entries) if e.get("kind") == "claude_init"), {})
+        isolation = next((e for e in reversed(entries) if e.get("kind") == "isolation"), {})
+        if end_entry.get("reason") == "capped":
+            capped = {"cap": end_entry.get("cap"), "checkpoint": end_entry.get("checkpoint")}
         setup = json.loads((run_dir / "setup.json").read_text())
         mines = [c for c in calls if c.get("tool") == "mine"
                  and (c.get("result") or {}).get("status") == "finished"]
@@ -318,13 +393,22 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
                          "tools": init.get("tools"),
                          "mcp_servers": [(s.get("name"), s.get("status"))
                                          for s in init.get("mcp_servers") or []],
-                         "permission_mode": init.get("permission_mode")},
+                         "permission_mode": init.get("permission_mode"),
+                         "skills": init.get("skills"), "slash_commands": init.get("slash_commands"),
+                         "plugins": [x.get("source") if isinstance(x, dict) else x
+                                     for x in init.get("plugins") or []],
+                         "memory_paths": sorted((init.get("memory_paths") or {}).keys())},
+            isolation={"ok": isolation.get("ok"), "problems": isolation.get("problems")},
+            checkpoints=[{k: c.get(k) for k in ("n", "name", "reason", "tick", "ok")}
+                         for c in entries if c.get("kind") == "checkpoint"],
+            game_speed=setup.get("game_speed"),
             tool_calls=[summarise_call(c) for c in calls],
             run_end={k: end_entry.get(k) for k in ("reason", "exit_code", "objective_complete",
                                                   "gave_up")},
             final_message_starts_with=((end_entry.get("last_result") or "")[:20] or None),
             transcript=transcript_counts(run_dir / "transcript.jsonl"),
             setup_seed=setup.get("seed"), extra_mods=setup.get("extra_mods"),
+            lineage_id=setup.get("lineage_id"),
             wood_gained=after.get("wood", 0) - wood0, take_back=pressed, capped=capped,
             final_poll={"state": p_end["state"], "paused": p_end["paused"]})
 
@@ -333,11 +417,17 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
         checks = {
             "init_tools_only_factorio": bool(init.get("tools")) and all(
                 str(t).startswith("mcp__factorio__") for t in init["tools"]),
+            "isolation_ok": isolation.get("ok") is True,
             "every_action_has_why": all(isinstance(c.get("why"), str) and c["why"].strip()
                                         for c in actions),
             "seed_matches": setup.get("seed") == MAP_SEED,
-            "back_to_idle_unpaused": p_end["state"] == "idle" and p_end["paused"] is False,
         }
+        if end_entry.get("reason") in STOPPED_ENDS:
+            checks["stopped_paused_in_the_run"] = (p_end["state"] == "running"
+                                                   and p_end["paused"] is True)
+        else:
+            checks["back_to_idle_unpaused"] = (p_end["state"] == "idle"
+                                               and p_end["paused"] is False)
         if scenario == "iron":
             iron = h.rcon("dev_iron_check", {})
             by_tool: dict = {}
@@ -387,6 +477,11 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
             log = daemon.log()
             summary["daemon_warnings"] = [ln.split(": ", 1)[-1] for ln in log.splitlines()
                                           if " WARNING " in ln or " ERROR " in ln]
+        if speed is not None and h._alive_pid("server") is not None:
+            try:
+                h.rcon("dev_speed", {"speed": 1})
+            except Exception:  # noqa: BLE001 - best effort while tearing down
+                pass
         if started_harness:
             h.stop()
 
@@ -394,10 +489,23 @@ def run(scenario: str, max_wall_s: float, max_calls: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("scenario", choices=["chop", "take_back", "iron"])
-    ap.add_argument("--max-wall-s", type=float, default=600)
-    ap.add_argument("--max-calls", type=int, default=40)
+    ap.add_argument("--max-wall-s", type=float, default=600,
+                    help="the run's wall-time cap (companion), all sessions together")
+    ap.add_argument("--max-calls", type=int, default=40,
+                    help="the run's tool-call cap (companion), all sessions together")
+    ap.add_argument("--max-game-min", type=float, default=None,
+                    help="the run's game-time cap in game minutes from its start (companion)")
+    ap.add_argument("--resume", metavar="RUN",
+                    help="resume this capped or suspended run (harness running, paused in it)")
+    ap.add_argument("--from-save", metavar="NAME",
+                    help="start the harness from this checkpoint save (harness stopped)")
+    ap.add_argument("--speed", type=float, default=None,
+                    help="game.speed on the test server (dev_speed, at most 4)")
     a = ap.parse_args(argv)
-    summary = run(a.scenario, a.max_wall_s, a.max_calls)
+    if a.speed is not None and not 0.25 <= a.speed <= 4:
+        ap.error("--speed must be 0.25..4")
+    summary = run(a.scenario, a.max_wall_s, a.max_calls, a.max_game_min, a.resume,
+                  a.from_save, a.speed)
     out = E2E_DIR / f"{a.scenario}-summary.json"
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     if a.scenario == "iron":  # hundreds of calls: print the totals, the full list is in the file

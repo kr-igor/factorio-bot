@@ -12,6 +12,14 @@ a power network short of power, pollution reaching an enemy spawner, the player'
 from the mod with every ap_status the tools send; whatever has arrived since
 the last tool result is attached to the next result of any tool as `game_events`
 ({"events": [...], "dropped"?: n}), so Claude sees them without asking.
+
+Long runs (longrun.py; the daemon passes a RunGuard and an isolation gate): before a tool runs,
+the session must have passed the isolation check (else `isolation_refused`) and no cap may be
+reached (else `cap_reached`, the call not run). After it: the call is counted, and a checkpoint
+save, a notes snapshot or a run summary is made when one is due. Every result is kept under a
+size (RESULT_LIMIT: 12 KB, 48 KB for the tools that return a plan): past it the longest lists
+are shortened from the end, and `trimmed` says which and how long they were; the tool_call entry
+records `result_bytes` (the size before trimming).
 """
 from __future__ import annotations
 
@@ -70,7 +78,7 @@ ENTITY_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PROTOTYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 MAX_CRAFT_COUNT = 10000
 MAX_MINE_COUNT = 10000
-MAX_NOTES_CHARS = 20000
+MAX_NOTES_BYTES = 16384  # the notebook, as UTF-8
 MAX_TRANSFER_COUNT = 1000000
 TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "any")
 DIRECTIONS = ("north", "east", "south", "west")
@@ -100,6 +108,11 @@ UG_TYPES = ("input", "output")  # an underground belt's end
 MCP_TOOL_TIMEOUT_S = 600
 TIMEOUT_MARGIN_S = 60
 RESULT_KEYS = ("status", "reason", "report", "events", "tick")
+# Any tool result is kept under this many bytes of JSON (the ~8 KB rule, with room for the game
+# events attached to it); the tools that return a whole plan (up to 300 entries) get more.
+RESULT_LIMIT = 12000
+PLAN_RESULT_LIMIT = 48000
+PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "plan_show")
 
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
@@ -344,10 +357,13 @@ def _wait_condition(u: Any) -> dict[str, Any]:
 
 
 class FactorioServer(MCPServer):
-    def __init__(self, game: GameClient, run: Run, settings: Settings):
+    def __init__(self, game: GameClient, run: Run, settings: Settings, *, guard=None,
+                 gate: Callable[[], Awaitable[str | None]] | None = None):
         self.game = game
         self.run_record = run  # not self.run: MCPServer.run() is the transport runner
         self.app_settings = settings
+        self.guard = guard  # longrun.RunGuard: caps, checkpoints (None: no long-run bookkeeping)
+        self.gate = gate  # the session's isolation verdict (None: not checked)
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
@@ -396,6 +412,13 @@ class FactorioServer(MCPServer):
         args = arguments if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
         try:
+            if self.gate is not None:
+                refused = await self.gate()
+                if refused:
+                    raise ArgError("isolation_refused",
+                                   f"this Claude Code session is not isolated: {refused}")
+            if self.guard is not None and self.guard.check():
+                raise _CapReached()
             if not isinstance(arguments, dict):
                 raise ArgError("bad_args", "arguments must be an object")
             unknown = sorted(set(args) - self._allowed[name])
@@ -406,6 +429,8 @@ class FactorioServer(MCPServer):
             if name in ACTION_TOOLS:
                 _check_why(args)
             result = await self._handlers[name](args)
+        except _CapReached:
+            result = self.guard.cap_result()
         except ArgError as e:
             result = error_result(e.reason, e.detail)
         except GameError as e:
@@ -419,11 +444,33 @@ class FactorioServer(MCPServer):
         if events is not None:
             result["game_events"] = events
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
+        size = len(dumps(result))
+        limit = PLAN_RESULT_LIMIT if name in PLAN_RESULT_TOOLS else RESULT_LIMIT
+        if size > limit:
+            result = _trim(result, limit)
         self.run_record.timeline.record(
             "tool_call", tool=name, args=arguments, why=why, result=result,
             tick_before=tick_before, tick_after=tick_after,
-            duration_s=round(time.monotonic() - t0, 3))
+            duration_s=round(time.monotonic() - t0, 3), result_bytes=size)
+        if self.guard is not None:
+            await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
+                                   result)
         return result
+
+    async def _after_call(self, tick: int | None, result: dict) -> None:
+        """Count the call; save a checkpoint (not past a cap: the daemon saves then), snapshot
+        the notes, summarise when due."""
+        capped = result.get("status") == "cap_reached"
+        for what, reason in self.guard.after_call(tick, result):
+            try:
+                if what == "checkpoint" and not capped:
+                    await self.guard.checkpoint(self.game, reason)
+                elif what == "notes":
+                    self.guard.record_notes()
+                elif what == "summary":
+                    self.guard.record_summary()
+            except Exception:  # noqa: BLE001 - bookkeeping must not fail the call
+                log.exception("long-run bookkeeping (%s) failed", what)
 
     # -------------------------------------------------------------- handlers (args checked)
 
@@ -1544,11 +1591,50 @@ class FactorioServer(MCPServer):
         text = args.get("text")
         if not isinstance(text, str):
             raise ArgError("bad_args", f"text must be a string, got {text!r}")
-        if len(text) > MAX_NOTES_CHARS:
-            raise ArgError("bad_args", f"the notebook holds at most {MAX_NOTES_CHARS} characters, "
-                           f"got {len(text)}: keep it short")
+        size = len(text.encode("utf-8"))
+        if size > MAX_NOTES_BYTES:
+            raise ArgError("notes_too_long",
+                           f"the notebook holds at most {MAX_NOTES_BYTES} bytes (UTF-8), got "
+                           f"{size}; nothing was written. Condense it: keep what is still true "
+                           "and needed (sites, modules and their plan names, what is next), drop "
+                           "history, and write it again.")
         self.run_record.notes_write(text)
-        return {"status": "ok", "chars": len(text)}
+        return {"status": "ok", "chars": len(text), "bytes": size}
+
+
+class _CapReached(Exception):
+    pass
+
+
+def _lists_in(v: Any, path: str = "", depth: int = 0):
+    """(path, parent, key, list) for every list in a result, a few levels deep."""
+    if depth > 4:
+        return
+    items = v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ()
+    for k, x in items:
+        p = f"{path}.{k}" if path else str(k)
+        if isinstance(x, list):
+            yield p, v, k, x
+        if isinstance(x, (dict, list)):
+            yield from _lists_in(x, p, depth + 1)
+
+
+def _trim(result: dict, limit: int) -> dict:
+    """Shorten the biggest lists of a result from the end until its JSON fits `limit`;
+    `trimmed` lists each shortened list's path and original length. The status and reason
+    stay; if nothing is left to cut, the result is replaced by its status, reason and a note."""
+    trimmed: dict[str, int] = {}
+    while len(dumps(result)) > limit:
+        found = [(len(dumps(x)), p, x) for p, _, _, x in _lists_in(result) if x]
+        if not found:
+            return {k: result.get(k) for k in ("status", "reason") if k in result} | {
+                "trimmed": trimmed or "result too large", "detail": "the result was too large "
+                "to return; ask for less (a smaller area, a page)"}
+        _, path, biggest = max(found, key=lambda f: f[0])
+        trimmed.setdefault(path, len(biggest))
+        del biggest[max(1, len(biggest) * 3 // 4) if len(biggest) > 1 else 0:]
+        result["trimmed"] = {p: f"{n} items, cut to fit" for p, n in trimmed.items()}
+    return result
 
 
 def _capped_map(m: dict, cap: int = plans.LIST_CAP) -> dict:
@@ -2108,11 +2194,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("cancel", {"why": why}))
 
     async def notes_read() -> str:
-        """Read your notebook for this run."""
+        """Read your notebook (it carries over within this game, including runs continued from
+        its saves)."""
         return dumps(await server.dispatch("notes_read", {}))
 
     async def notes_write(text: Annotated[str, Field(
-            description="The whole notebook (replaces it), at most 20000 characters.")]) -> str:
+            description="The whole notebook (replaces it), at most 16384 bytes.")]) -> str:
         """Replace your notebook: plan, positions of resources and buildings (unit_numbers),
         what worked, what is next. Long runs lose old context: keep what matters here."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
@@ -2404,7 +2491,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             notes_read, notes_write]
 
 
-def build_server(game: GameClient, run: Run, settings: Settings) -> FactorioServer:
+def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
+                 gate: Callable[[], Awaitable[str | None]] | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
     if settings.action_cap_s + settings.unreachable_give_up_s > budget:
@@ -2412,4 +2500,4 @@ def build_server(game: GameClient, run: Run, settings: Settings) -> FactorioServ
             f"action_cap_s ({settings.action_cap_s:g}) + unreachable_give_up_s "
             f"({settings.unreachable_give_up_s:g}) must stay under {budget} s so a tool call "
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
-    return FactorioServer(game, run, settings)
+    return FactorioServer(game, run, settings, guard=guard, gate=gate)

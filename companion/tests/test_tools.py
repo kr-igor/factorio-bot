@@ -1255,11 +1255,13 @@ async def test_why_is_not_an_argument_of_observations(tools, fake_game, name):
 
 
 async def test_notes_write_too_long_is_refused(tools, run):
-    r = await tools.call("notes_write", {"text": "x" * 20001})
-    assert r["reason"] == "bad_args"
+    r = await tools.call("notes_write", {"text": "x" * 16385})
+    assert r["reason"] == "notes_too_long" and "Condense" in r["detail"]
     assert run.notes_read() == ""
-    r = await tools.call("notes_write", {"text": "x" * 20000})
-    assert r == {"status": "ok", "chars": 20000}
+    r = await tools.call("notes_write", {"text": "é" * 8193})  # 16386 bytes in UTF-8
+    assert r["reason"] == "notes_too_long" and run.notes_read() == ""
+    r = await tools.call("notes_write", {"text": "x" * 16384})
+    assert r == {"status": "ok", "chars": 16384, "bytes": 16384}
 
 
 @pytest.mark.parametrize("args", [

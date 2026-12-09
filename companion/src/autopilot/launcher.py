@@ -4,7 +4,25 @@ The argv and environment follow the "Launcher command" block in
 docs/superpowers/specs/2026-12-08-assumption-check-results.md: own config dir, strict MCP config
 with only the companion's `factorio` server, every built-in tool off, the game tools
 pre-approved, no slash commands, no setting sources, our own system prompt file, and
-ANTHROPIC_API_KEY removed so the session runs on the player's plan login. Never `--bare`.
+ANTHROPIC_API_KEY removed so the session runs on the player's plan login. Never `--bare` (it
+reads no OAuth login). Auto memory, CLAUDE.md files and bundled skills are switched off through
+the environment (ISOLATION_ENV), auto memory also through a flag setting (FLAG_SETTINGS).
+
+Isolation (player's rule: Claude's own notes and plans only, scoped to one game; nothing from
+other games, the repo, the account or the people running it). The shared config dir holds the
+account's synced skills and plugin marketplaces, so each session proves they are absent:
+`instruction_files` lists CLAUDE.md-like files Claude Code could read from the working
+directory, its parents or the config dir (checked before launch), and `isolation_problems` reads
+the stream's init event: only `mcp__factorio__*` tools, only the `factorio` MCP server, no
+skills, no slash commands, no plugin but Claude Code's own built-in ones, no memory paths, no
+additional directories, the default output style. A run that fails either check is refused.
+
+Claude Code's built-in plugins (`<name>@builtin`, path "builtin": telemetry, privacy, verbs,
+agents-md, plugin-authoring on 2.1.339-340) ship inside the binary and are listed by every
+session; no launch flag short of `--bare` turns them off (`--safe-mode` keeps them too, per
+`claude --help`). They add no tools, skills or commands here (the init event shows none), so
+they are allowed and recorded; any other plugin (a marketplace's, the account's, a
+`--plugin-dir`) refuses the run.
 
 Claude runs in an empty working directory per run; the MCP config and system prompt files live
 in the run directory, outside it. Its stream-json output is copied line by line to
@@ -37,6 +55,19 @@ REMOVED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # environment. When the companion is started from a shell inside Claude Code, these carry that
 # session's id, messaging socket and settings, which must not reach the game's Claude.
 INHERITED_CLAUDE_PREFIXES = ("CLAUDECODE", "CLAUDE_")
+# Set in Claude's environment (after the CLAUDE_* variables inherited from the companion's own
+# are removed): names read from `claude` 2.1.340 itself (its help texts and settings messages).
+ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                 "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"}
+# Files Claude Code reads as instructions from the working directory and each of its parents.
+INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md",
+                     ".claude/rules")
+# ... and from its config dir (the user-level ones).
+CONFIG_INSTRUCTION_FILES = ("CLAUDE.md", "rules", "agents", "commands", "output-styles")
+# The same for auto memory as a flag setting (applies with --setting-sources ""; a key Claude
+# Code does not know is ignored in print mode).
+FLAG_SETTINGS = '{"autoMemoryEnabled":false}'
+GAME_TOOL_PREFIX = "mcp__factorio__"
 DISALLOWED_TOOLS = "Agent,Task,Skill"
 ALLOWED_TOOLS = "mcp__factorio__*"
 KILL_GRACE_S = 3.0
@@ -65,6 +96,24 @@ def first_prompt(objective: str) -> str:
 RESUME_PROMPT = ("You were interrupted and have been restarted. The game is still paused where you "
                  "left it. Read your notes (notes_read), observe (observe_self), and carry on "
                  "with the objective.")
+CAP_NAMES = {"max_wall_s": "wall-time", "max_tool_calls": "tool-call",
+             "max_game_ticks": "game-time"}
+
+
+def resume_prompt(reason: str | None = None, cap: dict | None = None,
+                  checkpoint: str | None = None) -> str:
+    """The first message of a resumed session: why it stopped (a cap, with the checkpoint it was
+    saved as) or RESUME_PROMPT after a crash."""
+    if reason != "capped":
+        if checkpoint:
+            return (RESUME_PROMPT[:-1] + f" (it was saved as {checkpoint} when you stopped).")
+        return RESUME_PROMPT
+    what = CAP_NAMES.get((cap or {}).get("cap"), "a")
+    saved = f" and saved as {checkpoint}" if checkpoint else ""
+    return (f"Your run stopped at its {what} cap (used {(cap or {}).get('used')} of "
+            f"{(cap or {}).get('limit')}); the cap has been raised and you have been restarted. "
+            f"The game is still paused where you left it{saved}. Read your notes (notes_read), "
+            "observe (observe_self), and carry on with the objective.")
 
 
 def mcp_config(url: str) -> dict:
@@ -96,8 +145,9 @@ def claude_command(settings: Settings) -> list[str]:
 
 
 def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: Path,
-                objective: str, resume_session: str | None) -> list[str]:
-    prompt = RESUME_PROMPT if resume_session else first_prompt(objective)
+                objective: str, resume_session: str | None,
+                resume_text: str | None = None) -> list[str]:
+    prompt = (resume_text or RESUME_PROMPT) if resume_session else first_prompt(objective)
     argv = [*claude_command(settings), "-p", prompt,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", str(mcp_config_path),
@@ -106,6 +156,7 @@ def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: P
             "--disallowedTools", DISALLOWED_TOOLS,
             "--disable-slash-commands",
             "--setting-sources", "",
+            "--settings", FLAG_SETTINGS,
             "--system-prompt-file", str(system_prompt_path)]
     if settings.claude_model:
         argv += ["--model", settings.claude_model]
@@ -119,7 +170,84 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
            if k not in REMOVED_ENV and not k.startswith(INHERITED_CLAUDE_PREFIXES)}
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
+    env.update(ISOLATION_ENV)
     return env
+
+
+# ------------------------------------------------------------------ isolation checks
+
+def instruction_files(cwd: Path, config_dir: Path) -> list[str]:
+    """CLAUDE.md-like files (and user-level rules, agents, commands, output styles) a session
+    started in `cwd` with `config_dir` could read; each one found is a reason to refuse."""
+    found = []
+    d = Path(cwd).resolve()
+    for folder in (d, *d.parents):
+        for name in INSTRUCTION_FILES:
+            if (folder / name).exists():
+                found.append(str(folder / name))
+    for name in CONFIG_INSTRUCTION_FILES:
+        if (Path(config_dir) / name).exists():
+            found.append(str(Path(config_dir) / name))
+    return found
+
+
+def _names(items: Any) -> list[str]:
+    out = []
+    for x in items if isinstance(items, list) else []:
+        out.append(str(x.get("name") or x.get("source") or x) if isinstance(x, dict) else str(x))
+    return out
+
+
+def builtin_plugin(p: Any) -> bool:
+    """A plugin that ships inside Claude Code (`<name>@builtin`, path "builtin")."""
+    return (isinstance(p, dict) and p.get("path") == "builtin"
+            and str(p.get("source", "")).endswith("@builtin"))
+
+
+def isolation_problems(init: dict) -> list[str]:
+    """What in a stream-json init event breaks the isolation rule (empty: none)."""
+    problems = []
+    tools = init.get("tools")
+    if not isinstance(tools, list):
+        problems.append("the init event lists no tools field")
+        tools = []
+    other = [str(t) for t in tools if not str(t).startswith(GAME_TOOL_PREFIX)]
+    if other:
+        problems.append(f"tools beyond the game's: {', '.join(other)}")
+    servers = [n for n in _names(init.get("mcp_servers")) if n != "factorio"]
+    if servers:
+        problems.append(f"MCP servers beyond factorio: {', '.join(servers)}")
+    for key in ("skills", "slash_commands"):
+        listed = _names(init.get(key))
+        if listed:
+            problems.append(f"{key}: {', '.join(listed)}")
+    plugins = init.get("plugins")
+    others = [p for p in plugins if not builtin_plugin(p)] if isinstance(plugins, list) else []
+    if others:
+        problems.append(f"plugins: {', '.join(_names(others))}")
+    memory = init.get("memory_paths")
+    if isinstance(memory, dict):
+        on = sorted(k for k, v in memory.items() if v)
+        if on:
+            problems.append(f"memory: {', '.join(on)} memory is on")
+    elif memory:
+        problems.append("memory paths are listed")
+    if init.get("additional_directories"):
+        problems.append("additional directories are listed")
+    style = init.get("output_style")
+    if style not in (None, "default"):
+        problems.append(f"output style {style!r}")
+    return problems
+
+
+def init_summary(init: dict) -> dict:
+    """The init event's fields about what the session can use (never message text)."""
+    return {"tools": init.get("tools") or [], "mcp_servers": init.get("mcp_servers") or [],
+            "skills": init.get("skills"), "slash_commands": init.get("slash_commands"),
+            "plugins": init.get("plugins"), "agents": init.get("agents"),
+            "memory_paths": init.get("memory_paths"),
+            "additional_directories": init.get("additional_directories"),
+            "output_style": init.get("output_style")}
 
 
 async def claude_version(settings: Settings, timeout_s: float = 20.0) -> str | None:

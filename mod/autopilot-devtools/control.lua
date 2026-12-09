@@ -1552,6 +1552,20 @@ handlers.dev_run_ticks = function(args)
   game.tick_paused = false
   return {tick = game.tick, ["until"] = storage.dev_pause_at}
 end
+
+-- {speed}: game.speed for the test server (long e2e runs; decided 2026-12-08: up to 4x on the
+-- test server, 1x on the player's client, where devtools is never active). It changes how fast
+-- game time passes for everything alike, not what a tick does; ap_setup reports it into the
+-- run's setup. Returns the speed before and after.
+handlers.dev_speed = function(args)
+  local s = tonumber(args.speed)
+  if not s or s < 0.25 or s > 4 then
+    return {ok = false, error = "bad_args", detail = "speed 0.25..4"}
+  end
+  local before = game.speed
+  game.speed = s
+  return {before = before, speed = game.speed, tick = game.tick}
+end
 ------------------------------------------------------------------------------ charting (set-up)
 -- The test server (no connected player) charts nothing: force.chart, chart_all and a powered
 -- radar leave every chunk only "requested", and the player-less test character charts nothing as

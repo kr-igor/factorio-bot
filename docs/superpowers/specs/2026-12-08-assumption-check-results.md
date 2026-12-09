@@ -118,6 +118,22 @@ As a Python list (what `spike/claude_isolation.py` runs, with the empty MCP conf
  "--system-prompt-file", system_prompt_path]
 ```
 
+**Added in the green-science plan's long-runs task (2026-12-09).** Real init events of 2.1.339-340
+runs (`runs/*/transcript.jsonl`, init fields only) showed `tools` only `mcp__factorio__*`,
+`skills: []`, `slash_commands: []`, `mcp_servers` only factorio, but also five plugins
+`cc-plugin-{agents-md,telemetry,privacy,plugin-authoring,verbs}@builtin` (path `builtin`: they ship
+inside Claude Code; `--safe-mode` keeps them per `claude --help`, only `--bare` drops them and it
+reads no OAuth login), the built-in agents list (unusable: the Agent tool is off) and
+`memory_paths: {"auto": "<config>/projects/<cwd>/memory/"}` (auto memory on). So the launcher now
+also sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` (names read from the 2.1.340 binary's own strings) and
+passes `--settings '{"autoMemoryEnabled":false}'`; whether they clear `memory_paths` is not yet
+seen in a real run (no real run was made for this). Every run checks its init event
+(`launcher.isolation_problems`: game tools only, factorio only, no skills, slash commands, plugins
+other than `@builtin` ones, memory paths, additional directories or non-default output style) and
+the CLAUDE.md-like files above its working dir (`launcher.instruction_files`), and refuses to
+start (`run_end` reason `isolation_refused`, the problems recorded) when one fails.
+
 ### MCP plumbing smoke check (Task 9)
 
 Run once with `cd companion && uv run python ../spike/mcp_smoke.py` on 2026-12-08, Claude Code
