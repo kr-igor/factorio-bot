@@ -124,3 +124,104 @@ its save.
   thinking (`thinking_duration_ms` against the `result` event's `duration_ms` of 3 658 777).
 - Task 7 compares against these numbers: tokens per placed and per planned entity, the longest
   thought, and calls and thinking per module copy.
+
+## Task 2: the sandbox runner
+
+Measured on the dev machine (the player's Mac: macOS 26.7.3, Darwin 25, Apple silicon; the
+companion's CPython 3.11.18 from `uv`) with `planning/script.py`. The escape suite is
+`companion/tests/test_sandbox_escape.py`; the parent side and the gate are in
+`companion/tests/test_planning_script.py`.
+
+### Measurements
+
+| What | Value |
+|---|---|
+| Startup to the first (and only) byte of a trivial script's result | median **35 ms** (33-38 ms over 20 runs): sandbox-exec, interpreter start, the child's imports, the gate and the run |
+| The same without Seatbelt (test-only layers) | median 26 ms: Seatbelt costs about 8 ms per run |
+| The once-per-process self-test | 35 ms |
+| Facts: the whole prototype snapshot (`tests/data/game-2.1.25.json`, 434 KB) on stdin | median 41 ms against 35 ms: about **6 ms** |
+| `while True: pass` | `timeout` after **2.06 s**: SIGXCPU at the 2 s CPU soft limit (CPU counts from process start, about 25 ms of it is startup); the 5 s wall clock never fired |
+| `10**10**10` | `timeout` after 2.06 s, footprint about 30 MB |
+| `b"a" * 10**10` | `memory_limit` after 54-60 ms |
+| `[0] * 10**9` | `memory_limit` after 56-69 ms |
+
+**Memory peak before the kill.** macOS has no hard per-process memory cap without root
+(`RLIMIT_AS`, `RLIMIT_DATA` and `RLIMIT_RSS` fail with `ValueError`), so the parent polls the
+child's physical footprint through libproc's `proc_pid_rusage` and kills its process group above
+256 MB. The footprint last seen before the kill, 5 runs each:
+
+| Poll | `b"a" * 10**10` | `[0] * 10**9` |
+|---|---|---|
+| 10 ms (the plan's start) | 270-317 MB | 277-376 MB |
+| **5 ms (adopted)** | 260-304 MB | 270-316 MB |
+| 2 ms | 257-279 MB | 259-270 MB |
+
+A burst allocation fills memory at several GB/s, so the overshoot is about one poll's worth.
+At 5 ms the worst seen was 316 MB, 60 MB over the limit, for well under 0.1 s. The poll is a
+ctypes call of a few microseconds; `ps -o rss=` is used only if libproc cannot be loaded (tested).
+
+**The minimal `file-read*` set** (found by trial with `log show --predicate 'sender == "Sandbox"'`):
+the interpreter's own install (`sys.base_prefix`), the three sandbox files (`child.py`, `gate.py`,
+`plankit.py`), the directory entry `/` (dyld aborts without it) and two sysctls
+(`kern.bootargs`, `security.mac.lockdown_mode_state`). No `/usr/lib`, `/System` or dyld cache rule
+is needed on this system. Locale files are not read because `LC_ALL=C`.
+
+### Escape suite results
+
+Every escape below is denied. Each was run with all five layers on, and again with the layer
+that stopped it switched off, to show the next layer holds. Every OS-layer test also has a
+control run with every layer off that succeeds, so a pass is the boundary and not a broken probe.
+
+| Escape | All layers | Next layer, with the first one off |
+|---|---|---|
+| `import os` / `sys` / `importlib`, `from os import path`, `__import__("os")` | gate: `forbidden` | gate off: the curated `__import__` raises ImportError |
+| `from math import *`, `from . import plankit` | gate | gate off: `math` is a public view (no loader; `math.__loader__` is None) |
+| `import plankit as p; p.math`, `plankit._load` | `p.math`: AttributeError (plankit's view holds no modules); `_load`: gate | gate off: `_load` is not in the view |
+| `().__class__.__base__.__subclasses__()` walk to `os.listdir` | gate | gate off: audit hook, `os.listdir` |
+| the same walk to `open` a secret file | gate | gate and audit off: rlimits (no new descriptor); Seatbelt alone: PermissionError; control reads it |
+| `getattr(1, "__class__")` | builtins: NameError | builtins off: gate; builtins and gate off: audit |
+| `"{0.__class__}".format(1)`, `format_map` | gate | gate off: a format string only reads attributes into a string; nothing is called |
+| `(x for x in []).gi_frame.f_globals` | gate | gate off: audit (`object.__getattr__`, a restricted attribute) |
+| `e.__traceback__.tb_frame`, `e.tb_frame` | gate | gate off: audit |
+| `type(1)`, `[].__class__`, `type(1).mro()` | builtins / gate | builtins off: gate |
+| `open`, `eval`, `exec`, `compile`, `getattr`, `setattr`, `delattr`, `globals`, `locals`, `vars`, `dir`, `type`, `object`, `id`, `hash`, `input`, `breakpoint`, `memoryview`, `help`, `exit`, `quit` | absent: NameError | |
+| read a file under the test's temporary HOME (and list its directory) | | **Seatbelt alone**: PermissionError; control reads it |
+| write anywhere (a temp path; the private working directory) | | **Seatbelt alone**: PermissionError, nothing written; control writes |
+| `socket.connect` to 127.0.0.1 | | **Seatbelt alone**: PermissionError; rlimits alone: EMFILE; control connects |
+| `os.fork()` | | **Seatbelt alone**: PermissionError; rlimits alone (NPROC 0): refused; control forks |
+| `subprocess.run(["/bin/echo"])` | | **Seatbelt alone**: PermissionError; control runs |
+| `os.execv("/bin/sh", ...)` | | **Seatbelt alone**: PermissionError |
+| `os.kill(os.getppid(), 0)` | | **Seatbelt alone**: PermissionError; control signals |
+| `os.environ` | exactly `PYTHONHASHSEED`, `LC_ALL`, `PYTHONDONTWRITEBYTECODE`, even with the parent holding an RCON password and an API key; macOS's own `__CF_USER_TEXT_ENCODING` is removed by the child | |
+| an audit trip caught by `try/except BaseException` | the run still ends `forbidden` (the hook writes the result and exits) | |
+| `while True`, `10**10**10` | `timeout` within 5 s; a concurrent asyncio ticker keeps ticking | rlimits off, 0.5 s wall limit: the parent's wall clock kills |
+| `b"a" * 10**10`, `[0] * 10**9` | `memory_limit`, peak recorded | |
+| deep recursion | `script_error`, RecursionError, at most 8 frames, error at most 2 KB | |
+| `print("x" * 10**7)` | captured, cut at 2 048 characters, `printed_cut` | |
+| raw stdout flood (gate off, through `print.__globals__`) | | `output_too_large` at 2 MB |
+| a set, a function, NaN, inf, an int over 2^53, a non-dict, extra keys, more than 2 000 entries | `bad_result`, naming the path (e.g. `result.entities[0].name: a set is not JSON`) | |
+| code with a NUL byte, over 16 KB, not UTF-8; params not an object, over 30 keys or 4 KB, NaN | `bad_args`, and no process is started (asserted) | |
+| a child that exits without output | `script_error`, "no result (exit status 3)" | |
+| determinism | 20 runs: one `plan_sha256` (and one code, params, facts and runner hash); iterating a `set` of strings: one order over 6 processes; `id` and `hash` absent | |
+| the parent | no `exec`, `eval`, `compile`, `__import__`, `importlib` or `runpy` in `script.py`, `tools.py` or `gate.py` (AST test); `tools.py` never passes `layers`; the companion never imports `child.py` or `plankit.py`; the sandbox files import nothing from `autopilot` | |
+
+No OS-layer test needed weakening, so the WASM fallback (open question 1) is not needed.
+
+### Departures from the plan's text, and why
+
+- **Interpreter flags `-s -S -B -P`, not `-I -S -B`.** `-I` implies `-E`, which ignores
+  `PYTHONHASHSEED`: measured, two `-I` runs gave two different `hash('abc')`, so set iteration
+  order and with it a plan would vary between runs. The environment is built from nothing (three
+  variables), so `-E` has nothing to protect against; `-s` and `-P` keep the rest of `-I`.
+- **Three sandbox files, not two.** The AST gate is one stdlib-only file, `sandbox/gate.py`,
+  imported by the parent and loaded by path in the child, so both check with the same code.
+- **The profile is filled through `sandbox-exec -D NAME=value`** and `(param "NAME")`, not by
+  writing paths into a copy of the file: a path cannot inject profile syntax, and no temporary
+  profile is written.
+- **The audit hook refuses every event once the script runs**, not only the plan's list
+  (`open`, `os.*`, `socket.*`, `subprocess.*`, `ctypes.*`, `import`, `sys._getframe`,
+  `code.__new__`, `function.__new__`). Plain computation raises none; the one `exec` of the
+  script's module code is let through by identity.
+- **`run()` consults the self-test itself** (once per process) when all layers are on, so a
+  caller cannot forget it.
+- **`plankit.py` is a placeholder** with no public names until Task 3.
