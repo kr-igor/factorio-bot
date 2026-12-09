@@ -1,0 +1,49 @@
+;; Seatbelt profile for the plan_script sandbox child (planning/sandbox/child.py).
+;;
+;; Applied by planning/script.py as
+;;   /usr/bin/sandbox-exec -D PYTHON=<p> -D PREFIX=<p> -D CHILD=<p> -D GATE=<p> -D PLANKIT=<p>
+;;                         -f profile.sb <PYTHON> -s -S -B -P <CHILD>
+;; The parent fills the template through -D parameters: each is a real, absolute path
+;; (os.path.realpath, so /var is /private/var and the venv's python symlink is resolved), and
+;; (param "X") inserts it as a literal string, so a path cannot inject profile syntax.
+;;
+;; This is the security boundary for model-written code on the player's machine. Everything is
+;; denied unless allowed below. The minimal read set was found by trial on macOS 26 (Darwin 25)
+;; with CPython 3.11.18 from uv (log show --predicate 'sender == "Sandbox"' while starting the
+;; child): the interpreter tree, the three sandbox files, the root directory entry and two
+;; sysctls. dyld's shared cache needs no file rule on this system.
+
+(version 1)
+
+;; Deny everything by default: files, network, IPC, mach services, signals, process creation.
+(deny default)
+
+;; Explicit denials, for the reader and so no later allow can widen them by accident.
+(deny network*)                         ; no sockets of any kind, local or remote
+(deny process-fork)                     ; no fork / posix_spawn of children
+(deny file-write*)                      ; no writes anywhere (exception: /dev/null below)
+
+;; The only program that may be executed: the resolved interpreter itself. sandbox-exec applies
+;; this profile and then execs it; nothing it starts can exec anything else.
+(allow process-exec (literal (param "PYTHON")))
+
+;; Reads: the interpreter's own install (sys.base_prefix: binary, stdlib, lib-dynload) ...
+(allow file-read* (subpath (param "PREFIX")))
+;; ... and exactly the three sandbox files: the runner, the gate and the helper library.
+(allow file-read* (literal (param "CHILD")))
+(allow file-read* (literal (param "GATE")))
+(allow file-read* (literal (param "PLANKIT")))
+;; The root directory entry: dyld / libSystem read "/" at startup (abort without it). This
+;; allows reading the directory entry "/" only, not anything below it.
+(allow file-read-data (literal "/"))
+
+;; /dev/null: harmless sink and source; libSystem opens it in some code paths.
+(allow file-read* file-write-data (literal "/dev/null"))
+
+;; Two sysctls libSystem reads during process start (abort without them).
+(allow sysctl-read
+       (sysctl-name "kern.bootargs")
+       (sysctl-name "security.mac.lockdown_mode_state"))
+
+;; Signals: only to itself (SIGXCPU from RLIMIT_CPU is sent by the kernel, not by a process).
+(allow signal (target self))

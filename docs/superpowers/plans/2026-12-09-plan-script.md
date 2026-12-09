@@ -43,7 +43,7 @@ Everything in the previous plans' Global Constraints still holds: the planning t
 - **Code is data until the sandbox runs it.** The companion never `exec`s, `eval`s, `compile`s for execution or imports Claude's code in its own process. Only the sandbox's child process runs it. The parent only parses it with `ast` (no execution) to reject it early with a line number.
 - **One entry point.** A script defines `layout(params)` returning `{"entities": [...], "lines": [...]}` in build_plan's format, with `recipe` allowed. Nothing else in the script is called.
 - **Deterministic by construction.** All of these are fixed: the inputs are only (code, params, facts); there is no clock, no randomness, no `id()` and no environment; `PYTHONHASHSEED=0`; positions are canonicalised to the 0.5 grid. The record of every run holds `code_sha256`, `params_sha256`, `facts_sha256`, `runner_version` (the sandbox's own version constant plus the Python version), and `plan_sha256` over the canonical plan JSON.
-- **Limits, constants in one place** (`planning/script.py`, measured in Task 2; the values below are the starting point):
+- **Limits, constants in one place** (`planning/script.py`, measured in Task 2; the player confirmed these on 2026-12-09, and there is no cap on the number of scripts: only result sizes and per-run resources are bounded):
 
   | Limit | Value | Over it |
   |---|---|---|
@@ -55,7 +55,7 @@ Everything in the previous plans' Global Constraints still holds: the planning t
   | Code | 16 384 bytes UTF-8 | `bad_args` |
   | Params | 4 096 bytes JSON, 30 keys | `bad_args` |
   | Plan returned | 2 000 entries (`MAX_STORED_ENTRIES`) | `bad_result` |
-  | Scripts per lineage | 100 | `bad_args` |
+  | Scripts per lineage | no cap (the player, 2026-12-09) | |
   | Recursion depth | 400 | `RecursionError` in the traceback |
 
 - **Results stay bounded.** Every script tool's result is under `RESULT_LIMIT` (12 KB). A plan comes back inline only when asked (`show_plan: true`) and only up to the inline cap of 300 entries. Otherwise the result is a summary, the check in brief and the hashes.
@@ -113,7 +113,7 @@ Five layers. Each one alone stops the threats named for it, and Task 2 tests eac
 1. **OS boundary: Seatbelt** (`planning/sandbox/profile.sb`, applied by `/usr/bin/sandbox-exec`).
    - `(deny default)`, `(deny network*)`, `(deny file-write*)` except `/dev/null`, and `(deny process-fork)`.
    - `process-exec` only for the resolved interpreter path. That path is the real file behind the venv's `python` symlink, resolved by the parent and written into the profile as a literal.
-   - `file-read*` only under the interpreter's `sys.base_prefix`, the two sandbox files, and the system paths dyld needs (Task 2 finds the minimal set by trial and records it in the profile's comments).
+   - `file-read*` only under the interpreter's `sys.base_prefix`, the three sandbox files (`child.py`, `gate.py`, `plankit.py`), and what process start needs (Task 2 found by trial: the directory entry `/` and two sysctls; recorded in the profile's comments).
    - `(deny signal)` except to itself.
    - Stops threats 2 and 3 even if every Python-level layer is bypassed.
 2. **Process limits** (set in the child before Claude's code runs):
@@ -123,10 +123,10 @@ Five layers. Each one alone stops the threats named for it, and Task 2 tests eac
    - `RLIMIT_NPROC` 0;
    - `RLIMIT_CORE` 0.
 
-   The environment is emptied except for `PYTHONHASHSEED=0`, `LC_ALL=C` and `PYTHONDONTWRITEBYTECODE=1`. That means no `HOME`, no API keys and no RCON password. The working directory is an empty private directory. The interpreter starts as `-I -S -B` (isolated, no `site`, no bytecode writes).
+   The environment is emptied except for `PYTHONHASHSEED=0`, `LC_ALL=C` and `PYTHONDONTWRITEBYTECODE=1`. That means no `HOME`, no API keys and no RCON password. The working directory is an empty private directory. The interpreter starts as `-s -S -B -P` (no user site, no `site`, no bytecode writes, no script directory on the path). Task 2 found that `-I` implies `-E`, which ignores `PYTHONHASHSEED`, so `-I` would make set order and plans vary.
 3. **Parent watchdog:**
    - a wall clock of 5 s;
-   - resident memory polled every 10 ms through `libproc`'s `proc_pid_rusage` (`ri_phys_footprint`) via `ctypes` in the parent (trusted code), falling back to `ps -o rss= -p <pid>` if the call fails; 256 MB kills;
+   - resident memory polled every 5 ms (Task 2: 10 ms let a burst reach 376 MB) through `libproc`'s `proc_pid_rusage` (`ri_phys_footprint`) via `ctypes` in the parent (trusted code), falling back to `ps -o rss= -p <pid>` if the call fails; 256 MB kills;
    - stdout read up to 2 MB, then killed;
    - the process group killed by PID on any limit.
 4. **Language gate: an AST allowlist** (checked in the parent for early errors and again in the child before `compile`):
@@ -253,7 +253,7 @@ docs/superpowers/specs/2026-12-09-plan-script-results.md
   - `bad_result`: not a plan, not JSON-able (sets, NaN, infinity), off the 0.5 grid, over 2 000 entries, or not build_plan's format, with the first bad entry named;
   - `script_unavailable`: no sandbox on this platform.
 - **The traceback is trimmed** to the frames in Claude's code (filename `<script name>`), at most 8 frames. Each source line is shown up to 160 characters, and the whole error is at most 2 KB. No frame of `child.py` is shown, and a `plankit` call appears as one line (`plankit.entity: <message>`).
-- **`build_plan {script, params}`** (one call from parameters to building) is not in this plan. Open question 3 proposes deciding it after Task 7's numbers.
+- **`build_plan {script, params}`** (one call from parameters to building) is not in this plan. It is decided after Task 7's numbers (open question 3).
 
 ---
 
@@ -430,7 +430,7 @@ The measurement comes first, so every later task, and the before and after of Ta
 - tests: `test_planning_script.py`, `test_runs.py`, `test_planning_plans.py`.
 
 **What it does:**
-- **`ScriptStore(root)`**, like `PlanStore`: the same name rules, one JSON file per script, atomic writes, a private (0700) directory, at most 100 scripts.
+- **`ScriptStore(root)`**, like `PlanStore`: the same name rules, one JSON file per script, atomic writes, a private (0700) directory, no cap on the number of scripts (the player, 2026-12-09; `script_list` still returns at most 20 with `scripts_total`).
   - A record holds `{name, code, params_schema, doc, code_sha256, saved_tick, runner_version, runs: [last 10]}`.
   - `runs` gets an entry on every `script_run` of a stored script: params, `plan_sha256`, entities, `check_ok`, `saved_as`, tick.
 - **`Run.scripts_dir`** is `<runs_dir>/lineages/<lineage_id>/scripts/`, or `<run>/scripts/` for a run without a lineage, the same rule as `plans_dir`.
@@ -448,7 +448,7 @@ The measurement comes first, so every later task, and the before and after of Ta
 - **Timeline:** `script_saved` (name, bytes, `code_sha256`; the code itself is in the tool_call's args) and `script_deleted`.
 
 **Tests:**
-- Store round trip; caps; names.
+- Store round trip; names; many scripts (no count cap).
 - Lineage scoping: two lineages; resume; a run without a lineage.
 - Params checks, every rule.
 - Canonical plan: off-grid, float noise and key order.
@@ -591,12 +591,14 @@ Runs only after the player answers open question 8, within the caps stated there
 
 ## Open questions for the player
 
-1. **The sandbox.** A Seatbelt-confined CPython subprocess with four more layers (recommended above), or WASM (CPython for WASI under `wasmtime`) for a hard memory cap and portability, at the cost of a ~25 MB third-party binary and a new native dependency? Proposed: Seatbelt now, WASM only if Task 2's OS-layer tests fail or the memory peak is unacceptable.
-2. **Limits.** 2 s CPU, 5 s wall, 256 MB, 16 KB of code, 2 000 entries per plan, 100 scripts per game. Enough for the end game you have in mind, or should they be raised after Task 2's measurements?
-3. **`build_plan {script, params}`.** A one-call path from parameters to building, storing the plan under a derived name. Proposed: not now; decide after Task 7 shows how many calls a copy takes with `script_run` + `build_plan`.
-4. **Scripts using Claude's other scripts.** Should a script be able to import another stored script of the same game (composition: a smelting column used by an outpost script)? Proposed: not in this plan; it adds dependency and versioning questions.
-5. **Ground as input.** Should `script_run` be able to pass a script a read-only snapshot of the charted ground in an area (ore tiles, water, obstacles: what `plan_check` already reads), so a script can fit drills to an ore patch? It is honest (charted land only) and matters for mining outposts at scale, but it makes scripts depend on the world. Proposed: not in this plan; Claude passes what it saw as params.
-6. **Visibility.** Should Claude's scripts be visible to you in game (the mod's panel) or only as files in the run's lineage directory? Proposed: files only, and the timeline.
-7. **Other platforms.** On anything but macOS, `script_run` reports `script_unavailable`. Fine for now?
-8. **Real Claude runs for Task 7.** One or two runs from the save `autopilot-green-186300`, 2 h / 300 calls each, on the test server at 4×, with a larger-output copy objective. Acceptable, and which output?
-9. **When to land.** Proposed: after the live Checkpoint D run ends and is reported, never into it. Should Checkpoint D's continuation use the script tools, or finish with the tools it started with?
+Decided by the player on 2026-12-09 (the controller's recommendations taken):
+
+1. **The sandbox. Decided:** Seatbelt now (a Seatbelt-confined CPython subprocess with four more layers); WASM only as the fallback, if Task 2's OS-layer tests fail or the memory peak is unacceptable. (Task 2: every OS-layer test passes with Seatbelt alone; the memory peak is at most 316 MB at a 5 ms poll.)
+2. **Limits. Decided:** 2 s CPU, 5 s wall, 256 MB, 16 KB of code, 2 000 entries per plan. **No cap on the number of scripts per game:** the player wants no limit on how much Claude may manage, only on result sizes and per-run resources.
+3. **`build_plan {script, params}`. Decided:** decide after Task 7 shows how many calls a copy takes with `script_run` + `build_plan`.
+4. **Scripts using Claude's other scripts. Decided:** no imports between scripts.
+5. **Ground as input. Decided:** no map access; Claude passes what it saw as params.
+6. **Visibility. Decided:** not visible in game; files in the run's lineage directory and the timeline only.
+7. **Other platforms. Decided:** macOS only; elsewhere `script_run` reports `script_unavailable`.
+8. **Real Claude runs for Task 7.** Open: one or two runs from the save `autopilot-green-186300`, 2 h / 300 calls each, on the test server at 4×, with a larger-output copy objective. Acceptable, and which output?
+9. **When to land. Decided:** after the live run, never into it.
