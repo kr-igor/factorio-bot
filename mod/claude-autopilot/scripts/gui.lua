@@ -1,117 +1,105 @@
--- The player's GUI: a small window with an "Autopilot" button; the button shows / hides the panel
--- below it with the objective box, the run state, the last run's objective and one button:
--- "Take over" when idle, "Take back" while a run is live.
+-- The player's GUI: the "Claude Autopilot" window. Display and the player's own controls only:
+-- nothing here is read by any observation or action (honesty.lua's audit list, item R).
 --
 -- Where it sits: in player.gui.screen, at the left edge a quarter of the way down the screen, and
--- draggable by its "Claude Autopilot" title (the player can move it anywhere). Not in
--- player.gui.top / gui.left (stage 1): those start at the screen's top-left corner, where the debug
--- FPS counter ("show FPS") is drawn over them and covered the button (plumbing checklist, item 1).
--- A mod_gui button flow or a sprite button in gui.top would sit in the same corner, so neither
--- avoids it. The window keeps the location the player drags it to (the element keeps it in the
--- save). Older saves' gui.top button / gui.left frame are removed by ensure().
+-- draggable by its header (the player can move it anywhere). Not in player.gui.top / gui.left
+-- (stage 1): those start at the screen's top-left corner, where the debug FPS counter ("show
+-- FPS") is drawn over them (plumbing checklist, item 1). The window keeps the location the player
+-- drags it to (the element keeps it in the save). Fixed width (WIDTH px).
+--
+-- The element tree (names without the "autopilot_" prefix):
+--
+--   window              frame, vertical, width 380, tags {autopilot_gui = VERSION}
+--     header            flow, horizontal
+--       title           label "Claude Autopilot" (style frame_title), drags the window
+--       drag            empty-widget (style draggable_space_header, stretches), drags the window
+--       status          label (style bold_label, coloured): the status chip (panel.status)
+--       action          button "Take over" (idle) / "Take back" (a run is live)
+--       minimise        sprite-button (style frame_action_button): collapse / expand the body
+--     body              flow, vertical; hidden while minimised (per player, storage.gui)
+--       goal            label (bold_label), wraps onto two lines: "Goal: ..." (run live only)
+--       now             label (grey_label, default-small), one line: "Now: kind: why" / "Last: ..."
+--       progress        flow, horizontal (run live and the objective has a rate target only)
+--         progress_label  label "Green science 3.8 / 10 per s"
+--         progress_bar    progressbar, measured / target
+--       objective_row   flow, horizontal (run live only)
+--         objective_line    label, the objective on one line
+--         objective_toggle  sprite-button (mini_button): show / hide the whole objective
+--       objective       text-box: editable while idle; read-only, shown only when expanded,
+--                       while a run is live
+--       last            label "Last objective: ..." (idle, after a run)
+--
+-- Each refresh computes a model (gui.model, plain data) and writes only what changed into the
+-- elements. A window from an older version (no or another tags.autopilot_gui) is rebuilt at its
+-- location, keeping the objective text typed into it.
 --
 -- When a run ends, the objective box is cleared (typing the next objective no longer appends to
 -- the old one); the last objective stays readable in a small label under the box and in the box's
 -- tooltip.
---
--- While a run is live, three status lines under the state (panel.lua, display only): "Goal:"
--- (Claude's short-term goal), "Now:" / "Last:" (the command and its why) and "Thinking… 42 s"
--- (while the paused game waits for Claude). Each is one line, cut with an ellipsis at
--- panel.LINE_MAX characters (320 px at the default UI scale), the whole text in its tooltip.
 
 local run = require("scripts.run")
 local panel = require("scripts.panel")
 
 local gui = {}
 
+local VERSION = 2
 local WINDOW = "autopilot_window"
 local HEADER = "autopilot_header"
 local TITLE = "autopilot_title"
-local TOGGLE = "autopilot_toggle"
-local FRAME = "autopilot_frame" -- the panel (a flow inside the window), shown / hidden by TOGGLE
-local STATE = "autopilot_state"
-local OBJECTIVE = "autopilot_objective"
-local LAST = "autopilot_last"
+local DRAG = "autopilot_drag"
+local STATUS = "autopilot_status"
 local ACTION = "autopilot_action"
+local MINIMISE = "autopilot_minimise"
+local BODY = "autopilot_body"
 local GOAL = "autopilot_goal"
 local NOW = "autopilot_now"
-local THINKING = "autopilot_thinking"
-local LINE_WIDTH = 320
+local PROGRESS = "autopilot_progress"
+local PROGRESS_LABEL = "autopilot_progress_label"
+local PROGRESS_BAR = "autopilot_progress_bar"
+local OBJECTIVE_ROW = "autopilot_objective_row"
+local OBJECTIVE_LINE = "autopilot_objective_line"
+local OBJECTIVE_TOGGLE = "autopilot_objective_toggle"
+local OBJECTIVE = "autopilot_objective"
+local LAST = "autopilot_last"
+-- stage 1's names (gui.top button, gui.left frame), removed from older saves
+local OLD_TOGGLE = "autopilot_toggle"
+local OLD_FRAME = "autopilot_frame"
+
+local WIDTH = 380
+local TEXT_WIDTH = 356  -- the body's width inside the frame's padding
+-- Initial location: left edge, this fraction of the screen height down.
+local TOP_FRACTION = 0.25
+
+gui.WINDOW, gui.BODY, gui.MINIMISE, gui.VERSION = WINDOW, BODY, MINIMISE, VERSION
 
 -- function() -> true while a command is running (set by control.lua: the runner's live command)
 local command_running = function() return false end
 function gui.set_command_running(fn) command_running = fn end
 
-gui.WINDOW, gui.TOGGLE, gui.FRAME = WINDOW, TOGGLE, FRAME
+-- function(item) -> items per second the run's force produced over the last game minute, or nil
+-- when it cannot be read (set by control.lua: production statistics, reads only)
+local read_rate = function() return nil end
+function gui.set_rate_reader(fn) read_rate = fn end
 
-local LAST_MAX_CHARS = 60
--- Initial location: left edge, this fraction of the screen height down.
-local TOP_FRACTION = 0.25
+------------------------------------------------------------------------------ per-player state
 
-local STATE_TEXT = {
-  idle = "Idle: you are playing.",
-  requested = "Take over requested: waiting for the companion.",
-  running = "Claude is playing (running). Press Take back or any movement key to take over.",
-  take_back = "Taking back: waiting for the companion to end the run.",
-}
-
-local function window_of(player)
-  local w = player.gui.screen[WINDOW]
-  if w ~= nil and w.valid then return w end
-  return nil
-end
-
-local function panel_of(player)
-  local w = window_of(player)
-  return w and w[FRAME] or nil
-end
-
-local function short(text)
-  if #text <= LAST_MAX_CHARS then return text end
-  return text:sub(1, LAST_MAX_CHARS - 3) .. "..."
-end
-
-local function refresh(player)
-  local f = panel_of(player)
-  if f == nil then return end
-  local r = run.current()
-  local idle = r.state == "idle"
-  f[STATE].caption = "State: " .. (STATE_TEXT[r.state] or r.state)
-  local box = f[OBJECTIVE]
-  if idle and box.read_only then
-    -- the box was showing a run that has now ended: clear it for the next objective
-    box.text = ""
+-- storage.gui[player_index] = {minimised = bool, objective_open = bool}: the player's own view
+-- choices (mod storage only).
+local function prefs(index)
+  local all = storage.gui
+  if all == nil then
+    all = {}
+    storage.gui = all
   end
-  box.read_only = not idle
-  if not idle then box.text = r.objective or "" end
-  local last = f[LAST]
-  local last_objective = idle and r.last_objective or nil
-  if last_objective then
-    local reason = r.last_ended and r.last_ended.reason
-    last.caption = "Last objective: " .. short(last_objective)
-    last.tooltip = last_objective .. (reason and ("\n(ended: " .. reason .. ")") or "")
-    box.tooltip = "Last objective: " .. last_objective
-  else
-    last.caption = ""
-    last.tooltip = ""
-    box.tooltip = ""
+  local p = all[index]
+  if p == nil then
+    p = {minimised = false, objective_open = false}
+    all[index] = p
   end
-  last.visible = last_objective ~= nil
-  local button = f[ACTION]
-  button.caption = idle and "Take over" or "Take back"
-  button.enabled = idle or r.state == "requested" or r.state == "running"  -- audit: R
-  local lines = gui.status_lines()
-  for name, key in pairs({[GOAL] = "goal", [NOW] = "now", [THINKING] = "thinking"}) do
-    local el = f[name]
-    if el ~= nil then
-      local line = lines and lines[key]
-      el.visible = line ~= nil
-      local caption, tooltip = line and line.caption or "", line and line.tooltip or ""
-      if el.caption ~= caption then el.caption = caption end
-      if el.tooltip ~= tooltip then el.tooltip = tooltip end
-    end
-  end
+  return p
 end
+
+------------------------------------------------------------------------------ the model
 
 -- The status lines every player's panel shows now ({goal, now, thinking}: {caption, tooltip}
 -- each, thinking nil when not thinking), or nil when no run is live (the lines are hidden).
@@ -120,79 +108,257 @@ function gui.status_lines()
   return panel.lines(command_running(), game.tick_paused)
 end
 
--- What player `player`'s panel shows: {state, goal, now, thinking} captions (nil: hidden), or
--- nil when the player has no panel. Reads only (the devtools' dev_panel, through the test
--- interface).
+-- The progress row now ({caption, tooltip, value}), or nil when hidden (no run live, or the
+-- objective has no rate target the companion sent for this run, or the rate cannot be read).
+function gui.progress()
+  local r = run.current()
+  if r.state ~= "running" then return nil end
+  local target = panel.rate_target(r.run_id)
+  if target == nil then return nil end
+  local per_s = panel.measured_rate(target, read_rate)
+  if per_s == nil then return nil end
+  return panel.progress(target, per_s)
+end
+
+-- What a window shows, as plain data. `p`: the player's prefs (nil: the defaults, for dev_panel
+-- on a server with no player). Reads only.
+function gui.model(p)
+  p = p or {minimised = false, objective_open = false}
+  local r = run.current()
+  local idle = r.state == "idle"
+  local running = command_running()
+  local m = {
+    status = panel.status(r.state, running, game.tick_paused),
+    action = {caption = idle and "Take over" or "Take back",
+              enabled = idle or r.state == "requested" or r.state == "running"},
+    minimised = p.minimised == true,
+  }
+  local lines = gui.status_lines()
+  if lines then
+    m.goal, m.now = lines.goal, lines.now
+    m.thinking = lines.thinking
+  end
+  m.progress = gui.progress()
+  if idle then
+    m.objective = {editable = true}
+    local last = r.last_objective
+    if last then
+      local reason = r.last_ended and r.last_ended.reason
+      m.last = {caption = "Last objective: " .. panel.shorten(last, panel.LAST_CUT),
+                tooltip = last .. (reason and ("\n(ended: " .. reason .. ")") or "")}
+      m.objective.tooltip = "Last objective: " .. last
+    end
+  else
+    local text = r.objective or ""
+    local line = "Objective: " .. text:gsub("%s+", " ")
+    m.objective = {editable = false, text = text, expanded = p.objective_open == true,
+                   line = {caption = panel.shorten(line, panel.OBJECTIVE_CUT), tooltip = text}}
+  end
+  return m
+end
+
+------------------------------------------------------------------------------ building
+
+local function window_of(player)
+  local w = player.gui.screen[WINDOW]
+  if w ~= nil and w.valid then return w end
+  return nil
+end
+
+local function body_of(player)
+  local w = window_of(player)
+  return w and w[BODY] or nil
+end
+
+local function build_window(player, location, typed)
+  local w = player.gui.screen.add{type = "frame", name = WINDOW, direction = "vertical",
+                                  tags = {autopilot_gui = VERSION}}
+  w.style.width = WIDTH
+  local header = w.add{type = "flow", name = HEADER, direction = "horizontal"}
+  header.style.vertical_align = "center"
+  header.style.horizontal_spacing = 6
+  local title = header.add{type = "label", name = TITLE, caption = "Claude Autopilot",
+                           style = "frame_title", tooltip = "Drag to move this window"}
+  title.drag_target = w
+  local drag = header.add{type = "empty-widget", name = DRAG, style = "draggable_space_header"}
+  drag.style.height = 24
+  drag.style.minimal_width = 8
+  drag.style.horizontally_stretchable = true
+  drag.drag_target = w
+  header.add{type = "label", name = STATUS, caption = "", style = "bold_label"}
+  -- (the default button is at least 108 px wide: narrower, so the header fits 380 px)
+  local button = header.add{type = "button", name = ACTION, caption = "Take over"}
+  button.style.minimal_width = 72
+  button.style.height = 28
+  header.add{type = "sprite-button", name = MINIMISE, style = "frame_action_button",
+             sprite = "utility/collapse", tooltip = "Minimise"}
+
+  local body = w.add{type = "flow", name = BODY, direction = "vertical"}
+  local goal = body.add{type = "label", name = GOAL, caption = "", style = "bold_label"}
+  goal.style.single_line = false
+  goal.style.maximal_width = TEXT_WIDTH
+  local now = body.add{type = "label", name = NOW, caption = "", style = "grey_label"}
+  now.style.font = "default-small"
+  now.style.single_line = true
+  now.style.maximal_width = TEXT_WIDTH
+  local prog = body.add{type = "flow", name = PROGRESS, direction = "horizontal"}
+  prog.style.vertical_align = "center"
+  local pl = prog.add{type = "label", name = PROGRESS_LABEL, caption = ""}
+  pl.style.single_line = true
+  local bar = prog.add{type = "progressbar", name = PROGRESS_BAR, value = 0}
+  bar.style.minimal_width = 60
+  bar.style.horizontally_stretchable = true
+  local row = body.add{type = "flow", name = OBJECTIVE_ROW, direction = "horizontal"}
+  row.style.vertical_align = "center"
+  local ol = row.add{type = "label", name = OBJECTIVE_LINE, caption = ""}
+  ol.style.single_line = true
+  ol.style.maximal_width = TEXT_WIDTH - 24
+  ol.style.horizontally_stretchable = true
+  row.add{type = "sprite-button", name = OBJECTIVE_TOGGLE, style = "mini_button",
+          sprite = "utility/expand", tooltip = "Show the whole objective"}
+  local box = body.add{type = "text-box", name = OBJECTIVE, text = typed or ""}
+  box.word_wrap = true
+  box.style.width = TEXT_WIDTH
+  box.style.height = 80
+  local last = body.add{type = "label", name = LAST, caption = ""}
+  last.style.maximal_width = TEXT_WIDTH
+  last.style.single_line = false
+  for _, el in pairs({goal, now, prog, row, last}) do el.visible = false end
+
+  if location == nil then
+    local res = player.display_resolution or {width = 1920, height = 1080}
+    location = {x = 0, y = math.floor(res.height * TOP_FRACTION)}
+  end
+  w.location = location
+  return w
+end
+
+local function set(el, field, value)
+  if el[field] ~= value then el[field] = value end
+end
+
+------------------------------------------------------------------------------ refresh
+
+local refresh
+
+local function refresh_window(player, w)
+  local p = prefs(player.index)
+  local m = gui.model(p)
+  local header, body = w[HEADER], w[BODY]
+
+  local chip = header[STATUS]
+  set(chip, "caption", m.status.caption)
+  set(chip, "tooltip", m.status.tooltip)
+  chip.style.font_color = m.status.color
+  local button = header[ACTION]
+  set(button, "caption", m.action.caption)
+  set(button, "enabled", m.action.enabled)  -- audit: R
+  local mini = header[MINIMISE]
+  set(mini, "sprite", m.minimised and "utility/expand" or "utility/collapse")
+  set(mini, "tooltip", m.minimised and "Show the panel" or "Minimise")
+  set(body, "visible", not m.minimised)
+
+  for _, name in ipairs({GOAL, NOW}) do
+    local line = name == GOAL and m.goal or m.now
+    local el = body[name]
+    set(el, "visible", line ~= nil)
+    set(el, "caption", line and line.caption or "")
+    set(el, "tooltip", line and line.tooltip or "")
+  end
+
+  local prog = body[PROGRESS]
+  set(prog, "visible", m.progress ~= nil)
+  if m.progress then
+    set(prog[PROGRESS_LABEL], "caption", m.progress.caption)
+    set(prog[PROGRESS_LABEL], "tooltip", m.progress.tooltip)
+    set(prog[PROGRESS_BAR], "value", m.progress.value)
+    set(prog[PROGRESS_BAR], "tooltip", m.progress.tooltip)
+  end
+
+  local o, box, row = m.objective, body[OBJECTIVE], body[OBJECTIVE_ROW]
+  if o.editable then
+    if box.read_only then
+      -- the box was showing a run that has now ended: clear it for the next objective
+      box.text = ""
+    end
+    set(box, "read_only", false)
+    set(box, "visible", true)
+    set(box, "tooltip", o.tooltip or "")
+    set(row, "visible", false)
+  else
+    set(box, "read_only", true)
+    set(box, "text", o.text)
+    set(box, "tooltip", "")
+    set(box, "visible", o.expanded)
+    set(row, "visible", true)
+    set(row[OBJECTIVE_LINE], "caption", o.line.caption)
+    set(row[OBJECTIVE_LINE], "tooltip", o.line.tooltip)
+    set(row[OBJECTIVE_TOGGLE], "sprite", o.expanded and "utility/collapse" or "utility/expand")
+    set(row[OBJECTIVE_TOGGLE], "tooltip", o.expanded and "Hide the whole objective"
+                                          or "Show the whole objective")
+  end
+
+  local last = body[LAST]
+  set(last, "visible", m.last ~= nil)
+  set(last, "caption", m.last and m.last.caption or "")
+  set(last, "tooltip", m.last and m.last.tooltip or "")
+end
+
+-- What player `player`'s window shows, read back from its elements: {version, status, action,
+-- minimised, goal, now, progress, objective_line, objective_expanded, last} (nil: hidden), or nil
+-- when the player has no window. Reads only (the devtools' dev_panel, through the test interface).
 function gui.captions(player)
-  local f = panel_of(player)
-  if f == nil then return nil end
-  local out = {state = f[STATE].caption}
-  for name, key in pairs({[GOAL] = "goal", [NOW] = "now", [THINKING] = "thinking"}) do
-    local el = f[name]
-    if el ~= nil and el.visible then out[key] = el.caption end
+  local w = window_of(player)
+  if w == nil then return nil end
+  local header, body = w[HEADER], w[BODY]
+  local function shown(el) return el.visible and el.caption or nil end
+  local out = {version = (w.tags or {}).autopilot_gui, status = header[STATUS].caption,
+               action = header[ACTION].caption, minimised = not body.visible,
+               goal = shown(body[GOAL]), now = shown(body[NOW]), last = shown(body[LAST])}
+  if body[PROGRESS].visible then
+    out.progress = {caption = body[PROGRESS][PROGRESS_LABEL].caption,
+                    value = body[PROGRESS][PROGRESS_BAR].value}
+  end
+  if body[OBJECTIVE_ROW].visible then
+    out.objective_line = body[OBJECTIVE_ROW][OBJECTIVE_LINE].caption
+    out.objective_expanded = body[OBJECTIVE].visible
   end
   return out
 end
 
-local function status_label(f, name, index)
-  local el = f.add{type = "label", name = name, caption = "", index = index}
-  el.style.maximal_width = LINE_WIDTH
-  el.style.single_line = true
-  el.visible = false
-  return el
-end
-
-local function build_panel(window)
-  local f = window.add{type = "flow", name = FRAME, direction = "vertical"}
-  f.visible = false
-  f.add{type = "label", name = STATE, caption = ""}
-  status_label(f, GOAL)
-  status_label(f, NOW)
-  status_label(f, THINKING)
-  local box = f.add{type = "text-box", name = OBJECTIVE, text = ""}
-  box.word_wrap = true
-  box.style.width = 320
-  box.style.height = 80
-  local last = f.add{type = "label", name = LAST, caption = ""}
-  last.style.maximal_width = 320
-  last.style.single_line = false
-  last.visible = false
-  f.add{type = "button", name = ACTION, caption = "Take over"}
-  return f
-end
-
-local function build_window(player)
-  local w = player.gui.screen.add{type = "frame", name = WINDOW, direction = "vertical"}
-  local header = w.add{type = "flow", name = HEADER, direction = "horizontal"}
-  header.add{type = "button", name = TOGGLE, caption = "Autopilot",
-             tooltip = "Claude Autopilot: objective, Take over / Take back"}
-  local title = header.add{type = "label", name = TITLE, caption = "Claude Autopilot",
-                           tooltip = "Drag to move this window"}
-  title.drag_target = w
-  build_panel(w)
-  local res = player.display_resolution or {width = 1920, height = 1080}
-  w.location = {x = 0, y = math.floor(res.height * TOP_FRACTION)}
-  return w
-end
-
--- Elements from stage 1 (gui.top button, gui.left frame), removed when a save is upgraded.
-local function remove_old(player)
-  local old = player.gui.top[TOGGLE]
+-- Elements from older versions: stage 1's gui.top button / gui.left frame, removed; a window of
+-- another version, rebuilt at its location with the text typed into its objective box.
+local function upgrade(player)
+  local old = player.gui.top[OLD_TOGGLE]
   if old ~= nil and old.valid then old.destroy() end  -- audit: R
-  old = player.gui.left[FRAME]
+  old = player.gui.left[OLD_FRAME]
   if old ~= nil and old.valid then old.destroy() end  -- audit: R
+  local w = window_of(player)
+  if w == nil then return nil, nil end
+  if (w.tags or {}).autopilot_gui == VERSION then return w, nil end
+  local location, typed = w.location, nil
+  local f = w[BODY] or w[OLD_FRAME]
+  local box = f and f[OBJECTIVE]
+  if box ~= nil and box.valid and not box.read_only then typed = box.text end
+  w.destroy()  -- audit: R
+  return nil, {location = location, typed = typed}
 end
 
 function gui.ensure(player)
-  remove_old(player)
-  if window_of(player) == nil then build_window(player) end
-  -- a window from before the status lines: add them after the state label
-  local f = panel_of(player)
-  if f ~= nil and f[GOAL] == nil then
-    local idx = f[STATE] and f[STATE].get_index_in_parent() or 1
-    for i, name in ipairs({GOAL, NOW, THINKING}) do status_label(f, name, idx + i) end
+  local w, keep = upgrade(player)
+  if w == nil then
+    w = build_window(player, keep and keep.location, keep and keep.typed)
   end
-  refresh(player)
+  refresh_window(player, w)
+end
+
+-- A window of another version (a save from before; refreshes can come before
+-- on_configuration_changed's ensure) is rebuilt first.
+refresh = function(player)
+  local w = window_of(player)
+  if w == nil then return end
+  if (w.tags or {}).autopilot_gui ~= VERSION then return gui.ensure(player) end
+  refresh_window(player, w)
 end
 
 function gui.ensure_all()
@@ -203,20 +369,25 @@ function gui.refresh_all()
   for _, player in pairs(game.players) do refresh(player) end
 end
 
-local function toggle(player)
-  if window_of(player) == nil then build_window(player) end
-  local f = panel_of(player)
-  f.visible = not f.visible
-  refresh(player)
+-- Every RATE_EVERY ticks while a run with a rate target is live: the progress row again (the
+-- game runs; while it is paused nothing changes).
+function gui.on_tick()
+  if game.tick % panel.RATE_EVERY ~= 0 then return end
+  local r = run.current()
+  if r.state == "running" and panel.rate_target(r.run_id) ~= nil then gui.refresh_all() end
 end
 
 local function action(player)
-  local f = panel_of(player)
+  local body = body_of(player)
   local state = run.state()
   if state == "idle" then
-    local ok, why = run.request(player.index, f[OBJECTIVE].text)
+    local ok, why = run.request(player.index, body[OBJECTIVE].text)
     if not ok and why == "no_objective" then
       player.print("Claude Autopilot: type an objective first.")
+      if prefs(player.index).minimised then
+        prefs(player.index).minimised = false
+        refresh(player)
+      end
     end
   elseif state == "requested" or state == "running" then
     run.request_take_back()
@@ -229,10 +400,16 @@ function gui.on_click(event)
   if not (el and el.valid) then return false end
   local player = game.get_player(event.player_index)
   if player == nil then return false end
-  if el.name == TOGGLE then
-    toggle(player)
-  elseif el.name == ACTION then
+  if el.name == ACTION then
     action(player)
+  elseif el.name == MINIMISE then
+    local p = prefs(player.index)
+    p.minimised = not p.minimised
+    refresh(player)
+  elseif el.name == OBJECTIVE_TOGGLE then
+    local p = prefs(player.index)
+    p.objective_open = not p.objective_open
+    refresh(player)
   else
     return false
   end

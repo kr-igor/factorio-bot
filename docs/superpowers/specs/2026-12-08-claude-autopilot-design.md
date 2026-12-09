@@ -165,6 +165,24 @@ for Claude (the companion counts the real seconds since the last action ended an
 its ap_poll, at most once per 5 s; the mod drops the figure when a command starts or ends). Long
 lines are cut with an ellipsis, the whole text in the tooltip.
 
+The window (gui.lua; fixed 380 px wide, docked at the left edge, draggable by its header):
+
+- **Header:** "Claude Autopilot", a coloured status chip — Idle (grey), Starting (yellow: Take over
+  requested), Thinking / Thinking 42 s (light blue: the paused game waits for Claude), Playing
+  (green: a command runs), Handing back (orange: Take back pressed) — the Take over / Take back
+  button and a minimise toggle that collapses the window to the header (per player, in mod
+  storage).
+- **Goal** in bold, wrapping onto up to two lines (an ellipsis past them); **Now** / **Last** on
+  one line in a smaller grey font.
+- **Progress row** (only when the objective has a rate the objective check reads): the measured
+  rate against the target, e.g. "Green science 3.8 / 10 per s", label and progress bar. The
+  companion parses the objective with the objective check's own parser and sends the target once
+  per session on its ap_poll (`objective_rate`); the mod reads the force's item production
+  statistics for that item (the 1-minute window, hand-crafting included) at most once per 5 game
+  seconds. Display only: it is an approximate live figure, not the check's verdict.
+- **Objective:** an editable box while idle; one line with an expand toggle while a run is live.
+  A window built by an older version is rebuilt at its location on load.
+
 ### The turn loop (pacing)
 
 - The game is paused (`game.tick_paused`) whenever Claude is thinking.

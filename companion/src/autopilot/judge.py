@@ -106,6 +106,18 @@ def parse_objective(objective: str | None) -> RateTarget | None:
     return RateTarget(item=best[1], recipe=best[1], per_s=per_s, text=m.group(0))
 
 
+def panel_rate(objective: str | None) -> dict | None:
+    """The in-game panel's progress target for an objective (ap_poll objective_rate, display
+    only): {item, per_s, unit "s" | "min" as the objective wrote it}, or None when the objective
+    has no rate the objective check would read (parse_objective)."""
+    target = parse_objective(objective)
+    if target is None:
+        return None
+    m = _RATE_RE.search(target.text)
+    unit = "min" if m is not None and m.group(2).lower().startswith("m") else "s"
+    return {"item": target.item, "per_s": target.per_s, "unit": unit}
+
+
 def needed(target: RateTarget, window_s: float = WINDOW_S, tolerance: float = TOLERANCE) -> float:
     return target.per_s * window_s * tolerance
 

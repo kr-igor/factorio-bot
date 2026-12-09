@@ -12,12 +12,28 @@
 --              Real time does not pass in the mod while paused, so the seconds come from the
 --              companion (ap_poll's thinking_s, sent at most once per 5 s); they are cleared when
 --              a command starts or ends, so a figure never outlives the wait it measured.
+--              Shown in the window's status chip ("Thinking 40 s").
+--   Progress:  the objective's measured rate against its target ("Green science 3.8 / 10 per s").
+--              The target comes from the companion (ap_poll's objective_rate, parsed from the
+--              objective by the same parser as its objective check, judge.parse_objective; sent
+--              once per session, after ap_start), tagged with the run it came for and cleared
+--              when a run starts; the measured rate is read by
+--              gui.lua from the force's production statistics (one_minute window) at most once
+--              per RATE_EVERY ticks.
 
 local panel = {}
 
 panel.GOAL_MAX = 120  -- characters; the companion refuses longer goals
 panel.WHY_MAX = 200   -- characters kept of a command's why (the label truncates further)
-panel.LINE_MAX = 52   -- characters a panel line shows (320 px at the default UI scale)
+-- Characters a line shows at the window's 356 px of text width (default UI scale): the goal
+-- (default-bold, ~50 a line) wraps onto two lines, the Now line (default-small) is one line, the
+-- collapsed objective one line beside its toggle. Past that: an ellipsis, the whole text in the
+-- tooltip.
+panel.GOAL_CUT = 96
+panel.NOW_CUT = 62
+panel.OBJECTIVE_CUT = 50
+panel.LAST_CUT = 60
+panel.RATE_EVERY = 300  -- ticks between production-statistics reads for the progress row
 panel.ELLIPSIS = "…"
 
 local function data()
@@ -79,11 +95,14 @@ function panel.set_thinking(seconds)
   data().thinking_s = math.floor(seconds)
 end
 
--- A new run: no command yet, no thinking count (the goal stays: see the top).
+-- A new run: no command yet, no thinking count, no rate target until the companion sends this
+-- run's (the goal stays: see the top).
 function panel.reset_run()
   local d = data()
   d.now = nil
   d.thinking_s = nil
+  d.rate_target = nil
+  d.rate = nil
 end
 
 -- The three lines for a live run: {goal, now, thinking} (each {caption, tooltip}; thinking is
@@ -93,7 +112,7 @@ function panel.lines(running, paused)
   local d = data()
   local out = {}
   local goal = d.goal and ("Goal: " .. d.goal) or "Goal: (none set yet)"
-  out.goal = {caption = panel.shorten(goal, panel.LINE_MAX), tooltip = goal}
+  out.goal = {caption = panel.shorten(goal, panel.GOAL_CUT), tooltip = goal}
   local now
   if d.now then
     now = (running and "Now: " or "Last: ") .. d.now.kind .. (d.now.why and (": " .. d.now.why)
@@ -101,7 +120,7 @@ function panel.lines(running, paused)
   else
     now = "Now: (no command yet)"
   end
-  out.now = {caption = panel.shorten(now, panel.LINE_MAX), tooltip = now}
+  out.now = {caption = panel.shorten(now, panel.NOW_CUT), tooltip = now}
   if not running and paused then
     local t = "Thinking" .. panel.ELLIPSIS
     if d.thinking_s then t = t .. " " .. d.thinking_s .. " s" end
@@ -109,6 +128,114 @@ function panel.lines(running, paused)
                                            .. "paused meanwhile"}
   end
   return out
+end
+
+------------------------------------------------------------------------------ status chip
+
+local COLORS = {
+  idle = {r = 0.70, g = 0.70, b = 0.70},      -- grey
+  starting = {r = 1.00, g = 0.82, b = 0.30},  -- yellow
+  playing = {r = 0.40, g = 0.86, b = 0.40},   -- green
+  thinking = {r = 0.50, g = 0.75, b = 1.00},  -- light blue
+  handing_back = {r = 1.00, g = 0.55, b = 0.20},  -- orange
+}
+panel.COLORS = COLORS
+
+-- The header's status chip for run state `state` (run.lua: idle / requested / running /
+-- take_back): {key, caption, tooltip, color}. `running`: a command runs now; `paused`: the game
+-- is paused (while running and no command runs: Claude is thinking).
+function panel.status(state, running, paused)
+  if state == "idle" then
+    return {key = "idle", caption = "Idle", color = COLORS.idle,
+            tooltip = "You are playing. Type an objective and press Take over."}
+  elseif state == "requested" then
+    return {key = "starting", caption = "Starting", color = COLORS.starting,
+            tooltip = "Take over requested: waiting for the companion to start Claude."}
+  elseif state == "take_back" then
+    return {key = "handing_back", caption = "Handing back", color = COLORS.handing_back,
+            tooltip = "Taking back: waiting for the companion to end the run."}
+  end
+  local back = "\nPress Take back or any movement key to take over."
+  if not running and paused then
+    local s = data().thinking_s
+    return {key = "thinking", caption = "Thinking" .. (s and (" " .. s .. " s") or ""),
+            color = COLORS.thinking,
+            tooltip = "Claude is deciding what to do next; the game is paused meanwhile." .. back}
+  end
+  return {key = "playing", caption = "Playing", color = COLORS.playing,
+          tooltip = "Claude is playing." .. back}
+end
+
+------------------------------------------------------------------------------ progress row
+
+-- Short names for the objective items players name by colour (judge.ITEM_ALIASES); other items:
+-- the prototype name with spaces ("iron-gear-wheel" -> "Iron gear wheel").
+local ITEM_LABELS = {
+  ["automation-science-pack"] = "Red science", ["logistic-science-pack"] = "Green science",
+  ["military-science-pack"] = "Military science", ["chemical-science-pack"] = "Blue science",
+  ["production-science-pack"] = "Purple science", ["utility-science-pack"] = "Yellow science",
+  ["space-science-pack"] = "White science",
+}
+
+function panel.item_label(item)
+  local label = ITEM_LABELS[item]
+  if label then return label end
+  local s = item:gsub("-", " ")
+  return s:sub(1, 1):upper() .. s:sub(2)
+end
+
+-- The companion's rate target for run `run_id` (ap_poll objective_rate: item, per_s, unit "s" |
+-- "min"). Replaces the one before; the measured rate is read again.
+function panel.set_rate_target(run_id, item, per_s, unit)
+  local d = data()
+  d.rate_target = {run_id = run_id, item = item, per_s = per_s, unit = unit}
+  d.rate = nil
+end
+
+-- The target for run `run_id`, or nil (none sent, or sent for another run).
+function panel.rate_target(run_id)
+  local t = data().rate_target
+  if t == nil or run_id == nil or t.run_id ~= run_id then return nil end
+  return t
+end
+
+-- The measured rate (items per second) of the target's item: read with `read(item)` (nil when it
+-- cannot be read), at most once per RATE_EVERY-tick block of game time (kept in
+-- storage.panel.rate; gui.on_tick refreshes at each block's start).
+function panel.measured_rate(target, read)
+  local d = data()
+  local r = d.rate
+  local block = math.floor(game.tick / panel.RATE_EVERY)
+  if r == nil or r.item ~= target.item or math.floor(r.tick / panel.RATE_EVERY) ~= block then
+    r = {item = target.item, tick = game.tick, per_s = read(target.item)}
+    d.rate = r
+  end
+  return r.per_s
+end
+
+local function fmt(x)
+  if x >= 100 then return string.format("%d", math.floor(x + 0.5)) end
+  local s = string.format("%.1f", x)
+  return s
+end
+
+local function fmt_target(x)
+  local s = string.format("%.2f", x):gsub("0+$", ""):gsub("%.$", "")
+  return s
+end
+
+-- The progress row for `target` at `per_s` measured: {caption, tooltip, value (0..1)}.
+function panel.progress(target, per_s)
+  local scale = target.unit == "min" and 60 or 1
+  local unit = target.unit == "min" and "per min" or "per s"
+  local caption = panel.item_label(target.item) .. " " .. fmt(per_s * scale) .. " / "
+                  .. fmt_target(target.per_s * scale) .. " " .. unit
+  local value = target.per_s > 0 and math.min(1, math.max(0, per_s / target.per_s)) or 0
+  return {caption = caption, value = value,
+          tooltip = target.item .. " produced by your force on this surface, averaged over the "
+                    .. "last game minute (hand-crafting included), against the objective's "
+                    .. "target. The objective check itself counts machines' output over 10 "
+                    .. "game minutes."}
 end
 
 return panel

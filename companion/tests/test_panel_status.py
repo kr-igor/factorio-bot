@@ -1,6 +1,7 @@
 """The Autopilot panel's status lines, companion side: the `goal` tool (sent to the mod, kept per
 game lineage, on the timeline, in notes_read), each action's `why` sent with ap_act (display
-only), and the thinking seconds on the daemon's poll (at most one per 5 s)."""
+only), the thinking seconds on the daemon's poll (at most one per 5 s) and the objective's rate
+target for the progress row (once per session)."""
 import pytest
 
 from autopilot.tools import GOAL_MAX
@@ -102,3 +103,67 @@ def test_daemon_sends_thinking_only_while_claude_plays():
     assert Daemon._thinking(SimpleNamespace(suspended=False, server=server,
                                             claude=SimpleNamespace(done=True))) is None
     assert Daemon._thinking(SimpleNamespace(suspended=False, server=None, claude=claude)) is None
+
+
+# --- the progress row: the objective's rate target on the daemon's poll ---------------------
+
+def test_panel_rate_is_the_objective_checks_target():
+    from autopilot.judge import panel_rate
+    assert panel_rate("Green science at 10 per second") == {
+        "item": "logistic-science-pack", "per_s": 10.0, "unit": "s"}
+    assert panel_rate("make iron-gear-wheel 30/min") == {
+        "item": "iron-gear-wheel", "per_s": 0.5, "unit": "min"}
+    assert panel_rate("chop a tree") is None
+    assert panel_rate("10 per second of nothing in particular") is None
+    assert panel_rate(None) is None
+
+
+async def _steps(daemon, cond, n=500):
+    import asyncio
+    for _ in range(n):
+        if cond():
+            return
+        await daemon.step()
+        await asyncio.sleep(0.02)
+    raise AssertionError("condition not reached")
+
+
+async def test_daemon_sends_the_rate_target_once_per_session(daemon, fake_game, fake_claude):
+    fake_claude.set(steps=[{"sleep": 30}])
+    fake_game.press_take_over("Red science at 2 per minute")
+    await _steps(daemon, lambda: fake_game.objective_rates)
+    for _ in range(5):
+        await daemon.step()
+    assert fake_game.objective_rates == [{"item": "automation-science-pack",
+                                          "per_s": 2 / 60, "unit": "min"}]
+    assert daemon.active.rate_sent is True
+
+
+async def test_daemon_sends_no_rate_for_an_objective_without_one(daemon, fake_game, fake_claude):
+    fake_claude.set(steps=[{"sleep": 30}])
+    fake_game.press_take_over("chop a tree")
+    await _steps(daemon, lambda: daemon.active is not None and daemon.active.server is not None)
+    for _ in range(5):
+        await daemon.step()
+    assert fake_game.objective_rates == [] and daemon.active.rate_sent is True
+    assert not any("objective_rate" in line for line in fake_game.received)
+
+
+def test_rate_is_sent_once_and_only_with_a_session():
+    from types import SimpleNamespace
+
+    from autopilot.daemon import Daemon
+    a = SimpleNamespace(suspended=False, server=object(), rate_sent=False,
+                        run=SimpleNamespace(objective="iron plates at 5/s"))
+    assert Daemon._objective_rate(a) == {"item": "iron-plate", "per_s": 5.0, "unit": "s"}
+    a.rate_sent = True
+    assert Daemon._objective_rate(a) is None
+    assert Daemon._objective_rate(None) is None
+    assert Daemon._objective_rate(SimpleNamespace(suspended=False, server=None, rate_sent=False,
+                                                  run=a.run)) is None
+
+
+async def test_poll_carries_the_rate(game, fake_game):
+    fake_game.press_take_over("x")
+    await game.poll(objective_rate={"item": "iron-plate", "per_s": 1.0, "unit": "s"})
+    assert fake_game.objective_rates == [{"item": "iron-plate", "per_s": 1.0, "unit": "s"}]

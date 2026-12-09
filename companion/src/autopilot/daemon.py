@@ -188,6 +188,8 @@ class ActiveRun:
     check: asyncio.Task | None = None
     check_exit: launcher.ExitInfo | None = None
     checks_failed: int = 0
+    # the panel's progress target (judge.panel_rate) went with a poll this session
+    rate_sent: bool = False
 
     @property
     def run_id(self) -> str:
@@ -296,8 +298,11 @@ class Daemon:
             await self._cap_run(a)
         elif a is not None and a.claude is not None and a.claude.done:
             await self._claude_exited()
+        rate = self._objective_rate(a)
         try:
-            reply = await self.game.poll(thinking_s=self._thinking(a))
+            reply = await self.game.poll(thinking_s=self._thinking(a), objective_rate=rate)
+            if rate is not None:
+                a.rate_sent = True
         except RconUnavailable as e:
             if not self._unreachable:
                 log.warning("game unreachable: %s (still polling; logged once per outage)", e)
@@ -305,6 +310,8 @@ class Daemon:
             return
         except GameError as e:
             log.error("ap_poll failed: %s", e)
+            if rate is not None:  # (a mod that refuses it: the panel goes without, polls go on)
+                a.rate_sent = True
             return
         if self._unreachable:
             log.info("game reachable again")
@@ -328,6 +335,18 @@ class Daemon:
         if a is None or a.suspended or a.server is None or a.claude is None or a.claude.done:
             return None
         return a.server.thinking_report()
+
+    @staticmethod
+    def _objective_rate(a: ActiveRun | None) -> dict | None:
+        """The panel's progress target to send with this poll (display only): the run's rate
+        objective as the objective check reads it (judge.panel_rate), once per session (after
+        ap_start, which clears the mod's); else None."""
+        if a is None or a.suspended or a.server is None or a.rate_sent:
+            return None
+        rate = judge.panel_rate(a.run.objective)
+        if rate is None:
+            a.rate_sent = True  # nothing to send for this objective
+        return rate
 
     async def _handle(self, state: str, run_id: str | None, reply: dict) -> None:
         a = self.active

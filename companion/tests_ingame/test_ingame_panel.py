@@ -4,7 +4,9 @@ the Now line, the thinking seconds come on the poll. The server has no player, s
 read with devtools' dev_panel (what every player's panel shows). Display only: nothing Claude
 observes changes."""
 import asyncio
+import re
 
+from autopilot import judge
 from test_ingame_actions import end_any_run, poll, start_run, teleport
 from test_ingame_build_plan import companion
 
@@ -31,7 +33,7 @@ def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
             run = Run.create(settings.runs_dir, "ingame-panel", "test", setup, {})
             server = build_server(game, run, settings)
             seen = {}
-            seen["start"] = (await asyncio.to_thread(panel, h))[0]
+            seen["start"], start_raw = await asyncio.to_thread(panel, h)
             before = await server.dispatch("observe_self", {})
             r = await server.dispatch("goal", {"text": "Smelt iron for the first labs"})
             assert r == {"status": "ok", "goal": "Smelt iron for the first labs"}, r
@@ -50,12 +52,16 @@ def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
             seen["after"] = (await asyncio.to_thread(panel, h))[0]
             await game.poll(thinking_s=40)
             seen["thinking"], raw = await asyncio.to_thread(panel, h)
+            # the progress row: the objective's rate target from the companion's poll
+            rate = judge.panel_rate("iron-plate at 2 per second")
+            await game.poll(objective_rate=rate)
+            _, rated = await asyncio.to_thread(panel, h)
             after = await server.dispatch("observe_self", {})
             notes = await server.dispatch("notes_read", {})
             await client.close()
-            return seen, raw, before, after, notes, run
+            return seen, raw, before, after, notes, run, start_raw, rated
 
-        seen, raw, before, after, notes, run = asyncio.run(main())
+        seen, raw, before, after, notes, run, start_raw, rated = asyncio.run(main())
         print("panel", seen, raw)
         # (the goal line keeps a goal set earlier in this game: none, or this test's own)
         assert seen["start"]["goal"] in ("Goal: (none set yet)",
@@ -76,8 +82,26 @@ def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
         assert notes["goal"] == "Smelt iron for the first labs"
         assert run.goal_read() == "Smelt iron for the first labs"
         assert poll(h)["paused"] is True
+        # the whole window's model (what a player with the default view sees)
+        m = start_raw["model"]
+        assert m["status"]["key"] == "thinking" and m["status"]["caption"] == "Thinking"
+        assert m["action"] == {"caption": "Take back", "enabled": True}
+        assert m["minimised"] is False and "progress" not in m  # no rate target yet
+        assert m["objective"]["editable"] is False and m["objective"]["expanded"] is False
+        assert m["objective"]["line"]["caption"] == "Objective: in-game action test"
+        m = raw["model"]
+        assert m["status"]["caption"] == "Thinking 40 s"
+        assert m["goal"]["caption"] == "Goal: Smelt iron for the first labs"
+        assert m["now"]["caption"] == "Last: wait: Let the furnaces smelt a few plates"
+        m = rated["model"]
+        assert re.fullmatch(r"Iron plate \d+(\.\d)? / 2 per s", m["progress"]["caption"]), m
+        assert 0 <= m["progress"]["value"] <= 1
     finally:
         end_any_run(h)
-    # no run live: the lines are hidden
-    lines, _ = panel(h)
+    # no run live: the lines are hidden, the window idle with the objective box
+    lines, raw = panel(h)
     assert lines == {"goal": None, "now": None, "thinking": None}
+    m = raw["model"]
+    assert m["status"]["caption"] == "Idle" and m["action"]["caption"] == "Take over"
+    assert m["objective"]["editable"] is True
+    assert "goal" not in m and "now" not in m and "progress" not in m
