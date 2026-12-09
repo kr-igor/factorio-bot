@@ -316,6 +316,30 @@ Facts and advice only (the no-templates rule); every number from GameData or Tas
 4. **Checkpoint saves in the player's saves folder** on the client (`autopilot-<run>-<n>`, every 30 game minutes): acceptable, or a different cadence?
 5. **Blueprint copy check** uses `dev_revive_ghosts` (devtools) to build the pasted ghosts, since there are no robots yet: acceptable, or should the controller hand-build the ghosts?
 
+## Decided while the player was away (controller, 2026-12-08; conservative, the player may change any)
+
+1. **Resources:** default settings, unchanged; the map is what the player chose. If Claude needs
+   an iron outpost ~300 tiles out, finding and connecting it is part of the test.
+2. **Game speed:**
+   - Test server: up to 4× is allowed. Only wall time changes; every action still takes its
+     game ticks, and the speed is recorded in the run's setup.
+   - Player's client: 1×, so the player's game is never changed.
+3. **Caps and starting points:**
+   - Caps as proposed: A 4 h / 600 calls, B 6 h / 1000, copy 2 h / 300, C 16 h / 3000, D 24 h / 5000.
+   - At most two runs per checkpoint.
+   - B and C start from the previous checkpoint's save on the test server.
+   - D, the ultimate test, starts from the clean save `autopilot-clean-98765`.
+4. **Client saves:**
+   - Names start with `autopilot-`, one every 30 game minutes, never overwriting another save.
+   - Test-server saves stay in the harness directory.
+5. **Blueprint copy check:**
+   - Test server: the full doubling check, with `dev_revive_ghosts` building the pasted
+     ghosts (devtools is test-only; this checks the module, not Claude's play).
+   - Player's client: devtools stays disabled. The controller blueprints Claude's module,
+     pastes it, and checks that every ghost places without collision, that the copy's edges
+     line up with the original's belts and poles, and that the blueprint needs no item a
+     paste can't carry.
+
 ## Riskiest parts
 
 - **Claude's design ability under "no templates"** at the scale of 118 assemblers + 224 furnaces: the tools check and estimate but don't design; modules may come out inefficient or non-tileable, and Claude may burn many calls iterating on `plan_check`.
