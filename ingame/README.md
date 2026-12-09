@@ -115,6 +115,20 @@ one JSON line each:
 - `dev_commands` → every registered command and its help text (`commands.commands`)
 - `dev_kill {unit_number, force?}` → the building dies (`entity.die(force)`: on_entity_died fires;
   `force = "enemy"` counts as a loss in `dev_pollution_report`)
+- Hand-craft parity (always on, no command needed): the game adds a player's finished hand crafts
+  to the force's item production statistics, but not the player-less test character's (it only
+  counts their ingredients as consumed; measured on 2.1.25). The game's `craft-item` research
+  triggers read those statistics (game totals, crafts made before the prerequisites included,
+  checked about once a second), so on this server a hand-crafted lab never researched
+  automation-science-pack. devtools adds the products of every finished hand craft of the test
+  character (intermediates included) for its surface, and the game's trigger then researches the
+  technology itself (`on_research_finished` fires). Finished crafts are read off the crafting
+  queue each tick; claude-autopilot's `craft` notifies (`remote` interface `autopilot-devtools`,
+  `crafting_queue_changing`) around its own begin / cancel so those changes are not counted.
+  `dev_hand_crafted` → `{counted}`: what devtools added. Other differences found, not changed
+  (none is on the green-science path): wood from hand-mined trees is not in the production
+  statistics (hand-mined ore is); a fallback `place` is not in the build-count statistics
+  (pickup is); no `on_player_*` events fire for the test character.
 - Judges (green-science plan, Task 13; read the world only, never visible to Claude):
   `dev_science_check {item, seconds?=600, recipe?=item, x1?, y1?, x2?, y2?}` → `{id}`: the player
   force's machines on the recipe sampled now and on the window's last tick; `{id}` → `pending`

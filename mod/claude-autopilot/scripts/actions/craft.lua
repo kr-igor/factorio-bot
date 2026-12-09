@@ -31,6 +31,17 @@ local craft = {interrupt_on = {}}
 
 local NO_PROGRESS_TICKS = 120
 
+-- Test server only: autopilot-devtools adds the playerless test character's finished hand crafts
+-- to the production statistics (a player's are counted by the game) and must not take this
+-- command's own queue changes for finished crafts. Notifies only; the interface does not exist
+-- in a player's game.
+local function queue_changing(c, phase)
+  local ifs = remote.interfaces
+  if ifs and ifs["autopilot-devtools"] and ifs["autopilot-devtools"].crafting_queue_changing then
+    remote.call("autopilot-devtools", "crafting_queue_changing", c, phase)
+  end
+end
+
 local function queue_of(c)
   local ok, q = pcall(function() return c.crafting_queue end)
   return (ok and q) or {}
@@ -107,9 +118,11 @@ function craft.start(ctx, args)
 
   storage.craft_seq = (storage.craft_seq or 0) + 1
   slot.seq = storage.craft_seq
+  queue_changing(c, "before")
   local before = queue_of(c)
   slot.queued_before = queue_total(before)
   local started = c.begin_crafting{recipe = name, count = count, silent = true}  -- audit: P
+  queue_changing(c, "after")
   local after = queue_of(c)
   slot.ours = queue_total(after) - slot.queued_before
   storage.craft_newest = {seq = slot.seq, ours = math.max(slot.ours, 0)}
@@ -181,6 +194,7 @@ function craft.stop(ctx)
     slot.final = {crafted = 0, cancelled = 0}
     return
   end
+  queue_changing(c, "before")
   local later = later_than(slot)
   local q = queue_of(c)
   local left, main = ours_left(slot, q, later)
@@ -209,6 +223,7 @@ function craft.stop(ctx)
       break
     end
   end
+  queue_changing(c, "after")
 end
 
 return craft

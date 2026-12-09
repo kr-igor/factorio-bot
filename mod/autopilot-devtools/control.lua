@@ -1676,7 +1676,108 @@ handlers.dev_charted = function(args)
   return {chunks = n, charted = charted, requested = requested, tick = game.tick}
 end
 
+------------------------------------------------------------------------------ hand-craft parity
+-- The test character has no player. The game takes the ingredients of its hand crafts out of the
+-- item production statistics (consumption) but never adds the products (measured on 2.1.25: a
+-- lab and its gears, cables, circuits and belts all at `produced` 0). A player's hand crafts are
+-- counted, and the game's craft-item research triggers read those statistics: their totals for
+-- the game, crafts made before the prerequisites included, checked once the prerequisites are
+-- researched (measured: on_flow("copper-plate", 10) researched electronics; a lab counted before
+-- steam-power researched automation-science-pack as soon as steam-power was). So a run on the
+-- test server never got automation-science-pack from its hand-crafted lab. On a player's client
+-- the game does all this itself and this mod is not loaded.
+--
+-- What devtools does: for the test character only, every finished hand craft (intermediates
+-- included) adds its products to the force's item production statistics for the character's
+-- surface; the game's own triggers then research the technology (on_research_finished fires).
+-- Finished crafts are read from the crafting queue: between two looks, with nothing else
+-- changing it, the game only takes crafts off its head. claude-autopilot's craft action, which
+-- is the only thing that queues or cancels on this character, notifies through the
+-- "autopilot-devtools" interface around begin_crafting / cancel_crafting ("before": count what
+-- finished up to now, "after": take the changed queue as the new base without counting it).
+
+local function queue_snapshot(c)
+  local ok, q = pcall(function() return c.crafting_queue end)
+  local out = {}
+  for _, e in ipairs((ok and q) or {}) do out[#out + 1] = {recipe = e.recipe, count = e.count} end
+  return out
+end
+
+-- Crafts finished between `old` and `new` ({recipe -> crafts}), or nil when `new` is not `old`
+-- with crafts taken off its head (then the queue changed some other way: nothing is counted).
+local function finished_crafts(old, new)
+  local k = #old - #new -- entries finished whole
+  if k < 0 then return nil end
+  for j = 1, #new do
+    local o, n = old[k + j], new[j]
+    if n.recipe ~= o.recipe or (j == 1 and n.count > o.count) or (j > 1 and n.count ~= o.count) then
+      return nil
+    end
+  end
+  local done = {}
+  for i = 1, k do done[old[i].recipe] = (done[old[i].recipe] or 0) + old[i].count end
+  if #new > 0 and old[k + 1].count > new[1].count then
+    local r = old[k + 1].recipe
+    done[r] = (done[r] or 0) + old[k + 1].count - new[1].count
+  end
+  return done
+end
+
+local function count_products(c, done)
+  local stats = c.force.get_item_production_statistics(c.surface)
+  local counted = storage.dev_hand_crafted or {}
+  storage.dev_hand_crafted = counted
+  for recipe, crafts in pairs(done) do
+    local proto = prototypes.recipe[recipe]
+    for _, p in pairs(proto and proto.products or {}) do
+      if p.type == "item" then
+        local per = (p.amount or ((p.amount_min or 0) + (p.amount_max or 0)) / 2)
+                    * (p.probability or 1) + (p.extra_count_fraction or 0)
+        local n = math.floor(per * crafts + 0.5)
+        if n > 0 then
+          stats.on_flow(p.name, n)
+          counted[p.name] = (counted[p.name] or 0) + n
+        end
+      end
+    end
+  end
+end
+
+-- Count what the test character finished since the last look; with `count` false, only look.
+local function craft_watch(count)
+  local c = test_character()
+  local w = storage.dev_craft_watch
+  if not c then
+    storage.dev_craft_watch = nil
+    return
+  end
+  local now = queue_snapshot(c)
+  if count and w and w.unit == c.unit_number then
+    local done = finished_crafts(w.queue, now)
+    if done then
+      count_products(c, done)
+    else
+      log("[autopilot-devtools] crafting queue changed unannounced; not counted")
+    end
+  end
+  storage.dev_craft_watch = {unit = c.unit_number, queue = now}
+end
+
+remote.add_interface("autopilot-devtools", {
+  -- claude-autopilot's craft action, around its own changes to a character's crafting queue.
+  crafting_queue_changing = function(character, phase)
+    if character == nil or character ~= test_character() then return end
+    craft_watch(phase == "before")
+  end,
+})
+
+-- {}: what devtools added to the production statistics for the test character's hand crafts.
+handlers.dev_hand_crafted = function()
+  return {counted = storage.dev_hand_crafted or {}}
+end
+
 script.on_event(defines.events.on_tick, function()
+  craft_watch(true)
   measure_tick()
   follow_chart(false)
   if storage.dev_tracking then
