@@ -283,7 +283,7 @@ without a lineage); `timeline.py` the kinds `script_saved` and `script_deleted`;
 test (past the plan store's 200), and `listing()` returns 20 with `scripts_total`. Only
 per-script sizes are bounded: code 16 KB, 30 parameters, a parameter's doc 200 characters, 50
 choices, the script's doc 300 characters, 10 runs kept on its record. The plan store's own cap
-(200 plans) is unchanged.
+(200 plans) was left to Task 5, which removed it.
 
 ### Departures from the plan's text, and why
 
@@ -306,3 +306,52 @@ choices, the script's doc 300 characters, 10 runs kept on its record. The plan s
   number and str; parameter names are a letter then up to 39 letters, digits and `_`.
 - **`ScriptStore.save` checks sizes and formats** (code, schema, doc); the AST gate stays with
   `script_save` (Task 5), so the store never parses code.
+
+## Task 5: the script tools
+
+`tools.py` gains `script_save`, `script_run`, `script_show`, `script_list` and `script_delete`
+(in `PLANNING_TOOLS`: no game time passes; a run is awaited and never blocks RCON polling).
+`script_save` parses the code with the AST gate and stores it (nothing runs); its description
+holds the sandbox's rules, the limits and `reference_text()`. `script_run` runs a stored script
+or trial code, checks the params, canonicalises the plan (`canonical_plan`, then `_plan_arg`
+with `MAX_STORED_ENTRIES`), takes `plan_sha256` of the canonical plan, checks it as `plan_check`
+does (or `validate_tiling` with `tiled`), estimates rates on request, stores it with `save_as`
+(with `source`), and appends the run to the script's record. `plan_show` returns `source`;
+`_save_plan` stores it. Tests: `companion/tests/test_tools_script.py` (43, against FakeGame
+and the real sandbox), plus the tool listing in `test_tools.py` and the no-templates scan over
+the new descriptions (`ALLOWED` still empty).
+
+**No cap on the number of stored plans** (the player, 2026-12-09, as for scripts): `MAX_PLANS`
+is gone; a test stores 231 plans. `plan_list` pages (at most 50 per page, and within the result
+budget), with `count` (the total), `from` and `more`; `script_list` pages the same way (20 per
+page, `scripts_total`, `start`). Per-plan (2 000 entries) and per-script sizes stay bounded.
+
+| Result, with a 2 000-entry plan and a 16 KB script | Bytes (limit 12 000) |
+|---|---|
+| every `script_save`, `script_run` (with `save_as`, `rates`, `tiled`), `script_show`, `script_list`, `plan_show` | under 12 000 (asserted) |
+
+### Departures from the plan's text, and why
+
+- **The tests are in a new file, `test_tools_script.py`,** not in `test_tools.py`: another lane
+  changes `test_tools.py` at the same time; only the tool listing there gains the five names.
+- **`script_save`'s gate refusal is `bad_args`** (as the plan's table says) with `error {kind:
+  gate | SyntaxError, message, line}`; `script_run` of trial code the gate refuses is
+  `forbidden` (the run's own reason).
+- **`params_schema` is at most 4 096 bytes of JSON** (new): `script_show` returns the schema,
+  and its size was otherwise bounded only per field.
+- **The check's errors are `first_errors`** (at most 10) beside the brief's counts (`errors` is
+  the count in `plans.check_summary`).
+- **`check: false` with `save_as`** stores the plan with `{ok: null, skipped}`; **with
+  `tiled`** the stored verdict is the plan's own check (run again alone), not the two copies'.
+  `tiled` with `check: false` is refused.
+- **`show_plan` over 300 entries is refused before anything is stored or recorded,** since the
+  entry count is known only after the run.
+- **Only runs that give a plan are recorded** on the script's record (`runs` keeps
+  `plan_sha256`, which a failed run has none of).
+- **`differs_from_last`** is `{plan_sha256_before, changed: [code_sha256 | facts_sha256 |
+  runner_version]}`.
+- **A trial's `save_as`** stores the plan without a `source` (a source names a stored script).
+- **`plan_list` and `script_list` take `start`;** `plan_list` entries carry `script` when a
+  script made the plan.
+- **`script_run` is in `PLAN_RESULT_TOOLS`** (the 48 KB budget) only so `show_plan` can return
+  300 entries; without `show_plan` the result is trimmed to 10.5 KB.
