@@ -118,7 +118,8 @@
 --     only reads, once per tick, what it watches (the character's item count, a building's
 --     output count or status, a technology's researched flag). The character is left as it is
 --     (no walking / mining / selection state is set), so a player standing still is all it is;
---     the player's machines, research and the character's own crafting queue run meanwhile.
+--     the player's machines, research and the character's own crafting queue run meanwhile
+--     (its crafted / queue_empty conditions read the queue through crafting.lua, item R).
 -- 16. actions/mine_area.lua writes nothing itself: for each tree or rock in the area that the
 --     force can see (sight below), nearest first, it runs walk.lua's steps (item 1: walking speed,
 --     never teleported) until the target is within hand-mining reach (reach_mine below), then
@@ -154,11 +155,16 @@
 --     the player path builds in the command's first running tick, after can_place passed at
 --     start; nothing is touched before then.
 --     actions/craft.lua calls
---     `character.begin_crafting{recipe, count, silent = true}` and
---     `character.cancel_crafting{index, count}`, the calls behind a player's click in the crafting
---     menu and on a queue slot. The game takes the ingredients, auto-queues intermediates, crafts
---     at the character's crafting speed and gives the ingredients back on cancel; the mod moves no
---     item itself. `recipe_available` / `craft_shortfall` below are the checks before it.
+--     `character.begin_crafting{recipe, count, silent = true}` (craft) and
+--     `character.cancel_crafting{index, count}` (a blocking craft's own crafts when it is
+--     interrupted, and craft_cancel's crafts from the queue's tail), the calls behind a player's
+--     click in the crafting menu and on a queue slot. The game takes the ingredients,
+--     auto-queues intermediates, crafts at the character's crafting speed and gives the
+--     ingredients back on cancel; the mod moves no item itself. A background craft (wait false)
+--     only queues: the game works the queue at its own speed while later actions run, as a
+--     player's queue works while they walk; nothing but craft_cancel, the player and the game
+--     touches it after that. `recipe_available` / `craft_shortfall` below are the checks before
+--     it.
 --  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
 --     ap_production and ap_dump read an entity, prototypes (ap_dump: every recipe, item,
 --     placeable entity and technology, with the force's enabled / researched flags) and the
@@ -185,6 +191,9 @@
 --     ticks_to_respawn, the character-corpses at the run's death places and what they hold)
 --     reads only; storage.run_deaths (where the run's character died) and storage.test_respawn
 --     (devtools' respawn emulation, test server only) are mod storage.
+--     crafting.lua (the character's crafting queue, watched: what finished, a queue the game
+--     holds because the inventory is full, the time left at the character's speed) reads the
+--     queue and writes only mod storage (storage.craft_watch).
 -- ==============================================================================
 
 local honesty = {}

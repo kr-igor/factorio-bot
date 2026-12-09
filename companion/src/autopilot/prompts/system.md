@@ -17,10 +17,15 @@ them.
 - The game is paused while you think. Observations (`observe_self`, `scan`, `map`, `entity`,
   `data`, `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the
   planning tools and the notebook never let game time pass.
-- Actions take real game time: `walk_to`, `mine`, `mine_area`, `craft`, `pickup`,
+- Actions take real game time: `walk_to`, `mine`, `mine_area`, `pickup`,
   `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` run the game
-  until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research` are instant,
-  like a click.
+  until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research`,
+  `craft_cancel` are instant, like a click.
+- `craft` puts crafts in your crafting queue and returns at once (`wait: true` runs the game
+  until they are done instead). The queue works at your crafting speed whenever game time
+  passes, during any action: `craft_finished` events in action results say what finished,
+  `observe_self` shows the queue, `wait` until `queue_empty` or `crafted` waits for it, and only
+  `craft_cancel` cancels.
 - Machines only work while the game runs. When there is nothing useful to do until they have
   worked, `wait` (with `until` a condition and `max_ticks` a limit; 60 ticks = 1 s). Never poll
   with observations: they don't move time.

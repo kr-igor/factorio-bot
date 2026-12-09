@@ -46,7 +46,8 @@ def test_self_reports_protocol_fields(lua_mod, observe):
     assert s["health"] == 180 and s["alive"] is True
     assert s["inventory"] == {"wood": 4, "iron-plate": 8, "iron-plate@rare": 2}
     assert s["cursor"] == {"name": "wood", "count": 3}
-    assert s["crafting_queue"] == [{"recipe": "iron-gear-wheel", "count": 2}]
+    assert s["crafting_queue"] == [{"recipe": "iron-gear-wheel", "count": 2, "progress": 0,
+                                    "ticks_left": 62}]
     assert s["reach"] == {"build": 10, "mine": 2.7, "resource": 2.7}
     assert s["tick"] == 1000
 

@@ -183,7 +183,7 @@ def test_craft_never_completes_before_the_recipe_time(h):
     progress reaches 1), and the plates are paid for."""
     setup(h, iron_plate=6)
     tick = poll(h)["tick"]
-    act(h, "c1", "craft", {"recipe": "iron-gear-wheel", "count": 3})
+    act(h, "c1", "craft", {"recipe": "iron-gear-wheel", "count": 3, "wait": True})
     s = wait_end(h, "c1")
     print("craft", s["report"])
     assert s["status"] == "finished", s
@@ -193,7 +193,7 @@ def test_craft_never_completes_before_the_recipe_time(h):
 
 def test_cancelled_crafting_gives_everything_back(h):
     setup(h, iron_plate=20)
-    act(h, "c1", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    act(h, "c1", "craft", {"recipe": "iron-gear-wheel", "count": 10, "wait": True})
     deadline = time.monotonic() + 20
     while status(h, "c1")["report"].get("crafted", 0) < 2:
         assert time.monotonic() < deadline
@@ -205,6 +205,45 @@ def test_cancelled_crafting_gives_everything_back(h):
     gears, plates = inv.get("iron-gear-wheel", 0), inv.get("iron-plate", 0)
     assert gears >= 2 and plates + 2 * gears == 20 and set(inv) <= {"iron-gear-wheel",
                                                                      "iron-plate"}
+    assert totals(h)["crafting"] == 0
+
+
+def test_background_craft_never_finishes_before_the_recipe_time(h):
+    """A background craft only queues (no game time); the gears come during a later wait at the
+    recipe's real time: sampled while it runs, never more than one per 31 ticks since queueing."""
+    setup(h, iron_plate=10)
+    tick = poll(h)["tick"]
+    act(h, "c1", "craft", {"recipe": "iron-gear-wheel", "count": 5})
+    s = status(h, "c1")
+    assert s["status"] == "finished" and s["report"]["ticks"] == 0, s
+    assert poll(h)["tick"] == tick and inventory(h) == {}
+    act(h, "w", "wait", {"until": {"queue_empty": True}})
+    while True:
+        st = status(h, "w")
+        inv = inventory(h)
+        now = poll(h)["tick"]
+        assert inv.get("iron-gear-wheel", 0) <= (now - tick) // 31 + 1, (inv, now - tick)
+        if st["status"] != "running":
+            break
+        time.sleep(0.02)
+    assert inventory(h) == {"iron-gear-wheel": 5} and poll(h)["tick"] - tick >= 5 * 31
+
+
+def test_craft_cancel_gives_everything_back(h):
+    setup(h, iron_plate=29, stone=5)
+    act(h, "a", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    act(h, "b", "craft", {"recipe": "burner-mining-drill", "count": 1})
+    act(h, "w", "wait", {"ticks": 100})
+    wait_end(h, "w")
+    act(h, "x", "craft_cancel", {})
+    s = status(h, "x")
+    print("craft_cancel", s["report"])
+    assert s["status"] == "finished", s
+    inv = inventory(h)
+    gears, plates = inv.get("iron-gear-wheel", 0), inv.get("iron-plate", 0)
+    assert gears >= 2 and plates + 2 * gears == 29 and inv.get("stone", 0) + 5 * inv.get(
+        "stone-furnace", 0) == 5, inv
+    assert set(inv) <= {"iron-gear-wheel", "iron-plate", "stone", "stone-furnace"}
     assert totals(h)["crafting"] == 0
 
 

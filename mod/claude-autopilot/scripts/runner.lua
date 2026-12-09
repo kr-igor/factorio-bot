@@ -26,6 +26,7 @@
 
 local bridge = require("scripts.bridge")
 local run = require("scripts.run")
+local crafting = require("scripts.crafting")
 
 local runner = {}
 
@@ -166,6 +167,38 @@ local function event(cmd, name, reason, extra)
   cmd.events[#cmd.events + 1] = e
 end
 
+-- The character's crafting queue works on during every command (crafts queued by a background
+-- `craft`, or the player's own): what finished since the last look becomes the command's
+-- craft_finished events, one per recipe, its count added up and its tick the last finish
+-- ({event, recipe, count, tick}); a queue the game holds because a finished craft does not fit
+-- in the inventory becomes one crafting_held event ({event, reason = "inventory_full", recipe}).
+local function crafting_events(cmd, character)
+  local ok, err = pcall(function()
+    crafting.look(character)
+    local d = crafting.drain()
+    if d.done then
+      local names = {}
+      for r in pairs(d.done) do names[#names + 1] = r end
+      table.sort(names)
+      for _, r in ipairs(names) do
+        local found = nil
+        for _, e in ipairs(cmd.events) do
+          if e.event == "craft_finished" and e.recipe == r then found = e end
+        end
+        if found then
+          found.count, found.tick = found.count + d.done[r], game.tick
+        else
+          event(cmd, "craft_finished", nil, {recipe = r, count = d.done[r]})
+        end
+      end
+    end
+    if d.held then
+      event(cmd, "crafting_held", "inventory_full", {recipe = d.held})
+    end
+  end)
+  if not ok then log("[claude-autopilot] crafting watch failed: " .. tostring(err)) end
+end
+
 -- ctx.note(name, extra) adds an event to the command's event list.
 -- ctx.force is the run's force (the character's; while dead, as runner.force).
 local function make_ctx(cmd, player, character)
@@ -193,6 +226,7 @@ end
 -- End the live command: stop what it set, record, pause, in this tick.
 local function finish(cmd, status, reason, report, ctx)
   ctx = ctx or ctx_of(cmd)
+  crafting_events(cmd, ctx.character)
   local module = kinds[cmd.kind]
   if module and module.stop then
     local ok, err = pcall(module.stop, ctx)
@@ -261,8 +295,9 @@ function runner.act(command_id, kind, args)
   local res = guarded(cmd, ctx, module.start, ctx, args)
   if res and res.error then refuse(res.error, res.detail) end
 
-  -- Accepted: a yielded command still live is superseded by this one.
-  if live then finish(live, "interrupted", "superseded") end
+  -- Accepted: a yielded command still live is superseded by this one (unless its start already
+  -- did that: craft_cancel supersedes a yielded craft before it touches the queue).
+  if live and live.status == "yielded" then finish(live, "interrupted", "superseded") end
   remember(cmd)
   d.live = cmd
   if res and res.status then
@@ -353,6 +388,7 @@ function runner.on_tick()
     cmd.alive_seen = true
   end
   cmd.ticks = cmd.ticks + 1
+  crafting_events(cmd, ctx.character)
   local res = guarded(cmd, ctx, kinds[cmd.kind].tick, ctx)
   if res then end_with(cmd, res, ctx) end
 end
@@ -405,6 +441,7 @@ function runner.reset()
   local d = data()
   if d.live then finish(d.live, "interrupted", "run_ended") end
   storage.runner = nil
+  crafting.reset()
   data()
 end
 

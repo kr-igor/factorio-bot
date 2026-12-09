@@ -1829,6 +1829,26 @@ remote.add_interface("autopilot-devtools", {
   end,
 })
 
+-- {}: test set-up between tests: cancels the test character's whole crafting queue (the game
+-- gives the ingredients back; crafts queued in the background by one test would otherwise go on
+-- in the next, since a run's end leaves the queue to the player). Finished crafts up to now are
+-- counted for parity first. -> {cancelled = crafts}
+handlers.dev_clear_crafting = function()
+  local c = test_character()
+  if not c then return {cancelled = 0} end
+  craft_watch(true)
+  local n = 0
+  for _ = 1, 1000 do
+    local q = c.crafting_queue
+    if q == nil or #q == 0 then break end
+    local e = q[#q]
+    n = n + (e.prerequisite and 0 or e.count)
+    c.cancel_crafting{index = e.index, count = e.count}
+  end
+  craft_watch(false)
+  return {cancelled = n}
+end
+
 -- {}: what devtools added to the production statistics for the test character's hand crafts.
 handlers.dev_hand_crafted = function()
   return {counted = storage.dev_hand_crafted or {}}

@@ -140,9 +140,14 @@ one JSON line each:
   automation-science-pack. devtools adds the products of every finished hand craft of the test
   character (intermediates included) for its surface, and the game's trigger then researches the
   technology itself (`on_research_finished` fires). Finished crafts are read off the crafting
-  queue each tick; claude-autopilot's `craft` notifies (`remote` interface `autopilot-devtools`,
-  `crafting_queue_changing`) around its own begin / cancel so those changes are not counted.
-  `dev_hand_crafted` → `{counted}`: what devtools added. Other differences found, not changed
+  queue each tick, whatever command is running (crafts queued by a background `craft` finish
+  during walk_to, mine, wait ...: `tests_ingame/test_ingame_craft.py` walks while 10 gears are
+  made and checks they are all counted); claude-autopilot's `craft` and `craft_cancel` notify
+  (`remote` interface `autopilot-devtools`, `crafting_queue_changing`, through
+  `scripts/crafting.lua`) around their own begin / cancel so those changes are not counted.
+  `dev_hand_crafted` → `{counted}`: what devtools added. `dev_clear_crafting` → `{cancelled}`:
+  cancels the test character's whole crafting queue (test set-up: a run's end leaves the queue
+  to the player, so `end_any_run` in the in-game tests clears it between tests). Other differences found, not changed
   (none is on the green-science path): wood from hand-mined trees is not in the production
   statistics (hand-mined ore is); a fallback `place` is not in the build-count statistics
   (pickup is); no `on_player_*` events fire for the test character.

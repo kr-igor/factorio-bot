@@ -49,7 +49,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "place", "place_line", "build_plan",
+ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "insert", "take", "service",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
@@ -85,7 +85,8 @@ DIRECTIONS = ("north", "east", "south", "west")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
 MAX_WAIT_TICKS = 36000  # the mod's cap: 10 game minutes
-WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status", "respawned")
+WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status", "respawned",
+                   "queue_empty", "crafted")
 ENTITY_STATUS_RE = re.compile(r"^[a-z][a-z_]*$")
 DATA_KINDS = ("recipe", "item", "entity", "technology")
 PRODUCTION_SECONDS = (60, 600, 3600)
@@ -456,10 +457,20 @@ def _wait_condition(u: Any) -> dict[str, Any]:
                            f"\"iron-plate\", got {n!r}")
         return n
 
-    if key == "respawned":
+    if key in ("respawned", "queue_empty"):
         if v is True:
             return {key: True}
-        raise ArgError("bad_args", f"until.respawned must be true, got {v!r}")
+        raise ArgError("bad_args", f"until.{key} must be true, got {v!r}")
+    if key == "crafted":
+        if not isinstance(v, dict) or ("recipe" in v) == ("item" in v) or \
+                not set(v) <= {"recipe", "item", "count"}:
+            raise ArgError("bad_args", "until.crafted must be {\"recipe\": name} or "
+                           "{\"item\": name}, with an optional \"count\", got " + repr(v))
+        what = "recipe" if "recipe" in v else "item"
+        out: dict[str, Any] = {what: name(v[what], what)}
+        if "count" in v:
+            out["count"] = count(v["count"])
+        return {key: out}
     if key == "research_done":
         if v is True:
             return {key: True}
@@ -498,6 +509,7 @@ class FactorioServer(MCPServer):
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
             "pickup_many": self._pickup_many, "craft": self._craft,
+            "craft_cancel": self._craft_cancel,
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take, "service": self._service,
@@ -710,10 +722,40 @@ class FactorioServer(MCPServer):
         if not _is_int(count) or not 1 <= count <= MAX_CRAFT_COUNT:
             raise ArgError("bad_args", f"count must be an integer from 1 to {MAX_CRAFT_COUNT}, "
                            f"got {count!r}")
+        game_args: dict[str, Any] = {"recipe": recipe, "count": count}
+        if _given(args, "wait"):
+            if not isinstance(args["wait"], bool):
+                raise ArgError("bad_args", f"wait must be true or false, got {args['wait']!r}")
+            if args["wait"]:
+                game_args["wait"] = True
         result = self._action_result(await self.game.run_command(
-            protocol.CRAFT, {"recipe": recipe, "count": count}, **self._wait_kwargs()))
+            protocol.CRAFT, game_args, **self._wait_kwargs()))
         if isinstance(result.get("report"), dict):
             _lists(result["report"], "queued", "missing")
+        return result
+
+    async def _craft_cancel(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "recipe"):
+            recipe = args["recipe"]
+            if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
+                raise ArgError("bad_args", f"recipe must be a recipe name like "
+                               f"\"iron-gear-wheel\" (lowercase, dashes), got {recipe!r}")
+            game_args["recipe"] = recipe
+        if _given(args, "count"):
+            count = args["count"]
+            if not _is_int(count) or not 1 <= count <= MAX_CRAFT_COUNT:
+                raise ArgError("bad_args", f"count must be an integer from 1 to "
+                               f"{MAX_CRAFT_COUNT}, got {count!r}")
+            game_args["count"] = count
+        result = self._action_result(await self.game.run_command(
+            protocol.CRAFT_CANCEL, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "queue")
+            for k in ("cancelled", "returned"):
+                if report.get(k) == []:
+                    report[k] = {}
         return result
 
     async def _place(self, args: dict) -> dict:
@@ -1911,7 +1953,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def observe_self() -> str:
         """Your character: position, health, inventory, cursor, crafting queue, reach distances
         (reach.build 10, reach.resource / reach.mine about 2.7) and the game tick. No game time
-        passes. corpses (when there are any): your character-corpses {position, items}.
+        passes. crafting_queue: in order [{recipe, count, prerequisite (an intermediate queued
+        for a later craft), progress (the first entry's craft, 0..1), ticks_left (game ticks
+        until that entry is done, an estimate at your crafting speed)}].
+        crafted_since_last_look {recipe: crafts} (when any finished since the last
+        observe_self). crafting_held "inventory_full": the queue waits because a finished
+        craft doesn't fit in your inventory; make room. corpses (when there are any): your character-corpses {position, items}.
         While your character is dead: alive false and dead {ticks_to_respawn, respawn_position,
         corpses}; the game respawns you after ticks_to_respawn game ticks, which pass only while
         an action runs (wait). Other tools that need your character answer `dead` meanwhile."""
@@ -2025,18 +2072,49 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         count: Annotated[int, Field(description="How many crafts, 1 to 10000; a craft makes the "
                                                 "recipe's product amount (2 for copper-cable).")],
         why: Why,
+        wait: Annotated[bool | None, Field(
+            description="false (default): queue and return at once; true: game time passes "
+                        "until these crafts are done.")] = None,
     ) -> str:
-        """Hand-craft from your inventory, anywhere (reach does not matter). The game takes the
-        ingredients at once and queues the intermediates it can make (gears for a
-        burner-mining-drill: report.queued). It takes the recipe's real time (gear 0.5 s,
-        burner-mining-drill 2 s plus its gears and furnace); game time passes until the crafts
-        are done. finished: report.crafted, report.produced. blocked (nothing used):
-        missing_ingredients (report.missing [{name, count}]: mine or smelt those first),
-        recipe_unavailable (not researched, or made only in a machine: iron-plate is smelted in
-        a furnace), inventory_full. interrupted: crafts not done are cancelled and their
-        ingredients given back."""
-        return dumps(await server.dispatch("craft", {"recipe": recipe, "count": count,
-                                                     "why": why}))
+        """Hand-craft from your inventory, anywhere (reach does not matter), through your
+        crafting queue. The game takes the ingredients at once and queues the intermediates it
+        can make (gears for a burner-mining-drill: report.queued). Each craft takes the recipe's
+        real time at your crafting speed (gear 0.5 s, burner-mining-drill 2 s plus its gears and
+        furnace), and the queue is worked in order, oldest first.
+        wait false (default): finished at once, no game time passes; the queue goes on working
+        while later actions run (walk_to, mine, build, service, wait ...): report.queued_before
+        (crafts ahead), report.queue_position, report.eta_ticks (game ticks until these crafts
+        are done; they pass only while an action runs). Action results then carry
+        craft_finished events {recipe, count}; observe_self shows the queue; wait until
+        {"crafted": ...} or {"queue_empty": true} waits for them; craft_cancel cancels.
+        wait true: game time passes until the crafts are done: report.crafted,
+        report.produced; interrupted: its crafts not done are cancelled and their ingredients
+        given back.
+        blocked (nothing used): missing_ingredients (report.missing [{name, count}]: mine or
+        smelt those first), recipe_unavailable (not researched, or made only in a machine:
+        iron-plate is smelted in a furnace), inventory_full (wait true)."""
+        args = {"recipe": recipe, "count": count, "why": why, "wait": wait}
+        return dumps(await server.dispatch("craft", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
+    async def craft_cancel(
+        why: Why,
+        recipe: Annotated[str | None, Field(
+            description="Only crafts of this recipe (default: any recipe).")] = None,
+        count: Annotated[int | None, Field(
+            description="How many crafts, counted from the end of the queue (default: all of "
+                        "them).")] = None,
+    ) -> str:
+        """Cancel queued hand crafts, from the end of your crafting queue backwards (the last
+        queued first, the one in progress last, its progress lost). The game gives the
+        ingredients back. Counts and cancels the crafts you asked for; intermediates the game
+        queued for one go with it when its whole queue entry goes, otherwise they stay queued
+        and come out as items. More than are queued cancels all there are. No game time passes.
+        finished: report.cancelled {recipe: crafts}, report.returned {item: count},
+        report.queue (what is left). blocked / not_queued: nothing of that recipe queued."""
+        args = {"why": why, "recipe": recipe, "count": count}
+        return dumps(await server.dispatch("craft_cancel", {k: v for k, v in args.items()
+                                                            if v is not None}))
 
     async def place(
         item: Annotated[str, Field(description="The item to build from your inventory, e.g. "
@@ -2316,9 +2394,14 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "{\"item_count\": {\"name\", \"count\"}} (your inventory), "
                         "{\"entity_status\": {\"unit_number\", \"status\"}} (working, no_fuel, "
                         "no_ingredients, full_output, ...), {\"research_done\": true} (the "
-                        "current one), {\"research_done\": \"<technology>\"} or "
+                        "current one), {\"research_done\": \"<technology>\"}, "
                         "{\"respawned\": true} (you have a character again after dying; while "
-                        "dead only ticks, respawned and research_done are taken).")] = None,
+                        "dead only ticks, respawned and research_done are taken), "
+                        "{\"queue_empty\": true} (your crafting queue is empty) or "
+                        "{\"crafted\": {\"recipe\" or \"item\", \"count\"?}} (with count: that "
+                        "many crafts of the recipe, or items made by your crafts, finished "
+                        "during this wait; without count: none of them left in your crafting "
+                        "queue).")] = None,
         max_ticks: Annotated[int | None, Field(
             description="With until: give up after this many ticks (default and at most "
                         "36000 = 10 game minutes).")] = None,
@@ -2327,7 +2410,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         Use it instead of repeated observations when machines need time. finished with
         report.condition_met true (report.waited, report.value; waited 0 if it already held),
         or finished / max_ticks with condition_met false (it did not happen: look with entity).
-        blocked / entity_gone. About 2 real minutes per call: then yielded, call
+        blocked / entity_gone; blocked / inventory_full (queue_empty, crafted: your crafting
+        queue waits for room in your inventory). About 2 real minutes per call: then yielded, call
         continue_command to wait on. A burner-mining-drill has no output: watch the furnace it
         feeds."""
         args = {"why": why, "ticks": ticks, "until": until, "max_ticks": max_ticks}
@@ -2787,7 +2871,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     return [observe_self, scan, research, entity, data, production, area_status, power,
             pollution, finished, map, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
-            plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, place,
+            plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, craft_cancel,
+            place,
             place_line, build_plan, pickup, pickup_many,
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,

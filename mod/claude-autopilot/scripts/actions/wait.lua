@@ -15,6 +15,13 @@
 --                                              no_input_fluid, output_full, ...)
 --                respawned = true              the run's character exists (after a death: the
 --                                              game has respawned it)
+--                queue_empty = true            the character's crafting queue is empty
+--                crafted = {recipe | item, count?}  hand crafts (main crafts, scripts/crafting.lua):
+--                                              with count, `count` crafts of the recipe (or
+--                                              `count` of the item made by finished crafts) have
+--                                              finished since the wait started; without count,
+--                                              no craft of the recipe (or making the item) is
+--                                              left in the queue (met at once when none is)
 --   max_ticks  with until: give up after this many ticks (1..MAX_TICKS, default MAX_TICKS).
 --
 -- Refused with bad_args (nothing changed, no tick): neither or both of ticks / until, ticks or
@@ -22,7 +29,8 @@
 -- item / technology / status, a building not found within target's search radius (64 tiles of
 -- the character) or not of the character's force, entity_output on a building without an output
 -- or chest (a burner drill drops its ore on the ground or into the building in front),
--- research_done = true with nothing being researched.
+-- research_done = true with nothing being researched, crafted without exactly one of recipe and
+-- item (an unknown recipe or item).
 --
 -- While the character is dead (runner.dead) wait is the one command that runs (while_dead): the
 -- game time a player spends waiting for the respawn. Then only ticks, respawned and
@@ -31,21 +39,28 @@
 --
 -- Ends: finished (condition_met = true) when the condition holds - at once (no tick) when it
 -- already holds at the start; finished with reason max_ticks (condition_met = false) after
--- max_ticks; blocked / entity_gone when the watched building disappears; interrupted as usual
+-- max_ticks; blocked / entity_gone when the watched building disappears; blocked /
+-- inventory_full (crafted, queue_empty) when the game holds the crafting queue because a finished
+-- craft does not fit in the inventory (it would never move on); interrupted as usual
 -- (take_back, damaged, died, run_ended, cancelled; yielded at the companion's real-time cap).
 -- Report: {waited (ticks waited), condition_met, value (the watched value now: a count, a status
--- name, research progress 0..1 / "researched"), until or ticks (as asked), ticks}.
+-- name, research progress 0..1 / "researched"; queue_empty: crafts left in the queue; crafted:
+-- crafts / items finished since the start with count, else crafts left), until or ticks (as
+-- asked), ticks}.
 
 local targets = require("scripts.target")
 local honesty = require("scripts.honesty")
+local crafting = require("scripts.crafting")
 
 local wait = {interrupt_on = {"damaged"}, while_dead = true}
 
 wait.MAX_TICKS = 36000
 
 local CONDITIONS = {research_done = true, item_count = true, entity_output = true,
-                    entity_status = true, respawned = true}
-local CONDITION_NAMES = "research_done, item_count, entity_output, entity_status or respawned"
+                    entity_status = true, respawned = true, queue_empty = true, crafted = true}
+local CONDITION_NAMES = "research_done, item_count, entity_output, entity_status, respawned, "
+                        .. "queue_empty or crafted"
+local CRAFTING = {queue_empty = true, crafted = true}
 
 local function positive_int(v, max)
   return targets.finite(v) and v >= 1 and v == math.floor(v) and v <= max
@@ -125,6 +140,33 @@ local function parse_until(ctx, u)
   end
   if key == "respawned" then
     if v ~= true then return "respawned must be true" end
+  elseif key == "queue_empty" then
+    if v ~= true then return "queue_empty must be true" end
+  elseif key == "crafted" then
+    if type(v) ~= "table" or (v.recipe == nil) == (v.item == nil) then
+      return "crafted must be {recipe, count?} or {item, count?}: exactly one of recipe and item"
+    end
+    for k in pairs(v) do
+      if k ~= "recipe" and k ~= "item" and k ~= "count" then
+        return "crafted takes recipe or item, and count"
+      end
+    end
+    if v.recipe ~= nil then
+      local ok, r = pcall(function() return ctx.character.force.recipes[v.recipe] end)
+      if type(v.recipe) ~= "string" or not ok or r == nil then
+        return "crafted.recipe must be a known recipe name"
+      end
+      cond.recipe = v.recipe
+    else
+      if not known_item(v.item) then return "crafted.item must be a known item name" end
+      cond.item = v.item
+    end
+    if v.count ~= nil then
+      if not positive_int(v.count, 2 ^ 31) then return "crafted.count must be a positive integer" end
+      cond.count = v.count
+      crafting.look(ctx.character)
+      cond.base = crafting.finished(ctx.character, cond.recipe, cond.item)
+    end
   elseif key == "research_done" then
     local force = ctx.force
     if v == true then
@@ -184,6 +226,16 @@ local function check(ctx)
   local cond = ctx.slot.cond
   if cond.kind == "respawned" then
     return ctx.character ~= nil, ctx.character ~= nil
+  elseif cond.kind == "queue_empty" then
+    local n = crafting.total(crafting.queue(ctx.character))
+    return n, n == 0
+  elseif cond.kind == "crafted" then
+    if cond.count then
+      local n = crafting.finished(ctx.character, cond.recipe, cond.item) - cond.base
+      return n, n >= cond.count
+    end
+    local left = crafting.left(ctx.character, cond.recipe, cond.item)
+    return left, left == 0
   elseif cond.kind == "research_done" then
     local force = ctx.force
     local t = force.technologies[cond.technology]
@@ -265,6 +317,14 @@ function wait.tick(ctx)
   if met then
     slot.met = true
     return {status = "finished"}
+  end
+  -- held through this wait's own ticks too (a hold seen at the start may be freed already: the
+  -- room made before the wait shows only once the game moves the queue on)
+  if CRAFTING[slot.cond.kind] then
+    slot.held_ticks = crafting.held() and (slot.held_ticks or 0) + 1 or 0
+    if slot.held_ticks > crafting.HELD_TICKS then
+      return {status = "blocked", reason = "inventory_full"}
+    end
   end
   if slot.waited >= slot.max_ticks then
     return {status = "finished", reason = "max_ticks"}

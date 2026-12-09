@@ -231,7 +231,9 @@ Every action tool takes a required `why` string, which goes to the timeline.
   waypoints and detects being stuck (no progress for a short time), then reports it.
 - `mine(target, count?)` — resource tiles, trees, rocks, or picking up buildings; uses the
   character's mining state at the real mining speed; requires reach.
-- `craft(recipe, count)` — the real hand-crafting queue.
+- `craft(recipe, count, wait?)` — the real hand-crafting queue: queued and returns (the queue
+  works at the character's speed during other actions), or with `wait` until done;
+  `craft_cancel(recipe?, count?)` cancels from the queue's tail (tool-gaps spec, gap 1).
 - `place(item, position, direction)` — from the character's inventory, within reach, subject to
   the game's own placement check.
 - `place_line(item, from, to)` — belts, pipes, poles or walls in a line, the way a player

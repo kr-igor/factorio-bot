@@ -7,10 +7,13 @@ local observe = require("scripts.observe")
 local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
 local events = require("scripts.events")
+local crafting = require("scripts.crafting")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
-runner.register("craft", require("scripts.actions.craft"))
+local craft = require("scripts.actions.craft")
+runner.register("craft", craft)
+runner.register("craft_cancel", craft.cancel)
 runner.register("place", require("scripts.actions.place"))
 runner.register("pickup", require("scripts.actions.pickup"))
 local transfer = require("scripts.actions.transfer")
@@ -199,13 +202,22 @@ end
 
 -- {}: the character's own state (observe.self), with `corpses` (runner.corpses) when the run's
 -- character left any; while dead, the death state instead (observe.dead_self: ticks to the
--- respawn, the respawn point, the corpses and what they hold).
+-- respawn, the respawn point, the corpses and what they hold). The crafting queue's crafts
+-- finished since the last observe_self (crafted_since_last_look {recipe = crafts}) and, when the
+-- game holds the queue because a finished craft does not fit, crafting_held = "inventory_full"
+-- (scripts/crafting.lua; mod storage only).
 bridge.register("ap_observe_self", function(args)
   local player, character, dead = observed()
   if character == nil and dead ~= nil then
     return observe.dead_self(player, dead, runner.corpses(), runner.respawn_position(dead))
   end
   local out = observe.self(player, character)
+  if character ~= nil and character.valid then
+    crafting.look(character)
+    local since = crafting.since_look()
+    if next(since) then out.crafted_since_last_look = since end
+    if crafting.held() then out.crafting_held = "inventory_full" end
+  end
   local corpses = runner.corpses()
   if #corpses > 0 then out.corpses = corpses end
   return out

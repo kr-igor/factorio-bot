@@ -12,7 +12,8 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, PLANNING_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "place", "place_line",
+ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "craft_cancel",
+             "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many",
              "insert", "take", "service", "configure", "set_research", "wait",
              "entity", "data", "production",
@@ -288,6 +289,8 @@ async def test_craft_schema(tools):
     {"recipe": "iron-gear-wheel", "count": True, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": 10001, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": 1, "why": "w", "fast": True},
+    {"recipe": "iron-gear-wheel", "count": 1, "why": "w", "wait": "yes"},
+    {"recipe": "iron-gear-wheel", "count": 1, "why": "w", "wait": 1},
 ])
 async def test_craft_bad_args_never_reach_the_game(tools, fake_game, run, args):
     received = len(fake_game.received)
@@ -345,6 +348,74 @@ async def test_craft_yields_at_the_cap_and_continues(tools, fake_game, settings)
     assert r["status"] == "yielded" and fake_game.paused
     r = await tools.call("continue_command", {"why": "keep crafting"})
     assert r["status"] == "yielded"
+
+
+async def test_craft_wait_is_passed_only_when_true(tools, fake_game):
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert listed["craft"].input_schema["properties"]["wait"]
+    await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 2, "why": "w",
+                               "wait": False})
+    await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 2, "why": "w",
+                               "wait": True})
+    assert fake_game.acts == [("craft", {"recipe": "iron-gear-wheel", "count": 2}),
+                              ("craft", {"recipe": "iron-gear-wheel", "count": 2,
+                                         "wait": True})]
+
+
+async def test_craft_background_report_passes_through(tools, fake_game):
+    report = {"recipe": "iron-gear-wheel", "count": 10, "wait": False, "queue_position": 1,
+              "queued_before": 0, "eta_ticks": 310, "ticks": 0,
+              "queued": [{"recipe": "iron-gear-wheel", "count": 10, "prerequisite": False}]}
+    fake_game.set_craft_outcome("finished", None, ticks=0, report=report)
+    r = await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 10, "why": "gears"})
+    assert r["status"] == "finished" and r["report"]["eta_ticks"] == 310
+
+
+@pytest.mark.parametrize("args", [
+    {"why": "w", "recipe": ""}, {"why": "w", "recipe": "Iron Gear"}, {"why": "w", "recipe": 3},
+    {"why": "w", "count": 0}, {"why": "w", "count": 1.5}, {"why": "w", "count": "2"},
+    {"why": "w", "count": 10001}, {"recipe": "iron-gear-wheel"}, {"why": "w", "all": True},
+])
+async def test_craft_cancel_bad_args_never_reach_the_game(tools, fake_game, args):
+    r = await tools.call("craft_cancel", args)
+    assert r["status"] == "error" and r["reason"] in ("bad_args", "why_required"), r
+    assert fake_game.acts == []
+
+
+async def test_craft_cancel_passes_only_what_is_given(tools, fake_game):
+    fake_game.set_outcome("craft_cancel", "finished", None, 0, {
+        "cancelled": {"iron-gear-wheel": 3}, "returned": {"iron-plate": 6}, "queue": {},
+        "ticks": 0})
+    r = await tools.call("craft_cancel", {"why": "need the plates"})
+    assert r["status"] == "finished" and r["report"]["queue"] == []
+    assert r["report"]["cancelled"] == {"iron-gear-wheel": 3}
+    await tools.call("craft_cancel", {"why": "w", "recipe": "pipe", "count": 2})
+    assert fake_game.acts == [("craft_cancel", {}),
+                              ("craft_cancel", {"recipe": "pipe", "count": 2})]
+
+
+@pytest.mark.parametrize("until,sent", [
+    ({"queue_empty": True}, {"queue_empty": True}),
+    ({"crafted": {"recipe": "iron-gear-wheel"}}, {"crafted": {"recipe": "iron-gear-wheel"}}),
+    ({"crafted": {"item": "copper-cable", "count": 6}},
+     {"crafted": {"item": "copper-cable", "count": 6}}),
+])
+async def test_wait_crafting_conditions(tools, fake_game, until, sent):
+    r = await tools.call("wait", {"why": "gears", "until": until})
+    assert r["status"] == "finished"
+    assert fake_game.acts == [("wait", {"until": sent})]
+
+
+@pytest.mark.parametrize("until", [
+    {"queue_empty": False}, {"crafted": {}}, {"crafted": {"recipe": "a", "item": "b"}},
+    {"crafted": {"recipe": "iron-gear-wheel", "count": 0}},
+    {"crafted": {"recipe": "iron-gear-wheel", "x": 1}}, {"crafted": "iron-gear-wheel"},
+    {"crafted": {"item": "Gear"}},
+])
+async def test_wait_crafting_conditions_bad_args(tools, fake_game, until):
+    r = await tools.call("wait", {"why": "gears", "until": until})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
 
 
 # ------------------------------------------------------------------ place
@@ -1203,6 +1274,7 @@ VALID = {
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
     "craft": {"recipe": "iron-gear-wheel", "count": 1},
+    "craft_cancel": {"recipe": "iron-gear-wheel", "count": 1},
     "place": {"item": "stone-furnace", "x": 3, "y": 0},
     "place_line": {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 3, "y": 2}},
     "build_plan": {"entities": [{"name": "stone-furnace", "x": 0, "y": 6}]},

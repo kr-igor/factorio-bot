@@ -24,6 +24,9 @@ def end_any_run(h):
     r = poll(h)
     if r["state"] != "idle":
         h.rcon("ap_end", {"run_id": r["run_id"], "reason": "test_cleanup"})
+    # a run's end leaves the crafting queue to the player: one test's background crafts must
+    # not go on in the next
+    h.rcon("dev_clear_crafting", {})
 
 
 def teleport(h, x, y):

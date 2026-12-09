@@ -44,6 +44,7 @@ S_RUNNING, S_FINISHED, S_BLOCKED, S_INTERRUPTED, S_YIELDED = (
     "running", "finished", "blocked", "interrupted", "yielded")
 # Action kinds in this plan.
 WALK_TO, MINE, CRAFT, PLACE, PICKUP = "walk_to", "mine", "craft", "place", "pickup"
+CRAFT_CANCEL = "craft_cancel"
 INSERT, TAKE = "insert", "take"
 CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"

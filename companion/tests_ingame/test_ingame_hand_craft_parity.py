@@ -91,7 +91,7 @@ def test_hand_crafted_lab_counts_and_researches_red_science(no_red_science):
     stock(h, iron_plate=36, copper_plate=15)
     start_run(h)
     h.rcon("ap_poll", {"game_events": True})  # clears the events so far
-    act(h, "lab", "craft", {"recipe": "lab", "count": 1})
+    act(h, "lab", "craft", {"recipe": "lab", "count": 1, "wait": True})
     s = wait_end(h, "lab", timeout_s=60)
     print("lab", s["report"])
     assert s["status"] == "finished", s
@@ -118,7 +118,7 @@ def test_cancelled_crafts_are_not_counted(h):
     before = produced(h, ["iron-gear-wheel"])["iron-gear-wheel"]
     stock(h, iron_plate=20)
     start_run(h)
-    act(h, "g", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    act(h, "g", "craft", {"recipe": "iron-gear-wheel", "count": 10, "wait": True})
     wait_crafted(h, "g", 3)
     h.rcon("dev_press_input", {})
     s = status(h, "g")

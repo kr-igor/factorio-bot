@@ -11,6 +11,7 @@
 
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
+local crafting = require("scripts.crafting")
 
 local observe = {}
 
@@ -65,7 +66,13 @@ local function cursor_of(ctl)
   return {name = item_key(stack.name, stack.quality), count = stack.count}
 end
 
-local function crafting_queue_of(ctl)
+-- The queue (scripts/crafting.lua's describe: recipe, count, prerequisite, the head's progress,
+-- ticks_left per entry at the character's crafting speed). On the character when there is one;
+-- a player without one shows the plain entries.
+local function crafting_queue_of(ctl, is_character)
+  if is_character then
+    return (crafting.describe(ctl))
+  end
   local out = {}
   for _, q in pairs(ctl.crafting_queue or {}) do
     out[#out + 1] = {recipe = q.recipe, count = q.count}
@@ -88,7 +95,7 @@ function observe.self(player, character)
     alive = alive,
     inventory = inventory_of(ctl),
     cursor = cursor_of(ctl),
-    crafting_queue = crafting_queue_of(ctl),
+    crafting_queue = crafting_queue_of(ctl, alive),
     -- mine: trees, rocks and resources are mined by hand only within resource_reach_distance
     -- (2.7, about from the target's edge); reach_distance (10) is for building and opening
     -- things. The game's can_reach_entity refused a tree ~3.3 tiles away while reach_distance

@@ -53,7 +53,7 @@ TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
-         "service")
+         "service", "craft_cancel")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:

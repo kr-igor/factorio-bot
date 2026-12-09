@@ -268,7 +268,7 @@ def test_craft_never_completes_before_the_recipe_time(rt):
     at no tick are there more gears than whole crafts' time has passed, and 3 gears take >= 93."""
     give(rt, iron_plate=6)
     tick = rt.game.tick
-    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 3})
+    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 3, "wait": True})
     for _ in range(400):
         if rt.run_ticks(1) == 0:
             break
@@ -283,13 +283,57 @@ def test_cancelled_crafting_gives_everything_back(rt):
     """Cancelled mid-way: the crafts done stay, the rest of the plates come back; plates + 2 x gears
     is the same as before (nothing made from nothing, nothing lost)."""
     give(rt, iron_plate=20)
-    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 10, "wait": True})
     rt.run_ticks(100)
     rt.invoke("ap_cancel", {"command_id": "c"})
     assert rt.status("c")["status"] == "interrupted"
     gears, plates = count(rt, "iron-gear-wheel"), count(rt, "iron-plate")
     assert gears == 3 and plates + 2 * gears == 20
     assert rt.character.crafting_queue is None
+
+
+def test_background_craft_never_finishes_before_the_recipe_time(rt):
+    """A background craft (wait false) is only queued: the command takes no game time, and the
+    crafts come at the game's speed while other actions run (here walking): at no tick are there
+    more gears than whole 31-tick crafts since the queueing."""
+    give(rt, iron_plate=10)
+    tick = rt.game.tick
+    rt.act("c", "craft", {"recipe": "iron-gear-wheel", "count": 5})
+    s = rt.status("c")
+    assert s["status"] == "finished" and s["report"]["ticks"] == 0
+    assert count(rt, "iron-gear-wheel") == 0 and rt.game.tick == tick  # nothing made at once
+    rt.act("w", "walk_to", {"x": 60, "y": 0})
+    answered = 0
+    for _ in range(1000):
+        reqs = rt.path_requests()
+        while answered < len(reqs):
+            answered += 1
+            g = reqs[answered - 1].params.goal
+            rt.path_found([(g.x, g.y)], request=answered)
+        if rt.run_ticks(1) == 0:
+            break
+        assert count(rt, "iron-gear-wheel") <= (rt.game.tick - tick) // 31
+    assert count(rt, "iron-gear-wheel") == 5 and rt.game.tick - tick >= 5 * 31
+    assert count(rt, "iron-plate") == 0
+
+
+def test_craft_cancel_gives_everything_back(rt):
+    """craft_cancel mid-way: the crafts done stay, every other ingredient comes back (a drill's
+    intermediates with it): plates + 2 x gears and stone + 5 x furnaces are as before."""
+    give(rt, iron_plate=29, stone=5)
+    rt.act("a", "craft", {"recipe": "iron-gear-wheel", "count": 10})
+    rt.act("b", "craft", {"recipe": "burner-mining-drill", "count": 1})
+    before = snapshot(rt)
+    rt.act("w", "wait", {"ticks": 100})
+    rt.run_ticks(200)
+    rt.act("x", "craft_cancel", {})
+    assert rt.status("x")["status"] == "finished"
+    assert rt.character.crafting_queue is None
+    gears, plates = count(rt, "iron-gear-wheel"), count(rt, "iron-plate")
+    assert gears == 3 and plates + 2 * gears == 29 and count(rt, "stone") == 5
+    assert count(rt, "burner-mining-drill") == 0 and count(rt, "stone-furnace") == 0
+    after = snapshot(rt)
+    assert clean(after["crafting"]) == {} and clean(before["crafting"]) != {}
 
 
 # ====================================================================== mine / pickup
