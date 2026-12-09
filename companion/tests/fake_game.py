@@ -15,7 +15,9 @@ Game events: tests put dicts in game_events; ap_poll / ap_status with game_event
 over and clear them (with game_events_dropped when set). Research: research_queue (names),
 researched (a set), available_techs (ap_research's available list). ap_entity reads `entities`
 (with optional status / recipe / contents ...), ap_data `data` ((kind, name) -> fields),
-ap_production `production` (name -> (produced, consumed) within the window). mine by x, y and name
+ap_production `production` (name -> (produced, consumed) within the window); ap_area_status /
+ap_power / ap_pollution the canned area_status_reply / power_reply / pollution_reply, ap_tiles
+tiles_fn(area), ap_finished the `entities` with that recipe. mine by x, y and name
 finds the entity at exactly that position: a resource tile gives `count` of its name.
 
 RCON as real Factorio 2.1 does it: the whole reply in one packet, and no answer to an empty type-0
@@ -130,6 +132,20 @@ class FakeGame:
                                            "max_underground_distance": 10, "placed_by": {}},
         }
         self.production: dict[str, tuple[float, float]] = {}  # name -> (produced, consumed)
+        # Observations at scale: canned replies (as the mod sends them: empty lists as {}), and
+        # ap_tiles from a function of the area (tests set it). ap_finished reads `entities`
+        # (recipe, products_finished, entity_status).
+        self.area_status_reply: dict = {
+            "machines": {}, "problems": {}, "problems_total": 0, "inserters": {},
+            "belts": {"runs_total": 0, "backed_up": 0, "empty": 0, "moving": 0}, "runs": {}}
+        self.power_reply: dict = {"networks": {}, "networks_total": 0}
+        self.pollution_reply: dict = {
+            "radius": 512, "spawn": {"x": 0, "y": 0}, "chunks": 0, "total": 0,
+            "polluted_chunks": 0, "polluted_sum": 0, "spawners": {"count": 0, "polluted": 0},
+            "attacks": {"hits": 0, "attacked": 0, "lost": 0}}
+        self.tiles_fn = lambda area: {"water": {}, "resources": {}, "obstacles": {},
+                                      "cliffs": {}, "entities": {}, "entities_total": 0,
+                                      "obstacles_total": 0}
         self.acts: list[tuple[str, dict]] = []
         self.commands: dict[str, dict] = {}
         self._outcomes: dict[str, dict] = {k: {"status": "finished", "reason": None, "ticks": 60,
@@ -731,6 +747,60 @@ class FakeGame:
         if "items" not in out and "fluids" not in out:
             raise _BadArgs("give items")
         return out
+
+    def _area(self, args: dict, max_side: int) -> dict:
+        area = {k: args.get(k) for k in ("x1", "y1", "x2", "y2")}
+        if not all(_num(v) for v in area.values()):
+            raise _BadArgs("give x1, y1, x2, y2")
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise _BadArgs("x2 must be greater than x1 and y2 greater than y1")
+        if area["x2"] - area["x1"] > max_side or area["y2"] - area["y1"] > max_side:
+            raise _BadArgs(f"the area is at most {max_side} tiles per side: split it")
+        return area
+
+    def _cmd_area_status(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 256)
+        return {"area": area, **json.loads(json.dumps(self.area_status_reply)), "tick": self.tick}
+
+    def _cmd_power(self, args: dict) -> dict:
+        self._require_run()
+        reply = json.loads(json.dumps(self.power_reply))
+        unit = args.get("unit_number")
+        if unit is not None:
+            nets = [n for n in reply.get("networks") or [] if n.get("pole", {}).get(
+                "unit_number") == unit]
+            if not nets:
+                raise _BadArgs(f"no pole of yours with unit_number {unit}")
+            reply["networks"], reply["networks_total"] = nets, len(nets)
+        return {**reply, "tick": self.tick}
+
+    def _cmd_pollution(self, args: dict) -> dict:
+        self._require_run()
+        radius = args.get("radius", 512)
+        if not _num(radius) or not 0 < radius <= 2048:
+            raise _BadArgs("radius must be a number from 1 to 2048")
+        return {**json.loads(json.dumps(self.pollution_reply)), "radius": radius,
+                "tick": self.tick}
+
+    def _cmd_tiles(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 64)
+        if not all(float(v).is_integer() for v in area.values()):
+            raise _BadArgs("whole tiles")
+        return {"area": area, **self.tiles_fn(area), "tick": self.tick}
+
+    def _cmd_finished(self, args: dict) -> dict:
+        self._require_run()
+        recipe = args.get("recipe")
+        if not isinstance(recipe, str) or not recipe:
+            raise _BadArgs("recipe must be a recipe name")
+        machines = [{"unit_number": e["unit_number"], "name": e["name"],
+                     "products_finished": e.get("products_finished", 0),
+                     "status": e.get("entity_status", "working")}
+                    for e in self.entities if e.get("recipe") == recipe]
+        return {"recipe": recipe, "machines": machines or {}, "machines_total": len(machines),
+                "sum": sum(m["products_finished"] for m in machines), "tick": self.tick}
 
     def _cmd_yield(self, args: dict) -> dict:
         cmd = self._command(args)

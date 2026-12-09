@@ -68,12 +68,18 @@ end
 script.on_event(defines.events.on_tick, function()
   run.check_take_back_timeout()
   runner.on_tick()
+  events.on_tick()
 end)
 
 script.on_event(defines.events.on_script_path_request_finished, runner.on_path)
 
-script.on_event(defines.events.on_entity_damaged, runner.on_damaged,
-                {{filter = "type", type = "character"}})
+-- Unfiltered (an event filter can't name a force): the run's character being hit interrupts the
+-- command that asks for it (runner), an enemy hitting the force's buildings or character is a
+-- game event (events.lua: attacked). Both return at once for anything else.
+script.on_event(defines.events.on_entity_damaged, function(ev)
+  runner.on_damaged(ev)
+  events.on_entity_damaged(ev)
+end)
 -- Unfiltered: the run's character dying interrupts the command (runner), the force's buildings
 -- dying are game events (events.lua). One handler per event, so both are called from here.
 script.on_event(defines.events.on_entity_died, function(ev)
@@ -285,6 +291,95 @@ bridge.register("ap_production", function(args)
                 .. "[\"iron-plate\"]")
   end
   return observe.production(character, items, fluids, seconds)
+end)
+
+-- {x1, y1, x2, y2}: an area of at most `max_side` tiles per side (x1 < x2, y1 < y2), whole
+-- tiles when `whole`.
+local function area_arg(args, max_side, whole)
+  local a = {}
+  for _, k in ipairs({"x1", "y1", "x2", "y2"}) do
+    local v = args[k]
+    if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
+      bridge.fail("bad_args", "give x1, y1, x2, y2: the area's corners (numbers)")
+    end
+    if whole and v ~= math.floor(v) then
+      bridge.fail("bad_args", k .. " must be a whole number (tile edges)")
+    end
+    a[k] = v
+  end
+  if a.x2 <= a.x1 or a.y2 <= a.y1 then
+    bridge.fail("bad_args", "x2 must be greater than x1 and y2 greater than y1")
+  end
+  if a.x2 - a.x1 > max_side or a.y2 - a.y1 > max_side then
+    bridge.fail("bad_args", "the area is at most " .. max_side .. " tiles per side: split it")
+  end
+  return a
+end
+
+-- The run's character (or player) for observations that read the force's world.
+local function observer()
+  local player, character = observed()
+  local ctl = character or player
+  return ctl, ctl.force, ctl.surface
+end
+
+-- {x1, y1, x2, y2} (at most 256 tiles per side): the force's buildings there as alt-mode shows
+-- them (observe.area_status).
+bridge.register("ap_area_status", function(args)
+  local area = area_arg(args, observe.MAX_AREA_SIDE, false)
+  local _, force, surface = observer()
+  return observe.area_status(force, surface, area)
+end)
+
+-- {unit_number?}: that pole's electric network, else every network with a pole of the force
+-- (observe.power).
+bridge.register("ap_power", function(args)
+  local _, force, surface = observer()
+  local pole = nil
+  if args.unit_number ~= nil then
+    local n = args.unit_number
+    if not targets.finite(n) or n <= 0 or n ~= math.floor(n) then
+      bridge.fail("bad_args", "unit_number must be a positive integer (one of your poles)")
+    end
+    for _, e in pairs(surface.find_entities_filtered{type = "electric-pole", force = force}) do
+      if e.valid and e.unit_number == n then pole = e end
+    end
+    if pole == nil then bridge.fail("bad_args", "no pole of yours with unit_number " .. n) end
+  end
+  return observe.power(force, surface, pole)
+end)
+
+-- {radius? = 512}: the pollution around the force's spawn (observe.pollution), with the attacks
+-- counted since the run started (events.lua).
+bridge.register("ap_pollution", function(args)
+  local radius = args.radius
+  if radius == nil then radius = 512 end
+  if type(radius) ~= "number" or radius ~= radius or radius <= 0 or
+     radius > observe.MAX_POLLUTION_RADIUS then
+    bridge.fail("bad_args", "radius must be a number from 1 to " .. observe.MAX_POLLUTION_RADIUS)
+  end
+  local _, force, surface = observer()
+  return observe.pollution(force, surface, radius, events.attack_counts())
+end)
+
+-- {x1, y1, x2, y2} (whole tiles, at most 64 per side): terrain, resources and entities for the
+-- companion's planning tools (observe.tiles).
+bridge.register("ap_tiles", function(args)
+  local area = area_arg(args, observe.MAX_TILES_SIDE, true)
+  local _, force, surface = observer()
+  return observe.tiles(force, surface, area)
+end)
+
+-- {recipe}: products_finished of every machine of the force on that recipe (observe.finished).
+bridge.register("ap_finished", function(args)
+  local recipe = args.recipe
+  if type(recipe) ~= "string" or recipe == "" then
+    bridge.fail("bad_args", "recipe must be a recipe name")
+  end
+  local ok, p = pcall(function() return prototypes.recipe[recipe] end)
+  if not ok or p == nil then bridge.fail("bad_args", "unknown recipe " .. recipe) end
+  local _, force, surface = observer()
+  return observe.finished(force, surface, recipe)
 end)
 
 local function args_table(args)

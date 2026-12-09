@@ -23,8 +23,13 @@ RESEARCH = "research"
 ENTITY = "entity"
 DATA = "data"
 PRODUCTION = "production"
+AREA_STATUS = "area_status"
+POWER = "power"
+POLLUTION = "pollution"
+TILES = "tiles"
+FINISHED = "finished"
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
-            RESEARCH, ENTITY, DATA, PRODUCTION)
+            RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED)
 
 # ap_poll states.
 IDLE, REQUESTED, RUNNING, TAKE_BACK = "idle", "requested", "running", "take_back"

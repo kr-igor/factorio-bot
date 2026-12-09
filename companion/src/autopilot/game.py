@@ -32,6 +32,7 @@ def error_result(reason: str, detail: str = "") -> dict[str, Any]:
 
 
 MAX_PENDING_EVENTS = 100
+TILES_SIDE = 64  # ap_tiles: tiles per side of one request (the mod's cap)
 
 
 class GameClient:
@@ -146,6 +147,91 @@ class GameClient:
     async def production(self, args: dict) -> dict:
         """{items?, fluids?, seconds?}: per-minute flows and totals for the run's force."""
         return await self._call(protocol.PRODUCTION, args)
+
+    async def area_status(self, area: dict) -> dict:
+        """{x1, y1, x2, y2}: the force's buildings there as alt-mode shows them."""
+        reply = _lists(await self._call(protocol.AREA_STATUS, area), "problems", "runs")
+        for k in ("machines", "inserters"):
+            if reply.get(k) == []:
+                reply[k] = {}
+        for run in reply.get("runs") or []:
+            items = run.get("items") if isinstance(run, dict) else None
+            if isinstance(items, dict):
+                for lane in ("left", "right"):
+                    if items.get(lane) == []:
+                        items[lane] = {}
+        return reply
+
+    async def power(self, unit_number: int | None = None) -> dict:
+        """Every electric network with a pole of the force, or that pole's."""
+        args = {} if unit_number is None else {"unit_number": unit_number}
+        reply = _lists(await self._call(protocol.POWER, args), "networks")
+        for net in reply.get("networks") or []:
+            if isinstance(net, dict) and isinstance(net.get("minute"), dict):
+                _lists(net["minute"], "consumers", "producers")
+        return reply
+
+    async def pollution(self, radius: int | None = None) -> dict:
+        args = {} if radius is None else {"radius": radius}
+        return await self._call(protocol.POLLUTION, args)
+
+    async def finished(self, recipe: str) -> dict:
+        """products_finished of every machine of the force on `recipe`, and their sum."""
+        return _lists(await self._call(protocol.FINISHED, {"recipe": recipe}), "machines")
+
+    async def tiles(self, x1: int, y1: int, x2: int, y2: int, *, min_side: int = 8) -> dict:
+        """The world in [x1, x2) x [y1, y2) (whole tiles) for the planning tools, from ap_tiles:
+        asked in blocks of at most TILES_SIDE tiles, and a block the mod had to cut (truncated:
+        it keeps each reply under its size limit) asked again in quarters, down to `min_side`.
+        Merged: water / resources as rectangle lists per name (rectangles are not merged across
+        blocks), obstacles per name, cliffs, entities (an entity reaching into two blocks is
+        listed once). `truncated` stays true only if a smallest block was still cut."""
+        out: dict[str, Any] = {"area": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "water": {},
+                               "resources": {}, "obstacles": {}, "cliffs": [], "entities": []}
+        seen: set[tuple] = set()
+        cut = False
+
+        async def block(a: int, b: int, c: int, d: int) -> None:
+            nonlocal cut
+            r = await self._call(protocol.TILES, {"x1": a, "y1": b, "x2": c, "y2": d})
+            if r.get("truncated") and (c - a > min_side or d - b > min_side):
+                mx, my = (a + c) // 2, (b + d) // 2
+                for q in ((a, b, mx, my), (mx, b, c, my), (a, my, mx, d), (mx, my, c, d)):
+                    if q[2] > q[0] and q[3] > q[1]:
+                        await block(*q)
+                return
+            cut = cut or bool(r.get("truncated"))
+            for key in ("water", "resources"):
+                src = r.get(key)
+                if isinstance(src, dict):
+                    for name, lst in src.items():
+                        if isinstance(lst, list):
+                            out[key].setdefault(name, []).extend(lst)
+            obstacles = r.get("obstacles")
+            for name, lst in (obstacles.items() if isinstance(obstacles, dict) else ()):
+                for xy in lst if isinstance(lst, list) else ():
+                    k = ("obstacle", name, *xy)
+                    if k not in seen:
+                        seen.add(k)
+                        out["obstacles"].setdefault(name, []).append(xy)
+            for cl in r.get("cliffs") or []:
+                k = ("cliff", cl.get("x"), cl.get("y"))
+                if k not in seen:
+                    seen.add(k)
+                    out["cliffs"].append(cl)
+            for e in r.get("entities") or []:
+                k = (e.get("name"), e.get("x"), e.get("y"))
+                if k not in seen:
+                    seen.add(k)
+                    out["entities"].append(e)
+
+        for by in range(y1, y2, TILES_SIDE):
+            for bx in range(x1, x2, TILES_SIDE):
+                await block(bx, by, min(bx + TILES_SIDE, x2), min(by + TILES_SIDE, y2))
+        if cut:
+            out["truncated"] = True
+        out["tick"] = self.last_tick
+        return out
 
     async def yield_(self, command_id: str) -> dict:
         return await self._call(protocol.YIELD, {"command_id": command_id})

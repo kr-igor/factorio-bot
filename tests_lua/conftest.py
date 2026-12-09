@@ -40,8 +40,10 @@ defines = {
   events = {},
   controllers = { ghost = 0, character = 1, god = 2, editor = 4, cutscene = 6, spectator = 5,
                   remote = 7 },
-  entity_status = { working = 1, normal = 2, no_ingredients = 18, no_minable_resources = 21,
-                    full_output = 32, waiting_for_space_in_destination = 38, no_fuel = 59 },
+  entity_status = { working = 1, normal = 2, no_power = 5, low_power = 9, no_ingredients = 18,
+                    no_minable_resources = 21, missing_science_packs = 25,
+                    waiting_for_source_items = 30, full_output = 32,
+                    waiting_for_space_in_destination = 38, no_fuel = 59 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },
@@ -994,8 +996,11 @@ world.surface = {
       types = {}
       for _, t in ipairs(type(f.type) == "table" and f.type or { f.type }) do types[t] = true end
     end
+    local force_name = nil
+    if f.force then force_name = type(f.force) == "table" and f.force.name or f.force end
     for _, e in ipairs(world.entities) do
-      if e.valid and (f.name == nil or e.name == f.name) and (types == nil or types[e.type]) then
+      if e.valid and (f.name == nil or e.name == f.name) and (types == nil or types[e.type]) and
+         (force_name == nil or (e.force and e.force.name) == force_name) then
         local ok = true
         if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
         if f.area then
@@ -1043,6 +1048,54 @@ world.surface = {
   end,
 }
 world.place_checks = {}
+-- Tiles, pollution and chunks for the observations at scale: world.tiles["x,y"] = tile name (left
+-- top corner; anything else is grass), world.water_tiles = {name = true} (collision layer
+-- water_tile), world.pollution["cx,cy"] = pollution of that chunk, world.chunks = list of {x, y}
+-- (generated chunks).
+world.tiles, world.pollution, world.chunks = {}, {}, {}
+world.water_tiles = { water = true, deepwater = true }
+world.surface.find_tiles_filtered = function(f)
+  local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
+  local x1, y1, x2, y2 = a.x or a[1], a.y or a[2], b.x or b[1], b.y or b[2]
+  local out = {}
+  local want_water = false
+  for _, l in ipairs(type(f.collision_mask) == "table" and f.collision_mask or {}) do
+    if l == "water_tile" then want_water = true end
+  end
+  for key, name in pairs(world.tiles) do
+    local x, y = key:match("^(-?%d+),(-?%d+)$")
+    x, y = tonumber(x), tonumber(y)
+    if x >= x1 and x < x2 and y >= y1 and y < y2 then
+      if (want_water and world.water_tiles[name]) or (f.name ~= nil and f.name == name) then
+        out[#out + 1] = { name = name, position = { x = x, y = y } }
+      end
+    end
+  end
+  return out
+end
+world.surface.get_pollution = function(p)
+  local cx, cy = math.floor(p.x / 32), math.floor(p.y / 32)
+  return world.pollution[cx .. "," .. cy] or 0
+end
+world.surface.get_total_pollution = function()
+  local n = 0
+  for _, v in pairs(world.pollution) do n = n + v end
+  return n
+end
+world.surface.get_chunks = function()
+  local i = 0
+  return function()
+    i = i + 1
+    local c = world.chunks[i]
+    if c == nil then return nil end
+    return { x = c.x, y = c.y, area = { left_top = { x = c.x * 32, y = c.y * 32 },
+                                        right_bottom = { x = c.x * 32 + 32, y = c.y * 32 + 32 } } }
+  end
+end
+rawset(world.force, "get_spawn_position", function() return { x = 0, y = 0 } end)
+rawset(world.force, "is_enemy", function(other)
+  return other ~= nil and other.name == "enemy"
+end)
 world.water = {}
 world.spilled = {}
 -- surface.spill_item_stack{position, stack, ...}: the items go on the ground (kept in world.spilled)

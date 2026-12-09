@@ -18,8 +18,20 @@
 --                      a player (none on the test server): {alert (type name), name (target or
 --                      prototype), position?, message?}; each alert is reported once while it
 --                      stays up (keyed by type and target), again if it goes away and comes back.
+--   attacked           on_entity_damaged by a force that is the run force's enemy (biters), on a
+--                      building of the run's force or its character: {name, unit_number?,
+--                      position, cause?, health}; at most once per entity per ATTACK_THROTTLE
+--                      ticks (10 s). Every hit is counted (attack_counts, for ap_pollution).
+--   power_low          an electric network of the run's force whose consumers got less than they
+--                      asked for (flow_last_tick.consumption_satisfaction < 1) for POWER_LOW_TICKS
+--                      (5 s) in a row, checked every POWER_CHECK_TICKS: {network, satisfaction,
+--                      demand_w, production_max_w, position (a pole)}; again only after it
+--                      recovered.
+--   pollution_at_spawner  the first time an enemy spawner's chunk holds pollution, checked every
+--                      SPAWNER_CHECK_TICKS: {name, unit_number, position, pollution, distance
+--                      (from the force's spawn)}; once per spawner per run.
 -- At most MAX events are kept; later ones are counted in `dropped` and reported with the list.
--- ap_start clears the buffer (a new run starts with no old events).
+-- ap_start clears the buffer and the counters (a new run starts with no old events).
 
 local run = require("scripts.run")
 local runner = require("scripts.runner")
@@ -27,6 +39,11 @@ local runner = require("scripts.runner")
 local events = {}
 
 events.MAX = 50
+events.ATTACK_THROTTLE = 600     -- ticks: one attacked event per entity per 10 s
+events.POWER_CHECK_TICKS = 60
+events.POWER_LOW_TICKS = 300     -- satisfaction below 1 this long: power_low
+events.POLE_REFRESH_TICKS = 600  -- the networks' poles are looked up again this often
+events.SPAWNER_CHECK_TICKS = 600
 
 local NOT_BUILDINGS = {tree = true, ["simple-entity"] = true, resource = true, character = true,
                        ["item-entity"] = true, corpse = true, ["character-corpse"] = true,
@@ -43,6 +60,12 @@ local function data()
     d = {list = {}, dropped = 0, alerts_seen = {}}
     storage.events = d
   end
+  -- (fields added later are filled in for a save made by an older version)
+  d.attacks = d.attacks or {hits = 0, attacked = 0, lost = 0}
+  d.attacked_at = d.attacked_at or {}
+  d.attacked_n = d.attacked_n or 0
+  d.power = d.power or {low_since = {}, reported = {}}
+  d.spawners_polluted = d.spawners_polluted or {}
   return d
 end
 
@@ -118,8 +141,156 @@ function events.on_entity_died(ev)
   if not same_force(e.force, force) then return end
   local cause = nil
   if ev.cause and ev.cause.valid then cause = ev.cause.name end
+  if events.is_enemy(force, ev.force) then
+    local a = data().attacks
+    a.lost = a.lost + 1
+  end
   push({event = "destroyed", name = e.name, unit_number = e.unit_number,
         position = pos_of(e.position), cause = cause})
+end
+
+-- Whether `other` (a LuaForce, or nil) is an enemy of `force`.
+function events.is_enemy(force, other)
+  if force == nil or other == nil or same_force(force, other) then return false end
+  local ok, enemy = pcall(function() return force.is_enemy(other) end)
+  if ok then return enemy == true end
+  local okn, name = pcall(function() return other.name end)
+  return okn and name == "enemy"
+end
+
+local function r1(v) return math.floor(v * 10 + 0.5) / 10 end
+
+-- on_entity_damaged: a hit on the run force's building or character by an enemy force.
+function events.on_entity_damaged(ev)
+  local force = run_force()
+  local e = ev.entity
+  if force == nil or e == nil or not e.valid then return end
+  if e.type ~= "character" and NOT_BUILDINGS[e.type] then return end
+  if not same_force(e.force, force) or not events.is_enemy(force, ev.force) then return end
+  local d = data()
+  d.attacks.hits = d.attacks.hits + 1
+  local key = e.unit_number and tostring(e.unit_number) or
+              (e.name .. "@" .. r2(e.position.x) .. "," .. r2(e.position.y))
+  local last = d.attacked_at[key]
+  if last ~= nil and game.tick - last < events.ATTACK_THROTTLE then return end
+  if last == nil then d.attacked_n = d.attacked_n + 1 end
+  d.attacked_at[key] = game.tick
+  if d.attacked_n > 500 then  -- forget the ones not hit for a while
+    local keep, n = {}, 0
+    for k, t in pairs(d.attacked_at) do
+      if game.tick - t < events.ATTACK_THROTTLE then keep[k] = t; n = n + 1 end
+    end
+    d.attacked_at, d.attacked_n = keep, n
+  end
+  d.attacks.attacked = d.attacks.attacked + 1
+  local cause = nil
+  if ev.cause and ev.cause.valid then cause = ev.cause.name end
+  local health = nil
+  local okh, h = pcall(function() return e.health end)
+  if okh and type(h) == "number" then health = r1(h) end
+  push({event = "attacked", name = e.name, unit_number = e.unit_number,
+        position = pos_of(e.position), cause = cause, health = health})
+end
+
+-- Since the run started: hits (damage events by enemies), attacked (attacked events, throttled),
+-- lost (buildings destroyed by an enemy force).
+function events.attack_counts()
+  local a = data().attacks
+  return {hits = a.hits, attacked = a.attacked, lost = a.lost}
+end
+
+-- One pole per electric network of the force (looked up every POLE_REFRESH_TICKS).
+local function network_poles(character)
+  local d = data()
+  local stale = d.poles == nil or d.poles_tick == nil or
+                game.tick - d.poles_tick >= events.POLE_REFRESH_TICKS
+  if not stale then
+    for _, p in pairs(d.poles) do
+      if not p.valid then stale = true break end
+    end
+  end
+  if stale then
+    local by_id = {}
+    local ok, found = pcall(function()
+      return character.surface.find_entities_filtered{type = "electric-pole",
+                                                      force = character.force}
+    end)
+    for _, p in pairs(ok and found or {}) do
+      local okid, id = pcall(function() return p.electric_network_id end)
+      if okid and id ~= nil and by_id[id] == nil then by_id[id] = p end
+    end
+    d.poles, d.poles_tick = by_id, game.tick
+  end
+  return d.poles
+end
+
+local function check_power(character)
+  local d = data()
+  local seen = {}
+  for id, pole in pairs(network_poles(character)) do
+    if pole.valid then
+      local ok, flow = pcall(function() return pole.electric_network.parent_network.flow_last_tick end)
+      if ok and flow ~= nil and (flow.maximum_consumption or 0) > 0 then
+        seen[id] = true
+        local s = flow.consumption_satisfaction or 0
+        if s < 0.999 then
+          local since = d.power.low_since[id]
+          if since == nil then
+            d.power.low_since[id] = game.tick
+          elseif game.tick - since >= events.POWER_LOW_TICKS and not d.power.reported[id] then
+            d.power.reported[id] = true
+            push({event = "power_low", network = id,
+                  satisfaction = math.floor(s * 100 + 0.5) / 100,
+                  demand_w = math.floor(flow.maximum_consumption * 60 + 0.5),
+                  production_max_w = math.floor((flow.maximum_production or 0) * 60 + 0.5),
+                  position = pos_of(pole.position)})
+          end
+        else
+          d.power.low_since[id], d.power.reported[id] = nil, nil
+        end
+      end
+    end
+  end
+  for id in pairs(d.power.low_since) do
+    if not seen[id] then d.power.low_since[id], d.power.reported[id] = nil, nil end
+  end
+end
+
+local function check_spawners(character)
+  local d = data()
+  local surface, force = character.surface, character.force
+  local ok, spawners = pcall(function()
+    return surface.find_entities_filtered{type = "unit-spawner"}
+  end)
+  if not ok then return end
+  local spawn = {x = 0, y = 0}
+  local oks, sp = pcall(function() return force.get_spawn_position(surface) end)
+  if oks and sp then spawn = sp end
+  for _, s in pairs(spawners or {}) do
+    if s.valid and s.unit_number and not d.spawners_polluted[s.unit_number] then
+      local okp, p = pcall(function() return surface.get_pollution(s.position) end)
+      if okp and type(p) == "number" and p > 0 then
+        d.spawners_polluted[s.unit_number] = true
+        local dx, dy = s.position.x - spawn.x, s.position.y - spawn.y
+        push({event = "pollution_at_spawner", name = s.name, unit_number = s.unit_number,
+              position = pos_of(s.position), pollution = r1(p),
+              distance = r1(math.sqrt(dx * dx + dy * dy))})
+      end
+    end
+  end
+end
+
+-- Every tick (control.lua's on_tick): the periodic checks, only while a run is running.
+function events.on_tick()
+  local t = game.tick
+  local power_due = t % events.POWER_CHECK_TICKS == 0
+  local spawner_due = t % events.SPAWNER_CHECK_TICKS == 0
+  if not power_due and not spawner_due then return end
+  if run.state() ~= "running" then return end
+  local _, character = runner.resolve()
+  if character == nil or not character.valid then return end
+  if power_due then check_power(character) end
+  if spawner_due then check_spawners(character) end
 end
 
 local alert_names = nil

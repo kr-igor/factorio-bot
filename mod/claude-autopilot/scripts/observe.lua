@@ -1,6 +1,9 @@
 -- What Claude can see: the run's setup, the character's own state, a scan of the entities around
--- it, the force's research, one entity in detail (ap_entity), prototype data (ap_data) and the
--- force's production statistics (ap_production). Reads only.
+-- it, the force's research, one entity in detail (ap_entity), prototype data (ap_data), the
+-- force's production statistics (ap_production), and at scale: an area's buildings at a glance
+-- (ap_area_status), the electric networks (ap_power), the pollution overlay (ap_pollution), the
+-- machines' production counters (ap_finished) and, for the planning tools, the terrain
+-- (ap_tiles). Reads only.
 
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
@@ -1041,6 +1044,589 @@ function observe.dump(force, part)
     l[#l + 1] = r[2]
   end
   out.tick = game.tick
+  return out
+end
+
+---------------------------------------------------------------------------- observation at scale
+
+-- What a player sees of a whole factory without opening buildings one by one: alt-mode status
+-- icons over an area (area_status), the electric network window of a pole (power), the map's
+-- pollution overlay and enemy bases (pollution), the map's terrain (tiles: for the companion's
+-- planning tools, not shown to Claude as is) and the machines' production counters (finished).
+-- Reads only. Every reply stays under MAX_BYTES of JSON; lists are capped and say how many there
+-- were.
+
+observe.MAX_AREA_SIDE = 256     -- area_status: tiles per side
+observe.MAX_PROBLEMS = 30       -- area_status: machines listed as problems
+observe.MAX_RUNS = 20           -- area_status: belt runs listed
+observe.MAX_NETWORKS = 10       -- power: electric networks listed
+observe.MAX_FLOW_NAMES = 12     -- power: consumers / producers listed per network
+observe.MAX_POLLUTION_RADIUS = 2048
+observe.MAX_FINISHED = 80       -- finished: machines listed
+observe.MAX_TILES_SIDE = 64     -- tiles: tiles per side
+observe.LACKS_CRAFTS = 2        -- lacks: what two crafts need, minus what is in the input
+observe.BACKED_UP = 0.9         -- a belt lane at >= 90% of its capacity is backed up
+-- A belt lane holds 4 items per tile (one per 0.25 of LuaTransportLine.line_length; 2.1.25, as
+-- shown by a belt in the game; a script's insert_at can pack 5).
+observe.ITEMS_PER_LANE_TILE = 4
+
+local MACHINE_TYPES = {["assembling-machine"] = true, furnace = true, ["mining-drill"] = true,
+                       lab = true, boiler = true, generator = true, ["offshore-pump"] = true,
+                       reactor = true, ["rocket-silo"] = true, pump = true, radar = true,
+                       beacon = true, ["burner-generator"] = true}
+local FINE_STATUSES = {working = true, normal = true}
+local BELT_TYPES = {"transport-belt", "underground-belt"}
+
+-- Drop items from the ends of `lists` (each {list = t, total_key = k}), the longest first, until
+-- the JSON of `out` fits in MAX_BYTES; `out.truncated` = true when anything went.
+local function fit_lists(out, lists)
+  local size = json_size(out)
+  if size <= observe.MAX_BYTES then return end
+  out.truncated = true
+  while size > observe.MAX_BYTES do
+    local longest = nil
+    for _, l in ipairs(lists) do
+      if #l > 0 and (longest == nil or #l > #longest) then longest = l end
+    end
+    if longest == nil then return end
+    local n = math.max(1, math.floor(#longest / 8))
+    for _ = 1, n do longest[#longest] = nil end
+    size = json_size(out)
+  end
+end
+
+local function recipe_name_of(e)
+  local r = get(function() return e.get_recipe() end)
+  local n = name_of(r)
+  if n == nil and e.type == "furnace" then
+    n = name_of(get(function() return e.previous_recipe end))
+  end
+  return n
+end
+
+-- What `e` (an assembling machine or furnace with a recipe) lacks for LACKS_CRAFTS crafts: recipe
+-- ingredients times LACKS_CRAFTS minus what is in its input; nil when nothing.
+local function lacks_of(e, recipe, input)
+  local r = get(function() return prototypes.recipe[recipe] end)
+  if r == nil then return nil end
+  local out, any = {}, false
+  for _, ing in pairs(r.ingredients or {}) do
+    if ing.type ~= "fluid" then
+      local short = (ing.amount or 0) * observe.LACKS_CRAFTS - ((input or {})[ing.name] or 0)
+      if short > 0 then out[ing.name] = short; any = true end
+    end
+  end
+  return any and out or nil
+end
+
+-- A lab missing packs: the current research's packs it has none of.
+local function lab_lacks(force, input)
+  local cur = get(function() return force.current_research end)
+  if cur == nil then return nil end
+  local out, any = {}, false
+  for _, ing in pairs(get(function() return cur.research_unit_ingredients end) or {}) do
+    if ((input or {})[ing.name] or 0) <= 0 then out[ing.name] = ing.amount; any = true end
+  end
+  return any and out or nil
+end
+
+local function lane_name(i) return (i % 2 == 1) and "left" or "right" end
+
+-- The next belt of `b` in a run: an underground entrance's exit, else its one output when that
+-- continues it (the output has `b` as its only input, or faces the same way: a belt side-loading
+-- onto another belt ends its run there). nil at the run's end.
+local function next_belt(b, in_set)
+  if b.type == "underground-belt" and get(function() return b.belt_to_ground_type end) == "input" then
+    local n = get(function() return b.underground_belt_neighbour end)
+    if n and in_set[n.unit_number] then return n end
+    return nil
+  end
+  local nb = get(function() return b.belt_neighbours end)
+  local outs = nb and nb.outputs or {}
+  if #outs ~= 1 then return nil end
+  local o = outs[1]
+  if o == nil or not o.valid or not in_set[o.unit_number] then return nil end
+  local onb = get(function() return o.belt_neighbours end)
+  local ins = onb and onb.inputs or {}
+  if #ins <= 1 or o.direction == b.direction then return o end
+  return nil
+end
+
+-- Belts and underground belts in the area as runs: chains of belts each feeding the next
+-- (following belt_neighbours, and an underground entrance to its exit). Per run: first and last
+-- tile, belts in it, items per lane (left / right as the belt moves), and state: backed_up when
+-- both lanes hold >= BACKED_UP of their capacity (4 items per lane per tile of transport line),
+-- empty when nothing is on it, else moving.
+local function belt_runs(belts)
+  local in_set, has_prev, nexts = {}, {}, {}
+  for _, b in ipairs(belts) do in_set[b.unit_number] = b end
+  for _, b in ipairs(belts) do
+    local n = next_belt(b, in_set)
+    if n and not has_prev[n.unit_number] then
+      nexts[b.unit_number] = n
+      has_prev[n.unit_number] = true
+    end
+  end
+  local seen, runs = {}, {}
+  local function walk(head)
+    local run = {belts = 0, lanes = {left = {}, right = {}}, cap = {left = 0, right = 0},
+                 count = {left = 0, right = 0}}
+    local b, last = head, head
+    while b and not seen[b.unit_number] do
+      seen[b.unit_number] = true
+      run.belts = run.belts + 1
+      local n = get(function() return b.get_max_transport_line_index() end) or 0
+      for i = 1, n do
+        local line = get(function() return b.get_transport_line(i) end)
+        if line then
+          local lane = lane_name(i)
+          run.cap[lane] = run.cap[lane] +
+            (get(function() return line.line_length end) or 1) * observe.ITEMS_PER_LANE_TILE
+          for _, it in pairs(get(function() return line.get_contents() end) or {}) do
+            local key = item_key(it.name, it.quality)
+            run.lanes[lane][key] = (run.lanes[lane][key] or 0) + it.count
+            run.count[lane] = run.count[lane] + it.count
+          end
+        end
+      end
+      last = b
+      b = nexts[b.unit_number]
+    end
+    local fill = {}
+    for _, lane in ipairs({"left", "right"}) do
+      fill[lane] = run.cap[lane] > 0 and r2(math.min(1, run.count[lane] / run.cap[lane])) or 0
+    end
+    local state = "moving"
+    if run.count.left + run.count.right == 0 then state = "empty"
+    elseif fill.left >= observe.BACKED_UP and fill.right >= observe.BACKED_UP then
+      state = "backed_up"
+    end
+    runs[#runs + 1] = {state = state, from = pos_of(head.position), to = pos_of(last.position),
+                       direction = direction_name(get(function() return last.direction end)),  -- audit: R
+                       belts = run.belts, fill = fill,
+                       items = {left = run.lanes.left, right = run.lanes.right}}
+  end
+  -- heads first (in a fixed order), then what is left: loops
+  local order = {}
+  for _, b in ipairs(belts) do order[#order + 1] = b end
+  table.sort(order, function(a, b2)
+    if a.position.y ~= b2.position.y then return a.position.y < b2.position.y end
+    return a.position.x < b2.position.x
+  end)
+  for _, b in ipairs(order) do
+    if not has_prev[b.unit_number] and not seen[b.unit_number] then walk(b) end
+  end
+  for _, b in ipairs(order) do
+    if not seen[b.unit_number] then walk(b) end
+  end
+  return runs
+end
+
+local STATE_ORDER = {backed_up = 1, empty = 2, moving = 3}
+
+-- ap_area_status: the force's buildings in `area` ({x1, y1, x2, y2}) as alt-mode shows them.
+--   machines:  {name = {status = count}} for crafting machines, drills, labs, boilers, engines ...
+--   problems:  machines not working (status other than working / normal), at most MAX_PROBLEMS:
+--              {unit_number, name, position, status, recipe?, lacks? {item = n}, full?
+--              {item = n}}; problems_total counts all;
+--   inserters: {status = count};
+--   belts:     {runs_total, backed_up, empty, moving} and runs (at most MAX_RUNS, backed up first,
+--              then empty, then the longest): {state, from, to, direction, belts, fill {left,
+--              right} (0..1), items {left = {item = n}, right = ...}}.
+function observe.area_status(force, surface, area)
+  local box = {{area.x1, area.y1}, {area.x2, area.y2}}
+  local found = surface.find_entities_filtered{area = box, force = force}
+  local machines, problems, inserters, belts = {}, {}, {}, {}
+  for _, e in pairs(found) do
+    if e.valid then
+      local t = e.type
+      if t == "inserter" then
+        local st = observe.status_name(get(function() return e.status end)) or "unknown"
+        inserters[st] = (inserters[st] or 0) + 1
+      elseif t == "transport-belt" or t == "underground-belt" then
+        belts[#belts + 1] = e
+      elseif MACHINE_TYPES[t] then
+        local st = observe.status_name(get(function() return e.status end)) or "unknown"
+        local m = machines[e.name] or {}
+        m[st] = (m[st] or 0) + 1
+        machines[e.name] = m
+        if not FINE_STATUSES[st] then
+          local p = {unit_number = e.unit_number, name = e.name, position = pos_of(e.position),
+                     status = st}
+          local inv = observe.contents(e)
+          if t == "assembling-machine" or t == "furnace" then
+            p.recipe = recipe_name_of(e)
+            if p.recipe then p.lacks = lacks_of(e, p.recipe, inv.input) end
+          elseif t == "lab" then
+            p.lacks = lab_lacks(force, inv.input)
+          end
+          if st == "full_output" and inv.output then p.full = inv.output end
+          problems[#problems + 1] = p
+        end
+      end
+    end
+  end
+  table.sort(problems, function(a, b)
+    if a.status ~= b.status then return a.status < b.status end
+    if a.position.y ~= b.position.y then return a.position.y < b.position.y end
+    return a.position.x < b.position.x
+  end)
+  local runs = belt_runs(belts)
+  local belt_counts = {runs_total = #runs, backed_up = 0, empty = 0, moving = 0}
+  for _, r in ipairs(runs) do belt_counts[r.state] = belt_counts[r.state] + 1 end
+  table.sort(runs, function(a, b)
+    if a.state ~= b.state then return STATE_ORDER[a.state] < STATE_ORDER[b.state] end
+    if a.belts ~= b.belts then return a.belts > b.belts end
+    if a.from.y ~= b.from.y then return a.from.y < b.from.y end
+    return a.from.x < b.from.x
+  end)
+  local problems_total = #problems
+  for i = #problems, observe.MAX_PROBLEMS + 1, -1 do problems[i] = nil end
+  for i = #runs, observe.MAX_RUNS + 1, -1 do runs[i] = nil end
+  local out = {area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2},
+               machines = machines, problems = problems, problems_total = problems_total,
+               inserters = inserters, belts = belt_counts, runs = runs, tick = game.tick}
+  fit_lists(out, {problems, runs})
+  return out
+end
+
+---------------------------------------------------------------------------- power
+
+-- The electric network of `pole` (2.1.25, measured on the test server): pole.electric_network is
+-- a LuaElectricSubNetwork (no flow figures); its parent_network (LuaElectricNetwork) has
+-- flow_last_tick {maximum_consumption (what consumers asked for, J/tick), maximum_production
+-- (what producers could give), total_transfer, consumption_satisfaction (0..1: 0.518 with 21
+-- assembling machines 1 asking 28933 J/tick of one steam engine's 15000), accumulator_energy /
+-- _capacity}. LuaEntity has no electric_network_satisfaction. pole.electric_network_statistics'
+-- get_flow_count{name, category = "input" (consumers) | "output" (producers), precision_index}
+-- is J per tick averaged over the window (3 working assembling machines 1: 3875 = 232.5 kW).
+local function network_of(pole)
+  local sub = get(function() return pole.electric_network end)
+  return sub and get(function() return sub.parent_network end)
+end
+
+local function flow_watts(stats, names, category, idx)
+  local out, total = {}, 0
+  for name in pairs(names or {}) do
+    local v = get(function()
+      return stats.get_flow_count{name = name, category = category, precision_index = idx}
+    end) or 0
+    if v > 0 then
+      out[#out + 1] = {name = name, watts = math.floor(v * 60 + 0.5)}
+      total = total + v * 60
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.watts ~= b.watts then return a.watts > b.watts end
+    return a.name < b.name
+  end)
+  local listed = {}
+  for i = 1, math.min(#out, observe.MAX_FLOW_NAMES) do listed[i] = out[i] end
+  return listed, math.floor(total + 0.5), #out
+end
+
+-- One network as the electric network window (a pole's GUI) shows it.
+function observe.network(pole, poles_count)
+  local out = {network = get(function() return pole.electric_network_id end),
+               pole = {unit_number = pole.unit_number, name = pole.name,
+                       position = pos_of(pole.position)},
+               poles = poles_count}
+  local net = network_of(pole)
+  local flow = net and get(function() return net.flow_last_tick end)
+  if flow then
+    out.satisfaction = r2(flow.consumption_satisfaction or 0)
+    out.demand_w = math.floor((flow.maximum_consumption or 0) * 60 + 0.5)
+    out.production_max_w = math.floor((flow.maximum_production or 0) * 60 + 0.5)
+    out.transfer_w = math.floor((flow.total_transfer or 0) * 60 + 0.5)
+    if (flow.accumulator_capacity or 0) > 0 then
+      out.accumulators = {energy_mj = r2((flow.accumulator_energy or 0) / 1e6),
+                          capacity_mj = r2(flow.accumulator_capacity / 1e6)}
+    end
+  end
+  local stats = get(function() return pole.electric_network_statistics end)
+  if stats then
+    local idx = defines.flow_precision_index.one_minute
+    local cons, cons_w, n_cons = flow_watts(stats, get(function() return stats.input_counts end),
+                                            "input", idx)
+    local prod, prod_w, n_prod = flow_watts(stats, get(function() return stats.output_counts end),
+                                            "output", idx)
+    out.minute = {consumption_w = cons_w, production_w = prod_w,
+                  consumers = cons, producers = prod}
+    if n_cons > #cons then out.minute.consumers_total = n_cons end
+    if n_prod > #prod then out.minute.producers_total = n_prod end
+  end
+  return out
+end
+
+-- ap_power: with `pole`, that pole's network; else every network with a pole of `force` on
+-- `surface`, the most demanding first, at most MAX_NETWORKS (networks_total counts all).
+function observe.power(force, surface, pole)
+  local by_id, order = {}, {}
+  local poles = pole and {pole} or
+                surface.find_entities_filtered{type = "electric-pole", force = force}
+  for _, p in pairs(poles) do
+    if p.valid then
+      local id = get(function() return p.electric_network_id end) or ("pole" .. p.unit_number)
+      local g = by_id[id]
+      if g == nil then
+        g = {pole = p, count = 0}
+        by_id[id] = g
+        order[#order + 1] = g
+      end
+      g.count = g.count + 1
+    end
+  end
+  local nets = {}
+  for _, g in ipairs(order) do nets[#nets + 1] = observe.network(g.pole, g.count) end
+  table.sort(nets, function(a, b)
+    if (a.demand_w or 0) ~= (b.demand_w or 0) then return (a.demand_w or 0) > (b.demand_w or 0) end
+    return (a.network or 0) < (b.network or 0)
+  end)
+  local total = #nets
+  for i = #nets, observe.MAX_NETWORKS + 1, -1 do nets[i] = nil end
+  local out = {networks = nets, networks_total = total, tick = game.tick}
+  fit_lists(out, {nets})
+  return out
+end
+
+---------------------------------------------------------------------------- pollution
+
+local function chunk_centre(c) return {x = c.x * 32 + 16, y = c.y * 32 + 16} end
+
+-- ap_pollution: the pollution overlay of the map around the force's spawn, within `radius` tiles
+-- (chunk centres): polluted chunks (count, sum, the most polluted, the farthest from spawn), the
+-- surface's total, the enemy spawners within the radius (count) and those standing in polluted
+-- chunks (count, nearest), and `attacks` (events.lua's counters since the run started).
+function observe.pollution(force, surface, radius, attacks)
+  local spawn = get(function() return force.get_spawn_position(surface) end) or {x = 0, y = 0}
+  local polluted, sum, farthest, most = 0, 0, nil, nil
+  local chunks = 0
+  for c in surface.get_chunks() do
+    local centre = chunk_centre(c)
+    local d = geom.distance(spawn, centre)
+    if d <= radius then
+      chunks = chunks + 1
+      local p = surface.get_pollution(centre)
+      if p > 0 then
+        polluted = polluted + 1
+        sum = sum + p
+        if farthest == nil or d > farthest.d then
+          farthest = {d = d, position = centre, pollution = p}
+        end
+        if most == nil or p > most.pollution then most = {position = centre, pollution = p} end
+      end
+    end
+  end
+  local spawners = surface.find_entities_filtered{type = "unit-spawner", position = spawn,
+                                                  radius = radius}
+  local in_polluted, nearest, nearest_any = 0, nil, nil
+  for _, s in pairs(spawners) do
+    local d = geom.distance(spawn, s.position)
+    if nearest_any == nil or d < nearest_any.d then
+      nearest_any = {d = d, position = s.position, name = s.name}
+    end
+    local p = surface.get_pollution(s.position)
+    if p > 0 then
+      in_polluted = in_polluted + 1
+      if nearest == nil or d < nearest.d then
+        nearest = {d = d, position = s.position, name = s.name, pollution = p}
+      end
+    end
+  end
+  local out = {radius = radius, spawn = pos_of(spawn), chunks = chunks,
+               total = r1(surface.get_total_pollution()),
+               polluted_chunks = polluted, polluted_sum = r1(sum),
+               spawners = {count = #spawners, polluted = in_polluted},
+               attacks = attacks, tick = game.tick}
+  if farthest then
+    out.farthest = {position = pos_of(farthest.position), distance = r1(farthest.d),
+                    pollution = r1(farthest.pollution)}
+  end
+  if most then out.most = {position = pos_of(most.position), pollution = r1(most.pollution)} end
+  if nearest_any then
+    out.spawners.nearest = {name = nearest_any.name, position = pos_of(nearest_any.position),
+                            distance = r1(nearest_any.d)}
+  end
+  if nearest then
+    out.spawners.nearest_polluted = {name = nearest.name, position = pos_of(nearest.position),
+                                     distance = r1(nearest.d), pollution = r1(nearest.pollution)}
+  end
+  return out
+end
+
+---------------------------------------------------------------------------- finished
+
+-- ap_finished: every assembling machine and furnace of `force` on `surface` whose recipe (a
+-- furnace's current, else previous) is `recipe`: {unit_number, products_finished, status}, at
+-- most MAX_FINISHED (machines_total counts all), and `sum` of products_finished over all of them.
+-- products_finished counts crafts since the machine was built (hand crafting is not in it).
+function observe.finished(force, surface, recipe)
+  local list, sum = {}, 0
+  for _, e in pairs(surface.find_entities_filtered{type = {"assembling-machine", "furnace"},
+                                                   force = force}) do
+    if e.valid and recipe_name_of(e) == recipe then
+      local n = get(function() return e.products_finished end) or 0
+      sum = sum + n
+      list[#list + 1] = {unit_number = e.unit_number, name = e.name, products_finished = n,
+                         status = observe.status_name(get(function() return e.status end))}
+    end
+  end
+  table.sort(list, function(a, b) return a.unit_number < b.unit_number end)
+  local total = #list
+  for i = #list, observe.MAX_FINISHED + 1, -1 do list[i] = nil end
+  local out = {recipe = recipe, machines = list, machines_total = total, sum = sum,
+               tick = game.tick}
+  fit_lists(out, {list})
+  return out
+end
+
+---------------------------------------------------------------------------- tiles
+
+-- Cells {key = {x, y, ...}} -> rectangles [x, y, w, h(, amount)]: runs along each row, then runs
+-- of the same x and width in consecutive rows merged (amounts summed). Fixed order (by y, x).
+local function rects(cells, with_amount)
+  local rows = {}
+  for _, c in pairs(cells) do
+    local r = rows[c.y]
+    if r == nil then r = {}; rows[c.y] = r end
+    r[#r + 1] = c
+  end
+  local ys = {}
+  for y in pairs(rows) do ys[#ys + 1] = y end
+  table.sort(ys)
+  local open, done = {}, {}  -- open: "x,w" -> rect still growing down
+  for _, y in ipairs(ys) do
+    local r = rows[y]
+    table.sort(r, function(a, b) return a.x < b.x end)
+    local runs, cur = {}, nil
+    for _, c in ipairs(r) do
+      if cur and c.x == cur.x + cur.w then
+        cur.w = cur.w + 1
+        cur.sum = cur.sum + (c.amount or 0)
+      else
+        cur = {x = c.x, w = 1, sum = c.amount or 0}
+        runs[#runs + 1] = cur
+      end
+    end
+    local next_open = {}
+    for _, run in ipairs(runs) do
+      local key = run.x .. "," .. run.w
+      local o = open[key]
+      if o and o.y + o.h == y then
+        o.h = o.h + 1
+        o.sum = o.sum + run.sum
+        open[key] = nil
+        next_open[key] = o
+      else
+        local nr = {x = run.x, y = y, w = run.w, h = 1, sum = run.sum}
+        done[#done + 1] = nr
+        next_open[key] = nr
+      end
+    end
+    open = next_open
+  end
+  table.sort(done, function(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    return a.x < b.x
+  end)
+  local out = {}
+  for i, r in ipairs(done) do
+    out[i] = with_amount and {r.x, r.y, r.w, r.h, r.sum} or {r.x, r.y, r.w, r.h}
+  end
+  return out
+end
+
+-- Not obstacles for planning: they move, or nothing collides with them.
+local TILES_SKIP = {character = true, corpse = true, ["character-corpse"] = true,
+                    ["item-entity"] = true, ["entity-ghost"] = true, ["tile-ghost"] = true,
+                    unit = true, particle = true, projectile = true, explosion = true,
+                    ["item-request-proxy"] = true, fish = true, ["highlight-box"] = true,
+                    ["flying-text"] = true, smoke = true, stream = true, beam = true,
+                    ["resource"] = true, cliff = true, tree = true, ["simple-entity"] = true}
+
+-- ap_tiles: the world inside `area` ({x1, y1, x2, y2}, whole tiles, at most MAX_TILES_SIDE per
+-- side) for the companion's planning tools (validator, router):
+--   water:     {tile name = rects [x, y, w, h]} tiles a building can't stand on (collision layer
+--              water_tile: water, deep water ...), and out-of-map;
+--   resources: {name = rects [x, y, w, h, amount]};
+--   obstacles: {name = [[x, y], ...]} trees and rocks (tile of their position);
+--   cliffs:    [{x, y, orientation}];
+--   entities:  [{name, type, x, y, direction?, force?}] everything else (force only when not
+--              `force`), sorted by y, x. An entity whose box reaches into the area is listed, so
+--              neighbouring areas may both list it.
+-- Over MAX_BYTES: obstacles, then entities are cut from the end and `truncated` = true with
+-- entities_total / obstacles_total; ask for smaller areas (the companion splits them).
+function observe.tiles(force, surface, area)
+  local box = {{area.x1, area.y1}, {area.x2, area.y2}}
+  local water = {}
+  local function add_tiles(list)
+    for _, t in pairs(list) do
+      local cells = water[t.name]
+      if cells == nil then cells = {}; water[t.name] = cells end
+      local x, y = math.floor(t.position.x), math.floor(t.position.y)
+      cells[x .. "," .. y] = {x = x, y = y}
+    end
+  end
+  add_tiles(surface.find_tiles_filtered{area = box, collision_mask = {"water_tile"}})
+  add_tiles(surface.find_tiles_filtered{area = box, name = "out-of-map"})
+  local res, obstacles, cliffs, ents = {}, {}, {}, {}
+  local n_obstacles = 0
+  for _, e in pairs(surface.find_entities_filtered{area = box}) do
+    if e.valid then
+      local t, p = e.type, e.position
+      if t == "resource" then
+        local cells = res[e.name]
+        if cells == nil then cells = {}; res[e.name] = cells end
+        local x, y = math.floor(p.x), math.floor(p.y)
+        cells[x .. "," .. y] = {x = x, y = y, amount = e.amount or 0}
+      elseif t == "tree" or t == "simple-entity" then
+        local l = obstacles[e.name]
+        if l == nil then l = {}; obstacles[e.name] = l end
+        l[#l + 1] = {math.floor(p.x), math.floor(p.y)}
+        n_obstacles = n_obstacles + 1
+      elseif t == "cliff" then
+        cliffs[#cliffs + 1] = {x = r2(p.x), y = r2(p.y),
+                               orientation = get(function() return e.cliff_orientation end)}
+      elseif not TILES_SKIP[t] then
+        local d = {name = e.name, type = t, x = r2(p.x), y = r2(p.y)}
+        local dir = direction_name(get(function() return e.direction end))  -- audit: R
+        if dir and dir ~= "north" then d.direction = dir end  -- audit: R
+        if e.force and not (e.force == force or name_of(e.force) == name_of(force)) then
+          d.force = name_of(e.force)
+        end
+        ents[#ents + 1] = d
+      end
+    end
+  end
+  table.sort(ents, function(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    if a.x ~= b.x then return a.x < b.x end
+    return a.name < b.name
+  end)
+  local water_out, res_out = {}, {}
+  for name, cells in pairs(water) do water_out[name] = rects(cells, false) end
+  for name, cells in pairs(res) do res_out[name] = rects(cells, true) end
+  for _, l in pairs(obstacles) do
+    table.sort(l, function(a, b)
+      if a[2] ~= b[2] then return a[2] < b[2] end
+      return a[1] < b[1]
+    end)
+  end
+  table.sort(cliffs, function(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    return a.x < b.x
+  end)
+  local out = {area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2},
+               water = water_out, resources = res_out, obstacles = obstacles, cliffs = cliffs,
+               entities = ents, entities_total = #ents, obstacles_total = n_obstacles,
+               tick = game.tick}
+  local size = json_size(out)
+  if size > observe.MAX_BYTES then
+    out.truncated = true
+    local lists = {ents}
+    for _, l in pairs(obstacles) do lists[#lists + 1] = l end
+    fit_lists(out, lists)
+  end
   return out
 end
 

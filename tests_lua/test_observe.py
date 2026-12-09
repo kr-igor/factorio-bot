@@ -384,3 +384,385 @@ def test_dump_needs_no_run_and_reads_the_player_force():
     _, d = dump_all(rt)
     assert d["recipes"]["iron-gear-wheel"]["enabled"] is True
     assert d["technologies"]["electronics"]["researched"] is True
+
+
+# --- observation at scale: ap_area_status, ap_power, ap_pollution, ap_tiles, ap_finished ---
+
+SCALE_HELPERS = """
+function status_of(name) return defines.entity_status[name] end
+-- a belt at (x, y) facing `dir` (defines.direction name) with lane contents {left = {item = n},
+-- right = ...}; neighbours are linked with link(a, b) (a outputs into b)
+function belt(unit, x, y, dir, left, right, opts)
+  opts = opts or {}
+  local e = world.add_entity{ name = opts.name or "transport-belt", type = opts.type or "transport-belt",
+                              x = x, y = y, unit_number = unit, half = 0.4,
+                              direction = defines.direction[dir] }
+  e.belt_neighbours = { inputs = {}, outputs = {} }
+  local lines = {}
+  local len = opts.len or 1
+  local function line(contents, l)
+    return { line_length = l, get_contents = function()
+      local out = {}
+      for n, c in pairs(contents or {}) do out[#out + 1] = { name = n, count = c, quality = "normal" } end
+      return out
+    end }
+  end
+  lines[1], lines[2] = line(left, len), line(right, len)
+  if opts.type == "underground-belt" then
+    e.belt_to_ground_type = opts.ug
+    lines[3], lines[4] = line({}, opts.ug_len or 0), line({}, opts.ug_len or 0)
+  end
+  e.get_max_transport_line_index = function() return #lines end
+  e.get_transport_line = function(i) return lines[i] end
+  return e
+end
+function link(a, b)
+  a.belt_neighbours.outputs[#a.belt_neighbours.outputs + 1] = b
+  b.belt_neighbours.inputs[#b.belt_neighbours.inputs + 1] = a
+end
+function machine(unit, name, type_, x, y, status, recipe, input, output, force)
+  local invs = { {}, {}, {} }
+  if type_ == "assembling-machine" then invs = { input or {}, output or {} }
+  elseif type_ == "furnace" then invs = { {}, input or {}, output or {} } end
+  local e = world.add_entity{ name = name, type = type_, x = x, y = y, unit_number = unit,
+                              status = defines.entity_status[status], recipe = recipe,
+                              inventories = invs, force = force }
+  return e
+end
+function pole(unit, x, y, net, flow, inputs, outputs)
+  local e = world.add_entity{ name = "small-electric-pole", type = "electric-pole", x = x, y = y,
+                              unit_number = unit, half = 0.2 }
+  e.electric_network_id = net
+  e.electric_network = { parent_network = { flow_last_tick = flow } }
+  e.electric_network_statistics = {
+    input_counts = inputs or {}, output_counts = outputs or {},
+    get_flow_count = function(spec)
+      local t = spec.category == "input" and (inputs or {}) or (outputs or {})
+      return t[spec.name] or 0
+    end }
+  return e
+end
+"""
+
+
+@pytest.fixture
+def srt(rt):
+    rt.lua.execute(SCALE_HELPERS)
+    return rt
+
+
+def g(rt):
+    return rt.lua.globals()
+
+
+def lt(rt, v):
+    return rt.lua.table_from(v) if isinstance(v, dict) else v
+
+
+def machine(rt, unit, name, type_, x, y, status, recipe=None, input=None, output=None, force=None):
+    return g(rt).machine(unit, name, type_, x, y, status, recipe,
+                         rt.lua.table_from(input or {}), rt.lua.table_from(output or {}), force)
+
+
+def jsize(r):
+    return len(json.dumps(r, separators=(",", ":")))
+
+
+def test_area_status_counts_machines_and_says_what_problem_machines_lack(srt):
+    rt = srt
+    machine(rt, 20, "assembling-machine-1", "assembling-machine", 4.5, 4.5, "working",
+            "iron-gear-wheel", {"iron-plate": 10})
+    # no gears: two crafts of assembling-machine-1 need 10 gears and 18 plates; it holds 12 plates
+    machine(rt, 21, "assembling-machine-1", "assembling-machine", 8.5, 4.5, "no_ingredients",
+            "assembling-machine-1", {"iron-plate": 12})
+    machine(rt, 22, "assembling-machine-1", "assembling-machine", 12.5, 4.5, "full_output",
+            "iron-gear-wheel", {}, {"iron-gear-wheel": 100})
+    machine(rt, 23, "stone-furnace", "furnace", 4, 9, "no_fuel")
+    machine(rt, 24, "assembling-machine-1", "assembling-machine", 8.5, 9.5, "working",
+            "iron-gear-wheel", force=rt.lua.table_from({"name": "enemy"}))  # not ours
+    machine(rt, 25, "assembling-machine-1", "assembling-machine", 80.5, 4.5, "no_ingredients",
+            "iron-gear-wheel")  # outside the area
+    for u, st in ((30, "waiting_for_source_items"), (31, "waiting_for_source_items"),
+                  (32, "working")):
+        rt.add_entity(name="burner-inserter", type="inserter", x=u - 20.5, y=12.5, unit_number=u,
+                      status=g(rt).status_of(st))
+    tick = rt.game.tick
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 20, "y2": 20})
+    assert r["ok"] is True and rt.game.tick == tick
+    assert r["machines"] == {"assembling-machine-1": {"working": 1, "no_ingredients": 1,
+                                                      "full_output": 1},
+                             "stone-furnace": {"no_fuel": 1}}
+    assert r["inserters"] == {"waiting_for_source_items": 2, "working": 1}
+    probs = {p["unit_number"]: p for p in r["problems"]}
+    assert set(probs) == {21, 22, 23} and r["problems_total"] == 3
+    assert probs[21]["lacks"] == {"iron-gear-wheel": 10, "iron-plate": 6}
+    assert probs[21]["recipe"] == "assembling-machine-1" and probs[21]["status"] == "no_ingredients"
+    assert probs[21]["position"] == {"x": 8.5, "y": 4.5} and probs[21]["name"] == "assembling-machine-1"
+    assert probs[22]["full"] == {"iron-gear-wheel": 100} and "lacks" in probs[22]
+    assert probs[23]["status"] == "no_fuel" and "lacks" not in probs[23]
+    assert r["belts"] == {"runs_total": 0, "backed_up": 0, "empty": 0, "moving": 0}
+    assert r["area"] == {"x1": 0, "y1": 0, "x2": 20, "y2": 20} and "truncated" not in r
+
+
+def test_area_status_lab_lacks_the_current_researchs_packs(srt):
+    rt = srt
+    rt.world.queue = rt.lua.table_from(["logistics"])
+    rt.add_entity(name="lab", type="lab", x=3.5, y=3.5, unit_number=40,
+                  status=g(rt).status_of("missing_science_packs"))
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 10, "y2": 10})
+    assert r["problems"][0]["lacks"] == {"automation-science-pack": 1}
+
+
+def test_area_status_belt_runs_backed_up_empty_moving(srt):
+    rt = srt
+    G = g(rt)
+    full = rt.lua.table_from({"iron-plate": 4})
+    # run A: 5 belts east, both lanes full (4 per lane per tile): backed up
+    a = [G.belt(100 + i, 2.5 + i, 2.5, "east", full, full) for i in range(5)]
+    for x, y in zip(a, a[1:]):
+        G.link(x, y)
+    # run B: 3 belts south, nothing on them: empty; its last belt side-loads onto run C
+    b = [G.belt(200 + i, 2.5, 5.5 + i, "south", None, None) for i in range(3)]
+    for x, y in zip(b, b[1:]):
+        G.link(x, y)
+    # run C: 3 belts east, one lane half full: moving; B's last belt (facing south) feeds C's first
+    half = rt.lua.table_from({"copper-plate": 2})
+    c = [G.belt(300 + i, 1.5 + i, 8.5, "east", half, None) for i in range(3)]
+    for x, y in zip(c, c[1:]):
+        G.link(x, y)
+    prev = G.belt(299, 0.5, 8.5, "east", half, None)
+    G.link(prev, c[0])
+    G.link(b[-1], c[1])  # side-load: c[1] has two inputs and b[-1] faces another way
+    # an underground pair continues its run: entrance -> exit through underground_belt_neighbour
+    u_in = G.belt(400, 10.5, 12.5, "east", full, full,
+                  rt.lua.table_from({"type": "underground-belt", "name": "underground-belt",
+                                     "ug": "input", "len": 0.5, "ug_len": 0}))
+    u_out = G.belt(401, 13.5, 12.5, "east", full, full,
+                   rt.lua.table_from({"type": "underground-belt", "name": "underground-belt",
+                                      "ug": "output", "len": 0.5, "ug_len": 0}))
+    u_in.underground_belt_neighbour = u_out
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 20, "y2": 20})
+    assert r["belts"] == {"runs_total": 4, "backed_up": 2, "empty": 1, "moving": 1}
+    runs = r["runs"]
+    assert [x["state"] for x in runs] == ["backed_up", "backed_up", "empty", "moving"]
+    assert runs[0]["belts"] == 5 and runs[0]["from"] == {"x": 2.5, "y": 2.5}
+    assert runs[0]["to"] == {"x": 6.5, "y": 2.5} and runs[0]["direction"] == "east"
+    assert runs[0]["fill"] == {"left": 1, "right": 1}
+    assert runs[0]["items"]["left"] == {"iron-plate": 20}
+    assert runs[1]["belts"] == 2 and runs[1]["from"] == {"x": 10.5, "y": 12.5}
+    assert runs[2]["belts"] == 3 and runs[2]["direction"] == "south"
+    # C (with the belt before it) is one run of 4; B's side-load ends B
+    assert runs[3]["belts"] == 4 and runs[3]["from"] == {"x": 0.5, "y": 8.5}
+    assert runs[3]["fill"] == {"left": 0.5, "right": 0}
+    assert runs[3]["items"]["left"] == {"copper-plate": 8}
+
+
+def test_area_status_a_belt_loop_is_one_run(srt):
+    rt = srt
+    G = g(rt)
+    ring = [G.belt(500 + i, x, y, d, None, None)
+            for i, (x, y, d) in enumerate([(1.5, 1.5, "east"), (2.5, 1.5, "south"),
+                                           (2.5, 2.5, "west"), (1.5, 2.5, "north")])]
+    for x, y in zip(ring, ring[1:] + ring[:1]):
+        G.link(x, y)
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 5, "y2": 5})
+    assert r["belts"]["runs_total"] == 1 and r["runs"][0]["belts"] == 4
+
+
+def test_area_status_caps_problems_and_runs_and_stays_under_8_kb(srt):
+    rt = srt
+    G = g(rt)
+    for i in range(120):
+        machine(rt, 1000 + i, "assembling-machine-1", "assembling-machine", 1.5 + (i % 12) * 3,
+                1.5 + (i // 12) * 3, "no_ingredients", "assembling-machine-1")
+    for i in range(60):
+        G.belt(3000 + i, 0.5 + i, 60.5, "east", None, None)
+    r = rt.invoke("ap_area_status", {"x1": 0, "y1": 0, "x2": 100, "y2": 100})
+    assert r["problems_total"] == 120 and 0 < len(r["problems"]) <= 30
+    assert r["belts"]["runs_total"] == 60 and 0 < len(r["runs"]) <= 20
+    assert r["machines"]["assembling-machine-1"]["no_ingredients"] == 120
+    assert jsize(r) <= 8192
+
+
+@pytest.mark.parametrize("args", [{}, {"x1": 0, "y1": 0, "x2": 10}, {"x1": 0, "y1": 0, "x2": "9",
+                                                                      "y2": 9},
+                                  {"x1": 5, "y1": 0, "x2": 5, "y2": 9},
+                                  {"x1": 0, "y1": 0, "x2": 300, "y2": 9}])
+def test_area_status_bad_args(srt, args):
+    r = srt.invoke("ap_area_status", args)
+    assert r["ok"] is False and r["error"] == "bad_args"
+
+
+def test_power_per_network_from_the_networks_flow(srt):
+    rt = srt
+    G = g(rt)
+    flow = rt.lua.table_from({"maximum_consumption": 28933.33, "maximum_production": 15000,
+                              "total_transfer": 15000, "consumption_satisfaction": 0.5184,
+                              "accumulator_energy": 0, "accumulator_capacity": 0})
+    p1 = G.pole(50, 1.5, 1.5, 7, flow, rt.lua.table_from({"assembling-machine-1": 3875}),
+                rt.lua.table_from({"steam-engine": 3875}))
+    G.pole(51, 5.5, 1.5, 7, flow)
+    small = rt.lua.table_from({"maximum_consumption": 100, "maximum_production": 1000,
+                               "total_transfer": 100, "consumption_satisfaction": 1,
+                               "accumulator_energy": 5e6, "accumulator_capacity": 1e7})
+    G.pole(52, 30.5, 1.5, 9, small, rt.lua.table_from({"lab": 100}),
+           rt.lua.table_from({"accumulator": 100}))
+    r = rt.invoke("ap_power")
+    assert r["ok"] is True and r["networks_total"] == 2
+    n7, n9 = r["networks"]
+    assert n7["network"] == 7 and n7["poles"] == 2 and n7["satisfaction"] == 0.52
+    assert n7["demand_w"] == 1736000 and n7["production_max_w"] == 900000
+    assert n7["transfer_w"] == 900000 and "accumulators" not in n7
+    assert n7["minute"] == {"consumption_w": 232500, "production_w": 232500,
+                            "consumers": [{"name": "assembling-machine-1", "watts": 232500}],
+                            "producers": [{"name": "steam-engine", "watts": 232500}]}
+    assert n7["pole"]["unit_number"] == 50
+    assert n9["satisfaction"] == 1 and n9["accumulators"] == {"energy_mj": 5, "capacity_mj": 10}
+    one = rt.invoke("ap_power", {"unit_number": 52})
+    assert [n["network"] for n in one["networks"]] == [9] and one["networks"][0]["poles"] == 1
+    for bad in (999, 0, "52", 1.5):
+        assert rt.invoke("ap_power", {"unit_number": bad})["error"] == "bad_args", bad
+    assert p1.valid
+
+
+def test_power_lists_at_most_ten_networks(srt):
+    rt = srt
+    flow = rt.lua.table_from({"maximum_consumption": 10, "maximum_production": 10,
+                              "total_transfer": 10, "consumption_satisfaction": 1})
+    for i in range(14):
+        g(rt).pole(60 + i, 1.5 + i * 20, 1.5, 100 + i, flow)
+    r = rt.invoke("ap_power")
+    assert r["networks_total"] == 14 and len(r["networks"]) == 10
+
+
+def test_pollution_chunks_spawners_and_attacks(srt):
+    rt = srt
+    w = rt.world
+    for cx, cy, p in [(0, 0, 50.0), (1, 0, 20.0), (3, 0, 2.5), (-1, -1, 0), (40, 0, 99.0)]:
+        w.chunks[len(w.chunks) + 1] = rt.lua.table_from({"x": cx, "y": cy})
+        w.pollution[f"{cx},{cy}"] = p
+    enemy = rt.lua.table_from({"name": "enemy"})
+    rt.add_entity(name="biter-spawner", type="unit-spawner", x=110, y=10, unit_number=900,
+                  force=enemy)  # chunk (3, 0): polluted
+    rt.add_entity(name="spitter-spawner", type="unit-spawner", x=-100, y=-200, unit_number=901,
+                  force=enemy)  # clean
+    rt.add_entity(name="biter-spawner", type="unit-spawner", x=1290, y=10, unit_number=902,
+                  force=enemy)  # beyond the radius
+    tick = rt.game.tick
+    r = rt.invoke("ap_pollution", {"radius": 512})
+    assert r["ok"] is True and rt.game.tick == tick
+    assert r["chunks"] == 4 and r["polluted_chunks"] == 3 and r["polluted_sum"] == 72.5
+    assert r["total"] == 171.5
+    assert r["farthest"] == {"position": {"x": 112, "y": 16}, "distance": 113.1, "pollution": 2.5}
+    assert r["most"] == {"position": {"x": 16, "y": 16}, "pollution": 50}
+    assert r["spawners"]["count"] == 2 and r["spawners"]["polluted"] == 1
+    assert r["spawners"]["nearest"]["position"] == {"x": 110, "y": 10}
+    assert r["spawners"]["nearest_polluted"]["pollution"] == 2.5
+    assert r["attacks"] == {"hits": 0, "attacked": 0, "lost": 0}
+    assert r["spawn"] == {"x": 0, "y": 0} and r["radius"] == 512
+    assert rt.invoke("ap_pollution", {})["radius"] == 512
+    for bad in (0, -5, 5000, "100"):
+        assert rt.invoke("ap_pollution", {"radius": bad})["error"] == "bad_args"
+
+
+def test_finished_sums_the_machines_on_a_recipe(srt):
+    rt = srt
+    a = machine(rt, 70, "assembling-machine-1", "assembling-machine", 1.5, 1.5, "working",
+                "iron-gear-wheel")
+    a.products_finished = 30
+    b = machine(rt, 71, "assembling-machine-1", "assembling-machine", 5.5, 1.5, "no_ingredients",
+                "iron-gear-wheel")
+    b.products_finished = 12
+    c = machine(rt, 72, "assembling-machine-1", "assembling-machine", 9.5, 1.5, "working",
+                "copper-cable")
+    c.products_finished = 99
+    f = machine(rt, 73, "stone-furnace", "furnace", 20, 1, "no_ingredients")
+    f.previous_recipe = rt.lua.table_from({"name": rt.lua.table_from({"name": "iron-plate"})})
+    f.products_finished = 7
+    r = rt.invoke("ap_finished", {"recipe": "iron-gear-wheel"})
+    assert r["sum"] == 42 and r["machines_total"] == 2 and r["recipe"] == "iron-gear-wheel"
+    assert r["machines"] == [
+        {"unit_number": 70, "name": "assembling-machine-1", "products_finished": 30,
+         "status": "working"},
+        {"unit_number": 71, "name": "assembling-machine-1", "products_finished": 12,
+         "status": "no_ingredients"}]
+    assert rt.invoke("ap_finished", {"recipe": "iron-plate"})["sum"] == 7
+    assert rt.invoke("ap_finished", {"recipe": "unobtainium"})["error"] == "bad_args"
+    assert rt.invoke("ap_finished", {})["error"] == "bad_args"
+
+
+def test_finished_lists_at_most_80_but_sums_all(srt):
+    rt = srt
+    for i in range(100):
+        m = machine(rt, 2000 + i, "assembling-machine-1", "assembling-machine", i * 3.5, 50.5,
+                    "working", "iron-gear-wheel")
+        m.products_finished = 1
+    r = rt.invoke("ap_finished", {"recipe": "iron-gear-wheel"})
+    assert r["sum"] == 100 and r["machines_total"] == 100 and len(r["machines"]) <= 80
+    assert jsize(r) <= 8192
+
+
+def test_tiles_water_resources_obstacles_cliffs_entities_as_rectangles(srt):
+    rt = srt
+    w = rt.world
+    # water: an L of 3x2 + 1x1 below its left column; deepwater one tile; out-of-map one tile
+    for x, y in [(2, 2), (3, 2), (4, 2), (2, 3), (3, 3), (4, 3), (2, 4)]:
+        w.tiles[f"{x},{y}"] = "water"
+    w.tiles["9,9"] = "deepwater"
+    w.tiles["0,9"] = "out-of-map"
+    w.tiles["50,50"] = "water"  # outside the area
+    for x in range(5, 8):
+        for y in range(5, 7):
+            rt.add_entity(name="iron-ore", type="resource", x=x + 0.5, y=y + 0.5, amount=100,
+                          half=0.5)
+    rt.add_tree(1.4, 7.6)
+    rt.add_entity(name="big-rock", type="simple-entity", x=8.5, y=1.5)
+    rt.add_entity(name="cliff", type="cliff", x=12, y=12)
+    rt.add_entity(name="stone-furnace", type="furnace", x=11, y=3, unit_number=80)
+    rt.add_entity(name="burner-inserter", type="inserter", x=12.5, y=5.5, unit_number=81,
+                  direction=rt.lua.globals().defines.direction.east,
+                  force=rt.lua.table_from({"name": "neutral"}))
+    rt.add_entity(name="tree-07-stump", type="corpse", x=13.5, y=1.5)
+    r = rt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 16, "y2": 16})
+    assert r["ok"] is True
+    assert r["water"] == {"water": [[2, 2, 3, 2], [2, 4, 1, 1]], "deepwater": [[9, 9, 1, 1]],
+                          "out-of-map": [[0, 9, 1, 1]]}
+    assert r["resources"] == {"iron-ore": [[5, 5, 3, 2, 600]]}
+    assert r["obstacles"] == {"tree-01": [[1, 7]], "big-rock": [[8, 1]]}
+    assert r["cliffs"] == [{"x": 12, "y": 12}]
+    assert r["entities"] == [
+        {"name": "stone-furnace", "type": "furnace", "x": 11, "y": 3},
+        {"name": "burner-inserter", "type": "inserter", "x": 12.5, "y": 5.5,
+         "direction": "east", "force": "neutral"}]
+    assert r["entities_total"] == 2 and r["obstacles_total"] == 2 and "truncated" not in r
+
+
+def test_tiles_in_a_forest_are_cut_to_8_kb_and_say_so(srt):
+    rt = srt
+    for x in range(64):
+        for y in range(0, 64, 2):
+            rt.add_tree(x + 0.5, y + 0.5, name=f"tree-0{(x + y) % 9 + 1}")
+    for i in range(200):
+        rt.add_entity(name="wooden-chest", type="container", x=i % 64 + 0.5, y=i // 64 * 2 + 1.5,
+                      unit_number=5000 + i)
+    r = rt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 64, "y2": 64})
+    assert r["truncated"] is True and jsize(r) <= 8192
+    assert r["obstacles_total"] == 2048 and r["entities_total"] == 200
+    assert len(r["entities"]) < 200
+
+
+@pytest.mark.parametrize("args", [{}, {"x1": 0.5, "y1": 0, "x2": 10, "y2": 10},
+                                  {"x1": 0, "y1": 0, "x2": 65, "y2": 10},
+                                  {"x1": 0, "y1": 10, "x2": 10, "y2": 0}])
+def test_tiles_bad_args(srt, args):
+    assert srt.invoke("ap_tiles", args)["error"] == "bad_args"
+
+
+def test_scale_observations_need_a_run():
+    from conftest import RT
+    rt = RT(attach=False)
+    for cmd, args in [("ap_area_status", {"x1": 0, "y1": 0, "x2": 5, "y2": 5}),
+                      ("ap_power", {}), ("ap_pollution", {}),
+                      ("ap_tiles", {"x1": 0, "y1": 0, "x2": 5, "y2": 5}),
+                      ("ap_finished", {"recipe": "iron-gear-wheel"})]:
+        assert rt.invoke(cmd, args)["error"] == "no_run", cmd

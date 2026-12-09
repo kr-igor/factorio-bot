@@ -1258,6 +1258,172 @@ handlers.dev_measure_clear = function(args)
   return {removed = n}
 end
 
+------------------------------------------------------------------------------ observation scenes
+-- Test set-up for the observation-at-scale tests (green-science plan, Task 3): small factories
+-- built by script on the PLAYER force (the run's force, so the run's observations see them), each
+-- in its own landfilled 48x48 slot east of spawn. Set-up items are allowed here: tests, not a run.
+
+local SCENE_BASE = {x = 192, y = -96}
+local SCENE_SLOT = 48
+
+local function new_scene(kind)
+  local k = storage.dev_scene_next or 0
+  storage.dev_scene_next = k + 1
+  local ox, oy = SCENE_BASE.x + (k % 6) * SCENE_SLOT, SCENE_BASE.y + math.floor(k / 6) * SCENE_SLOT
+  local s = game.surfaces["nauvis"]
+  s.request_to_generate_chunks({ox + SCENE_SLOT / 2, oy + SCENE_SLOT / 2}, 2)
+  s.force_generate_chunk_requests()
+  local area = {{ox, oy}, {ox + SCENE_SLOT, oy + SCENE_SLOT}}
+  for _, e in pairs(s.find_entities_filtered{area = area}) do
+    if e.valid and e.type ~= "character" then e.destroy() end
+  end
+  local tiles = {}
+  for x = ox, ox + SCENE_SLOT - 1 do
+    for y = oy, oy + SCENE_SLOT - 1 do tiles[#tiles + 1] = {name = "landfill", position = {x, y}} end
+  end
+  s.set_tiles(tiles)
+  storage.dev_scenes = storage.dev_scenes or {}
+  local scene = {kind = kind, ox = ox, oy = oy, area = area}
+  storage.dev_scenes[#storage.dev_scenes + 1] = scene
+  return scene
+end
+
+local function put(scene, name, x, y, opts)
+  opts = opts or {}
+  local e = game.surfaces["nauvis"].create_entity{
+    name = name, position = {scene.ox + x, scene.oy + y}, force = "player",
+    direction = opts.direction or defines.direction.north, type = opts.type,
+    create_build_effect_smoke = false}
+  if not e then error("could not create " .. name .. " at " .. x .. "," .. y) end
+  return e
+end
+
+local function brief_of(e)
+  return {unit_number = e.unit_number, name = e.name, position = pos_of(e.position)}
+end
+
+-- {kind}: one of
+--   no_gears:   a powered assembling machine 1 on burner-inserter with 10 iron plates and no
+--               gears (script power: an electric-energy-interface and a substation);
+--   full_chest: a yellow belt 8 tiles east, fed iron plates by a loader from an infinity chest,
+--               ending in a burner inserter (fuelled) into a wooden chest that is already full;
+--   power:      water from an infinity pipe, a boiler with `coal` (default 1) coal, one steam
+--               engine, a small pole and 3 assembling machines 1 on iron-gear-wheel with 200
+--               plates each;
+--   furnace:    a stone furnace with 20 coal and 50 iron ore, smelting.
+-- Returns the slot's area and the entities that matter, by role.
+handlers.dev_scene = function(args)
+  local kind = args.kind
+  local E, N = defines.direction.east, defines.direction.north
+  local scene, out = nil, {}
+  if kind == "no_gears" then
+    scene = new_scene(kind)
+    put(scene, "substation", 4, 4)
+    local eei = put(scene, "electric-energy-interface", 4, 7)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local am = put(scene, "assembling-machine-1", 8.5, 4.5)
+    am.set_recipe("burner-inserter")
+    am.insert{name = "iron-plate", count = 10}
+    out.assembler = brief_of(am)
+  elseif kind == "full_chest" then
+    scene = new_scene(kind)
+    local src = put(scene, "infinity-chest", 2.5, 4.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 3.5, 4.5, {direction = E, type = "output"})
+    local belts = {}
+    for x = 4, 11 do belts[#belts + 1] = put(scene, "transport-belt", x + 0.5, 4.5, {direction = E}) end
+    local ins = put(scene, "burner-inserter", 12.5, 4.5, {direction = defines.direction.west})
+    ins.get_fuel_inventory().insert{name = "coal", count = 5}
+    local chest = put(scene, "wooden-chest", 13.5, 4.5)
+    chest.insert{name = "iron-plate", count = 1600}
+    out.first_belt, out.last_belt = brief_of(belts[1]), brief_of(belts[#belts])
+    out.chest = brief_of(chest)
+    out.chest_free = chest.get_inventory(defines.inventory.chest).count_empty_stacks()
+  elseif kind == "power" then
+    scene = new_scene(kind)
+    local pipe = put(scene, "infinity-pipe", 0.5, 20.5)
+    pipe.set_infinity_pipe_filter{name = "water", percentage = 1, temperature = 15,
+                                  mode = "at-least"}
+    local boiler = put(scene, "boiler", 2.5, 20, {direction = N})
+    local engine = put(scene, "steam-engine", 2.5, 16.5, {direction = N})
+    boiler.get_fuel_inventory().insert{name = "coal", count = tonumber(args.coal) or 1}
+    local pole = put(scene, "small-electric-pole", 5.5, 16.5)
+    local ams = {}
+    for i = 0, 2 do
+      local am = put(scene, "assembling-machine-1", 8.5 + i * 3, 16.5)
+      am.set_recipe("iron-gear-wheel")
+      am.insert{name = "iron-plate", count = 200}
+      ams[#ams + 1] = brief_of(am)
+    end
+    put(scene, "small-electric-pole", 11.5, 18.5)
+    out.pole, out.boiler, out.engine, out.assemblers =
+      brief_of(pole), brief_of(boiler), brief_of(engine), ams
+    out.network = pole.electric_network_id
+  elseif kind == "furnace" then
+    scene = new_scene(kind)
+    local f = put(scene, "stone-furnace", 4, 4)
+    f.insert{name = "coal", count = 20}
+    f.insert{name = "iron-ore", count = 50}
+    out.furnace = brief_of(f)
+  else
+    return {ok = false, error = "bad_args",
+            detail = "kind must be no_gears, full_chest, power or furnace"}
+  end
+  out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
+  return out
+end
+
+-- {unit_number, amount? = 10, force? = "enemy"}: the building takes damage from that force
+-- (entity.damage: on_entity_damaged fires with that force), as a biter's bite would.
+handlers.dev_damage = function(args)
+  local e = by_unit(tonumber(args.unit_number) or 0)
+  if not (e and e.valid) then return {ok = false, error = "bad_args", detail = "unit_number"} end
+  local dealt = e.damage(tonumber(args.amount) or 10, args.force or "enemy")
+  return {dealt = dealt, health = e.health}
+end
+
+-- {pollution? = 50}: an inactive biter spawner (enemy force; disabled_by_script so
+-- it sends nothing) in a new scene slot, with `pollution` put into its chunk (surface.pollute).
+handlers.dev_scene_spawner = function(args)
+  local scene = new_scene("spawner")
+  local sp = game.surfaces["nauvis"].create_entity{
+    name = "biter-spawner", position = {scene.ox + 24, scene.oy + 24}, force = "enemy"}
+  if not sp then return {ok = false, error = "create_failed"} end
+  sp.disabled_by_script = true
+  local amount = tonumber(args.pollution) or 50
+  if amount > 0 then game.surfaces["nauvis"].pollute(sp.position, amount) end
+  return {spawner = brief_of(sp), pollution = game.surfaces["nauvis"].get_pollution(sp.position),
+          area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT,
+                  y2 = scene.oy + SCENE_SLOT}}
+end
+
+-- {}: removes every scene.
+handlers.dev_scene_clear = function(args)
+  local s = game.surfaces["nauvis"]
+  local n = 0
+  for _, scene in pairs(storage.dev_scenes or {}) do
+    for _, e in pairs(s.find_entities_filtered{area = scene.area}) do
+      if e.valid and e.type ~= "character" then
+        e.destroy()
+        n = n + 1
+      end
+    end
+  end
+  storage.dev_scenes, storage.dev_scene_next = {}, 0
+  return {removed = n}
+end
+
+-- {x1, y1, x2, y2}: water tiles (collision layer water_tile) and entities (no characters) in the
+-- area, counted by the game, to check ap_tiles against.
+handlers.dev_tile_count = function(args)
+  local s = game.surfaces["nauvis"]
+  local area = {{args.x1, args.y1}, {args.x2, args.y2}}
+  return {water = s.count_tiles_filtered{area = area, collision_mask = "water_tile"},
+          resources = s.count_entities_filtered{area = area, type = "resource"},
+          trees = s.count_entities_filtered{area = area, type = "tree"}}
+end
+
 -- Every tick: clear assembler outputs, keep the power rig running and add
 -- up its engines' output.
 local function measure_tick()

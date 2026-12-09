@@ -15,6 +15,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "pl
              "build_plan", "pickup",
              "insert", "take", "configure", "set_research", "wait",
              "entity", "data", "production",
+             "area_status", "power", "pollution", "finished",
              "continue_command", "cancel",
              "notes_read", "notes_write"}
 
@@ -1188,6 +1189,8 @@ VALID = {
     "observe_self": {}, "scan": {"radius": 10}, "research": {},
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
+    "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
+    "finished": {"recipe": "iron-gear-wheel"},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
     "craft": {"recipe": "iron-gear-wheel", "count": 1},
     "place": {"item": "stone-furnace", "x": 3, "y": 0},
@@ -1256,3 +1259,135 @@ async def test_notes_write_too_long_is_refused(tools, run):
 async def test_mine_names_and_counts_checked_like_the_other_tools(tools, fake_game, args):
     r = await tools.call("mine", args)
     assert r["reason"] == "bad_args" and fake_game.acts == []
+
+
+# ------------------------------------------------------------------ observation at scale
+
+async def test_scale_observation_schemas(tools):
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert set(listed["area_status"].input_schema["required"]) == {"x1", "y1", "x2", "y2"}
+    assert set(listed["power"].input_schema["properties"]) == {"unit_number"}
+    assert set(listed["pollution"].input_schema["properties"]) == {"radius"}
+    assert listed["finished"].input_schema["required"] == ["recipe"]
+    assert "tiles" not in listed  # ap_tiles is the planning tools', not Claude's
+
+
+async def test_area_status_lists_normalised_and_args_passed(tools, fake_game, run):
+    r = await tools.call("area_status", {"x1": -10.5, "y1": 0, "x2": 20, "y2": 30})
+    assert r["status"] == "ok" and r["problems"] == [] and r["runs"] == []
+    assert r["machines"] == {} and r["inserters"] == {}
+    assert any('"x1":-10.5' in line for line in fake_game.received if "ap_area_status" in line)
+    fake_game.area_status_reply = {
+        "machines": {"assembling-machine-1": {"no_ingredients": 1}},
+        "problems": [{"unit_number": 5, "name": "assembling-machine-1", "status": "no_ingredients",
+                      "position": {"x": 1.5, "y": 1.5}, "recipe": "inserter",
+                      "lacks": {"electronic-circuit": 2}}],
+        "problems_total": 1, "inserters": {"waiting_for_source_items": 2},
+        "belts": {"runs_total": 1, "backed_up": 1, "empty": 0, "moving": 0},
+        "runs": [{"state": "backed_up", "belts": 3, "items": {"left": {"iron-plate": 12},
+                                                             "right": {}}}]}
+    r = await tools.call("area_status", {"x1": 0, "y1": 0, "x2": 8, "y2": 8})
+    assert r["problems"][0]["lacks"] == {"electronic-circuit": 2}
+    assert r["runs"][0]["items"]["right"] == {}
+    assert _tool_calls(run)[-1]["why"] is None
+
+
+@pytest.mark.parametrize("args", [{}, {"x1": 0, "y1": 0, "x2": 5}, {"x1": "0", "y1": 0, "x2": 5,
+                                                                   "y2": 5},
+                                  {"x1": 5, "y1": 0, "x2": 5, "y2": 5},
+                                  {"x1": 0, "y1": 9, "x2": 5, "y2": 5},
+                                  {"x1": 0, "y1": 0, "x2": 257, "y2": 5},
+                                  {"x1": 0, "y1": 0, "x2": 5, "y2": float("inf")}])
+async def test_area_status_bad_args_never_reach_the_game(tools, fake_game, args):
+    received = len(fake_game.received)
+    r = await tools.call("area_status", args)
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert len(fake_game.received) == received
+
+
+async def test_power_all_networks_or_one_pole(tools, fake_game):
+    net = {"network": 3, "pole": {"unit_number": 40, "name": "small-electric-pole"},
+           "satisfaction": 0.52, "demand_w": 1736000, "production_max_w": 900000,
+           "minute": {"consumption_w": 0, "production_w": 0, "consumers": {}, "producers": {}}}
+    fake_game.power_reply = {"networks": [net], "networks_total": 1}
+    r = await tools.call("power", {})
+    assert r["status"] == "ok" and r["networks"][0]["satisfaction"] == 0.52
+    assert r["networks"][0]["minute"]["consumers"] == []
+    r = await tools.call("power", {"unit_number": 40})
+    assert r["networks_total"] == 1
+    r = await tools.call("power", {"unit_number": 41})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    for bad in (0, -1, "40", 1.5, True):
+        received = len(fake_game.received)
+        r = await tools.call("power", {"unit_number": bad})
+        assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
+
+
+async def test_pollution_radius(tools, fake_game):
+    r = await tools.call("pollution", {})
+    assert r["status"] == "ok" and r["radius"] == 512 and r["attacks"]["lost"] == 0
+    r = await tools.call("pollution", {"radius": 1000})
+    assert r["radius"] == 1000
+    for bad in (0, 2049, "100", 10.5):
+        received = len(fake_game.received)
+        r = await tools.call("pollution", {"radius": bad})
+        assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
+
+
+async def test_finished_sums_machines(tools, fake_game):
+    fake_game.entities += [
+        {"unit_number": 201, "name": "assembling-machine-1", "type": "assembling-machine",
+         "position": {"x": 0, "y": 9}, "recipe": "automation-science-pack",
+         "products_finished": 40},
+        {"unit_number": 202, "name": "assembling-machine-1", "type": "assembling-machine",
+         "position": {"x": 4, "y": 9}, "recipe": "automation-science-pack",
+         "products_finished": 2, "entity_status": "no_ingredients"}]
+    r = await tools.call("finished", {"recipe": "automation-science-pack"})
+    assert r["status"] == "ok" and r["sum"] == 42 and r["machines_total"] == 2
+    assert r["machines"][1]["status"] == "no_ingredients"
+    r = await tools.call("finished", {"recipe": "logistic-science-pack"})
+    assert r["machines"] == [] and r["sum"] == 0
+    for bad in ({}, {"recipe": ""}, {"recipe": "Bad"}, {"recipe": 3}):
+        received = len(fake_game.received)
+        r = await tools.call("finished", bad)
+        assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
+
+
+# ------------------------------------------------------------------ ap_tiles (planning tools)
+
+async def test_tiles_asks_in_64_tile_blocks_and_merges(game, live_run, fake_game):
+    asked = []
+
+    def tiles(area):
+        asked.append(area)
+        x, y = area["x1"], area["y1"]
+        return {"water": {"water": [[x, y, 1, 1]]}, "resources": {}, "obstacles": {},
+                "cliffs": {}, "entities": [{"name": "stone-furnace", "type": "furnace",
+                                            "x": 64, "y": 0}]}  # reaches into every block
+    fake_game.tiles_fn = tiles
+    r = await game.tiles(0, 0, 100, 70)
+    assert asked == [{"x1": 0, "y1": 0, "x2": 64, "y2": 64}, {"x1": 64, "y1": 0, "x2": 100,
+                                                             "y2": 64},
+                     {"x1": 0, "y1": 64, "x2": 64, "y2": 70},
+                     {"x1": 64, "y1": 64, "x2": 100, "y2": 70}]
+    assert r["water"] == {"water": [[0, 0, 1, 1], [64, 0, 1, 1], [0, 64, 1, 1], [64, 64, 1, 1]]}
+    assert r["entities"] == [{"name": "stone-furnace", "type": "furnace", "x": 64, "y": 0}]
+    assert "truncated" not in r and r["area"] == {"x1": 0, "y1": 0, "x2": 100, "y2": 70}
+
+
+async def test_tiles_splits_a_cut_block_into_quarters(game, live_run, fake_game):
+    asked = []
+
+    def tiles(area):
+        side = area["x2"] - area["x1"]
+        asked.append(side)
+        trees = [[area["x1"], area["y1"]], [0, 0]]  # (0, 0) is listed by every block
+        return {"water": {}, "resources": {}, "obstacles": {"tree-01": trees}, "cliffs": {},
+                "entities": {}, "truncated": side > 16}
+    fake_game.tiles_fn = tiles
+    r = await game.tiles(0, 0, 32, 32)
+    assert asked == [32, 16, 16, 16, 16] and "truncated" not in r
+    assert sorted(map(tuple, r["obstacles"]["tree-01"])) == [(0, 0), (0, 16), (16, 0), (16, 16)]
+    asked.clear()
+    r = await game.tiles(0, 0, 32, 32, min_side=32)
+    assert asked == [32] and r["truncated"] is True

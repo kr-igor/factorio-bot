@@ -92,7 +92,10 @@
 --     below passed for every entry in order. Research progresses only in labs with science packs
 --     and power; setting it changes nothing else. Works while paused (measured).
 -- 12. events.lua reads only (on_research_finished, on_built_entity / script_raised_built,
---     on_entity_died, player.get_alerts); it changes nothing.
+--     on_entity_died, on_entity_damaged by an enemy force (attacked, and its counters),
+--     player.get_alerts, and on its periodic checks the force's electric networks'
+--     flow_last_tick (power_low) and the enemy spawners' chunk pollution
+--     (pollution_at_spawner)); it changes nothing.
 -- 13. actions/place_line.lua writes nothing itself: it runs walk.lua's steps (item 1: the
 --     character walks at walking speed along a path the game finds, never teleported) until the
 --     next tile is within build reach and the character is not standing on it (in_the_way below),
@@ -130,8 +133,11 @@
 --  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
 --     ap_production and ap_dump read an entity, prototypes (ap_dump: every recipe, item,
 --     placeable entity and technology, with the force's enabled / researched flags) and the
---     force's production statistics; it builds plain reply tables whose fields share names with
---     world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
+--     force's production statistics; ap_area_status, ap_power, ap_pollution, ap_tiles and
+--     ap_finished read the force's buildings (status, recipe, inventories, belt transport
+--     lines, products_finished), electric networks (flow_last_tick, network statistics), chunk
+--     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
+--     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
 --     and destroyed), the devtools mod (test-only, never active in a player's run). Changes
 --     nothing in the world.
 -- ==============================================================================

@@ -7,8 +7,9 @@ arguments and the declared signatures only serve as the published schemas (with
 `additionalProperties: false` added). Every call, rejected ones included, records exactly one
 `tool_call` timeline entry. Results are compact JSON text; an error result is flagged isError.
 
-Game events (research finished, a building of ours built by someone else or destroyed, the
-player's alerts) come from the mod with every ap_status the tools send; whatever has arrived since
+Game events (research finished, a building of ours built by someone else, destroyed or attacked,
+a power network short of power, pollution reaching an enemy spawner, the player's alerts) come
+from the mod with every ap_status the tools send; whatever has arrived since
 the last tool result is attached to the next result of any tool as `game_events`
 ({"events": [...], "dropped"?: n}), so Claude sees them without asking.
 """
@@ -41,7 +42,8 @@ SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "craft", "place", "place_line", "build_plan", "pickup",
                 "insert", "take",
                 "configure", "set_research", "wait", "continue_command", "cancel")
-OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production")
+OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
+                     "area_status", "power", "pollution", "finished")
 NOTE_TOOLS = ("notes_read", "notes_write")
 MAX_SCAN_RADIUS = 64
 MAX_SCAN_TYPES = 32
@@ -62,6 +64,8 @@ DATA_KINDS = ("recipe", "item", "entity", "technology")
 PRODUCTION_SECONDS = (60, 600, 3600)
 MAX_PRODUCTION_NAMES = 20
 MAX_PLAN_ENTITIES = 300  # the mod's cap, lines' entities included
+MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
+MAX_POLLUTION_RADIUS = 2048
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item")
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
@@ -315,6 +319,8 @@ class FactorioServer(MCPServer):
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
+            "area_status": self._area_status, "power": self._power,
+            "pollution": self._pollution, "finished": self._finished,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
         }
@@ -665,6 +671,41 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"seconds must be 60, 600 or 3600, got {sec!r}")
             game_args["seconds"] = sec
         return self._ok(await self.game.production(game_args))
+
+    async def _area_status(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
+                           "split it")
+        return self._ok(await self.game.area_status(area))
+
+    async def _power(self, args: dict) -> dict:
+        unit = None
+        if _given(args, "unit_number"):
+            unit = args["unit_number"]
+            if not _is_int(unit) or unit <= 0:
+                raise ArgError("bad_args", f"unit_number must be a positive integer (one of your "
+                               f"poles), got {unit!r}")
+        return self._ok(await self.game.power(unit))
+
+    async def _pollution(self, args: dict) -> dict:
+        radius = None
+        if _given(args, "radius"):
+            radius = args["radius"]
+            if not _is_int(radius) or not 1 <= radius <= MAX_POLLUTION_RADIUS:
+                raise ArgError("bad_args", f"radius must be an integer from 1 to "
+                               f"{MAX_POLLUTION_RADIUS}, got {radius!r}")
+        return self._ok(await self.game.pollution(radius))
+
+    async def _finished(self, args: dict) -> dict:
+        recipe = args.get("recipe")
+        if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
+            raise ArgError("bad_args", f"recipe must be a recipe name like "
+                           f"\"automation-science-pack\", got {recipe!r}")
+        return self._ok(await self.game.finished(recipe))
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -1052,6 +1093,65 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("production", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def area_status(
+        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
+        y1: Annotated[float, Field(description="Its top edge.")],
+        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 256 "
+                                               "tiles from x1.")],
+        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
+                                               "tiles from y1.")],
+    ) -> str:
+        """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
+        Use it to find what is starved or stuck instead of opening buildings one by one.
+        machines: {name: {status: count}} (working, no_ingredients, no_fuel, full_output,
+        no_power, low_power, ...). problems: machines not working (at most 30; problems_total
+        counts all) {unit_number, name, position, status, recipe, lacks (what two crafts need
+        that the input does not hold: {item: count}), full (output contents when full)}.
+        inserters: {status: count}. belts: counts of runs; runs (at most 20, backed up first,
+        then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
+        to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
+        backed_up: both lanes at least 90% full (nothing takes the items at its end)."""
+        return dumps(await server.dispatch("area_status", {"x1": x1, "y1": y1, "x2": x2,
+                                                           "y2": y2}))
+
+    async def power(
+        unit_number: Annotated[int | None, Field(
+            description="One of your poles: only its network. Default: every network.")] = None,
+    ) -> str:
+        """Your electric networks, as a pole's electric network window shows them; no game time
+        passes. Per network (the most demanding first, at most 10): satisfaction (0..1: the share
+        of what consumers asked for that they got; below 1 machines slow down), demand_w (what
+        consumers ask for now), production_max_w (what producers can give now), transfer_w,
+        minute {consumption_w, production_w, consumers / producers [{name, watts}]} averaged
+        over the last game minute, accumulators, poles. A power_low game event comes when a
+        network stays below 1 for 5 s."""
+        args = {} if unit_number is None else {"unit_number": unit_number}
+        return dumps(await server.dispatch("power", args))
+
+    async def pollution(
+        radius: Annotated[int | None, Field(
+            description="Tiles around your spawn, 1 to 2048 (default 512).")] = None,
+    ) -> str:
+        """The map's pollution overlay around your spawn; no game time passes. total (the whole
+        surface), polluted_chunks and polluted_sum within the radius, most (the most polluted
+        chunk), farthest (the polluted chunk farthest from spawn: how far the cloud reaches),
+        spawners {count within the radius, polluted (standing in pollution: they will send
+        attacks), nearest, nearest_polluted}, attacks since the run began {hits, attacked,
+        lost}. Game events attacked and pollution_at_spawner come by themselves."""
+        args = {} if radius is None else {"radius": radius}
+        return dumps(await server.dispatch("pollution", args))
+
+    async def finished(
+        recipe: Annotated[str, Field(description="A recipe name, e.g. "
+                                                 "automation-science-pack.")],
+    ) -> str:
+        """How much your machines on one recipe have made; no game time passes. machines (at
+        most 80; machines_total counts all) {unit_number, name, products_finished (crafts since
+        it was built), status} and sum over all of them, with the tick. Call it twice with a
+        wait between to measure a rate (hand crafting is not counted here; production counts
+        everything)."""
+        return dumps(await server.dispatch("finished", {"recipe": recipe}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it yielded (the real-time cap per call, about 2
         minutes). The game runs until it ends or yields again."""
@@ -1072,7 +1172,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         what worked, what is next. Long runs lose old context: keep what matters here."""
         return dumps(await server.dispatch("notes_write", {"text": text}))
 
-    return [observe_self, scan, research, entity, data, production, walk_to, mine, craft, place,
+    return [observe_self, scan, research, entity, data, production, area_status, power,
+            pollution, finished, walk_to, mine, craft, place,
             place_line, build_plan, pickup,
             insert, take,
             configure, set_research, wait, continue_command, cancel,

@@ -177,3 +177,143 @@ def test_no_alerts_without_a_player():
     r = rt.invoke("ap_poll", {"game_events": True})
     assert r["game_events"] in ([], {})
     json.dumps(r)
+
+
+# --- attacked, power_low, pollution_at_spawner ---
+
+def enemy(rt):
+    return rt.lua.table_from({"name": "enemy"})
+
+
+def hit(rt, entity, force, cause=None):
+    fields = {"entity": entity, "force": force, "final_damage_amount": 10}
+    if cause is not None:
+        fields["cause"] = cause
+    rt.m.fire("on_entity_damaged", **fields)
+
+
+def test_attacked_by_an_enemy_once_per_entity_per_10_s(rt):
+    f = furnace(rt)
+    f.health = 150
+    biter = rt.add_entity(name="small-biter", type="unit", x=5, y=0, force=enemy(rt))
+    hit(rt, f, enemy(rt), biter)
+    hit(rt, f, enemy(rt), biter)          # within 10 s: counted, no second event
+    ev, _ = take(rt)
+    assert ev == [{"event": "attacked", "name": "stone-furnace", "unit_number": 70,
+                   "position": {"x": 3, "y": 0}, "cause": "small-biter", "health": 150,
+                   "tick": rt.game.tick}]
+    rt.game.tick += 599
+    hit(rt, f, enemy(rt))
+    assert take(rt)[0] == []
+    rt.game.tick += 1
+    hit(rt, f, enemy(rt))
+    assert [e["event"] for e in take(rt)[0]] == ["attacked"]
+    rt.m.fire("on_entity_died", entity=f, force=enemy(rt), cause=biter)
+    assert rt.invoke("ap_pollution", {})["attacks"] == {"hits": 4, "attacked": 2, "lost": 1}
+
+
+def test_attacked_is_only_enemies_hitting_our_buildings_or_character(rt):
+    f = furnace(rt)
+    hit(rt, f, rt.world.force)                       # our own force (e.g. a grenade)
+    hit(rt, f, None)                                 # no force (fire, acid on the ground)
+    tree = rt.add_tree(3, 3)
+    hit(rt, tree, enemy(rt))                         # not a building
+    theirs = furnace(rt, x=9, unit=71, force=enemy(rt))
+    hit(rt, theirs, rt.world.force)                  # we hit theirs
+    assert take(rt)[0] == []
+    hit(rt, rt.character, enemy(rt))
+    ev = take(rt)[0]
+    assert [(e["event"], e["name"]) for e in ev] == [("attacked", "character")]
+    assert rt.invoke("ap_pollution", {})["attacks"]["hits"] == 1
+
+
+def test_attacked_still_interrupts_a_command_that_asks_for_damage(rt):
+    """on_entity_damaged is unfiltered now: the runner still sees the character's damage."""
+    rt.act("c1", "walk_to", {"x": 5, "y": 0})
+    hit(rt, rt.character, enemy(rt))
+    ev, s = take(rt, via="status")
+    assert (s["status"], s["reason"]) == ("interrupted", "damaged")
+    assert [e["event"] for e in ev] == ["attacked"]
+
+
+NETWORK = """
+function test_pole(unit, x, y, net)
+  local e = world.add_entity{ name = "small-electric-pole", type = "electric-pole", x = x, y = y,
+                              unit_number = unit, half = 0.2 }
+  e.electric_network_id = net
+  e.flow = { maximum_consumption = 1000, maximum_production = 500, total_transfer = 500,
+             consumption_satisfaction = 0.5 }
+  e.electric_network = { parent_network = setmetatable({}, { __index = function(t, k)
+    if k == "flow_last_tick" then return e.flow end
+  end }) }
+  return e
+end
+"""
+
+
+def tick_to(rt, t):
+    """Run events.on_tick at every tick up to t (as on_tick does while a command runs)."""
+    while rt.game.tick < t:
+        rt.game.tick += 1
+        rt.m.fire("on_tick")
+
+
+def test_power_low_after_5_s_once_until_it_recovers(rt):
+    rt.lua.execute(NETWORK)
+    rt.game.tick = 6000
+    p = rt.lua.globals().test_pole(50, 1.5, 1.5, 4)
+    tick_to(rt, 6359)                                # first seen low at the check of 6060
+    assert take(rt)[0] == []
+    tick_to(rt, 6360)                                # low for 5 s
+    ev = take(rt)[0]
+    assert ev == [{"event": "power_low", "network": 4, "satisfaction": 0.5, "demand_w": 60000,
+                   "production_max_w": 30000, "position": {"x": 1.5, "y": 1.5}, "tick": 6360}]
+    tick_to(rt, 7200)
+    assert take(rt)[0] == []                         # still low: said once
+    p.flow.consumption_satisfaction = 1
+    tick_to(rt, 7260)
+    p.flow.consumption_satisfaction = 0.9
+    tick_to(rt, 7620)
+    assert [e["satisfaction"] for e in take(rt)[0]] == [0.9]   # recovered, then low again
+
+
+def test_power_low_ignores_networks_with_nothing_asking(rt):
+    rt.lua.execute(NETWORK)
+    rt.game.tick = 6000
+    p = rt.lua.globals().test_pole(50, 1.5, 1.5, 4)
+    p.flow.maximum_consumption = 0
+    p.flow.consumption_satisfaction = 0
+    tick_to(rt, 6600)
+    assert take(rt)[0] == []
+
+
+def test_pollution_at_spawner_first_time_only(rt):
+    w = rt.world
+    sp = rt.add_entity(name="biter-spawner", type="unit-spawner", x=100, y=10, unit_number=900,
+                       force=enemy(rt))
+    rt.game.tick = 6000
+    tick_to(rt, 6600)
+    assert take(rt)[0] == []
+    w.pollution["3,0"] = 4.25
+    tick_to(rt, 7200)
+    ev = take(rt)[0]
+    assert ev == [{"event": "pollution_at_spawner", "name": "biter-spawner", "unit_number": 900,
+                   "position": {"x": 100, "y": 10}, "pollution": 4.3, "distance": 100.5,
+                   "tick": 7200}]
+    tick_to(rt, 9000)
+    assert take(rt)[0] == []
+    assert sp.valid
+
+
+def test_periodic_checks_do_nothing_without_a_running_run():
+    rt = RT(attach=False)
+    rt.player.character = rt.character
+    rt.lua.execute(NETWORK)
+    rt.lua.globals().test_pole(50, 1.5, 1.5, 4)
+    rt.add_entity(name="biter-spawner", type="unit-spawner", x=100, y=10, unit_number=900,
+                  force=rt.lua.table_from({"name": "enemy"}))
+    rt.world.pollution["3,0"] = 4
+    rt.game.tick = 6000
+    tick_to(rt, 7200)
+    r = rt.invoke("ap_poll", {"game_events": True})
+    assert r["game_events"] in ([], {})
