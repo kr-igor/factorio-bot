@@ -36,15 +36,26 @@ TILES_SIDE = 64  # ap_tiles: tiles per side of one request (the mod's cap)
 MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 
 
+# The observations that also ask for the game events when a client has observation_events: the
+# game may run between commands (pause_while_thinking off), so an attack while Claude thinks
+# reaches the next result even when that is an observation.
+OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
+                          protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
+                          protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
+                          protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE))
+
+
 class GameClient:
     """`status` asks the mod for its game events (ap_status {game_events: true}: what happened in
     the world since the last such read, cleared on read; the daemon's poll never asks, so it
     doesn't take them) and keeps them until `take_events` (the tools attach them to the next tool
-    result)."""
+    result). With `observation_events` (the tools' client) every observation asks for them too
+    (the mod adds them to any reply asked with game_events: true)."""
 
     def __init__(self, client: protocol.CommandClient, *, poll_interval_s: float = 0.25,
-                 give_up_s: float = 5.0, clock=time.monotonic):
+                 give_up_s: float = 5.0, clock=time.monotonic, observation_events: bool = False):
         self.client = client
+        self.observation_events = observation_events
         self.poll_interval_s = poll_interval_s
         self.give_up_s = give_up_s
         self._clock = clock
@@ -58,12 +69,15 @@ class GameClient:
         self.display_why: str | None = None
 
     async def _call(self, name: str, args: dict) -> dict[str, Any]:
+        events = self.observation_events and name in OBSERVATIONS
+        if events:
+            args = {**args, "game_events": True}
         reply = await protocol.call(self.client, name, args)
         tick = reply.get("tick")
         if isinstance(tick, int) and not isinstance(tick, bool):
             self.last_tick = tick
             self.tick_updates += 1
-        return reply
+        return self._keep_events(reply) if events else reply
 
     def _keep_events(self, reply: dict) -> dict:
         """Move the reply's game_events (and game_events_dropped) into pending_events."""
@@ -105,8 +119,13 @@ class GameClient:
         """ap_goal: the panel's goal line (display only)."""
         return await self._call(protocol.GOAL, {"text": text})
 
-    async def start(self, run_id: str) -> dict:
-        return await self._call(protocol.START, {"run_id": run_id})
+    async def start(self, run_id: str, pause_while_thinking: bool | None = None) -> dict:
+        """ap_start. `pause_while_thinking`: the run option (None: left out, the mod's default,
+        which pauses); False keeps the game running between commands."""
+        args: dict[str, Any] = {"run_id": run_id}
+        if pause_while_thinking is not None:
+            args["pause_while_thinking"] = bool(pause_while_thinking)
+        return await self._call(protocol.START, args)
 
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})

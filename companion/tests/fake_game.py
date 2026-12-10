@@ -3,7 +3,8 @@
 Implements every command of the plan's protocol table against in-memory state. It does not
 simulate the world: an action's outcome is set in advance with set_walk_outcome /
 set_mine_outcome / set_craft_outcome / set_outcome(kind, ...). An outcome other than "running" ends the command at once
-(the game pauses, as the mod does on the tick a command ends) and advances `tick` by `ticks`;
+(the game pauses, as the mod does on the tick a command ends, unless the run was started with
+pause_while_thinking false: then it runs on, as the mod's does) and advances `tick` by `ticks`;
 "running" stays running until yield / cancel / take back / end, advancing `tick` by one per
 ap_status call while unpaused.
 
@@ -111,6 +112,9 @@ class FakeGame:
         self.objective: str | None = None
         self.last_ended: dict | None = None  # {run_id, reason, tick} of the last run that ended
         self.paused = False
+        # the run option ap_start sent (left out: True, as the mod); pause_options: every one sent
+        self.pause_while_thinking = True
+        self.pause_options: list = []
         self.tick = 1000
         self.position = {"x": 0.0, "y": 0.0}
         self.health = 250.0
@@ -359,6 +363,9 @@ class FakeGame:
             if not isinstance(args, dict):
                 raise _BadArgs("args must be a JSON object")
             reply = {"ok": True, **handler(args)}
+            if args.get("game_events") is True and "game_events" not in reply \
+                    and self.state == "running":  # any command asked for them (the mod's hook)
+                reply = self._with_game_events(args, reply)
         except ValueError as e:
             reply = {"ok": False, "error": "bad_args", "detail": f"invalid JSON: {e}"}
         except _BadArgs as e:
@@ -389,7 +396,8 @@ class FakeGame:
     def _end_command(self, cmd: dict, status: str, reason: str | None) -> None:
         cmd["status"], cmd["reason"] = status, reason
         cmd["events"].append({"tick": self.tick, "event": status, "reason": reason})
-        self.paused = True
+        if self.pause_while_thinking:
+            self.paused = True
 
     def _interrupt_live_commands(self, reason: str) -> None:
         for cmd in self.commands.values():
@@ -453,9 +461,14 @@ class FakeGame:
         run_id = self._str_arg(args, "run_id")
         if self.state != "requested" or run_id != self.run_id:
             raise _Error("no_run", f"no requested run {run_id} (state {self.state})")
+        pause = args.get("pause_while_thinking")
+        if pause is not None and not isinstance(pause, bool):
+            raise _BadArgs("pause_while_thinking must be true or false")
+        self.pause_options.append(pause)
         self.state = "running"
-        self.paused = True
-        return {"paused": True}
+        self.pause_while_thinking = pause is not False
+        self.paused = self.pause_while_thinking
+        return {"paused": self.paused, "pause_while_thinking": self.pause_while_thinking}
 
     def _cmd_end(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")
@@ -1180,7 +1193,8 @@ class FakeGame:
         if cmd["status"] == "running":
             cmd["status"] = "yielded"
             cmd["events"].append({"tick": self.tick, "event": "yielded"})
-            self.paused = True
+            if self.pause_while_thinking:
+                self.paused = True
         return self._status_reply(cmd)
 
     def _cmd_continue(self, args: dict) -> dict:

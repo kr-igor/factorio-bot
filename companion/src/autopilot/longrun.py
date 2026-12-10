@@ -8,7 +8,7 @@ or to its last entry when the companion died), game ticks run from the tick the 
 (`start_tick`, the poll before ap_setup). The companion checks them before every tool call (and
 the wall cap on every poll as well): a call past a cap is not run and returns
 `status: "cap_reached"`; the daemon then stops Claude, saves a checkpoint and records `run_end`
-reason `capped`, leaving the game paused in the run so it can be resumed with a raised cap.
+reason `capped`, leaving the run in the game so it can be resumed with a raised cap.
 
 **Checkpoints:** `ap_save autopilot-<run dir>-<n>` (the mod refuses any other prefix, so only the
 autopilot's own saves are ever written; the run directory name is unique, so a run only ever
@@ -184,8 +184,7 @@ class RunGuard:
         return {"status": "cap_reached", "cap": cap.get("cap"), "limit": cap.get("limit"),
                 "used": cap.get("used"),
                 "detail": "this run has reached its cap; the call was not run. The game is "
-                          "paused and saved; stop here (the run can be resumed later with a "
-                          "higher cap)."}
+                          "saved; stop here (the run can be resumed later with a higher cap)."}
 
     # ---------------------------------------------------------------- after a call
 

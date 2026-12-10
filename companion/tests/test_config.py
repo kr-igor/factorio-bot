@@ -47,11 +47,12 @@ def test_unreachable_give_up_setting(monkeypatch):
 
 
 def test_claude_model_setting(monkeypatch):
-    assert Settings.from_env().claude_model is None
-    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "claude-sonnet-5")
-    assert Settings.from_env().claude_model == "claude-sonnet-5"
-    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "")
-    assert Settings.from_env().claude_model is None
+    monkeypatch.delenv("AUTOPILOT_CLAUDE_MODEL", raising=False)
+    assert Settings.from_env().claude_model == "claude-sonnet-5-5" == Settings().claude_model
+    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "claude-opus-5")
+    assert Settings.from_env().claude_model == "claude-opus-5"
+    monkeypatch.setenv("AUTOPILOT_CLAUDE_MODEL", "")  # empty: the default
+    assert Settings.from_env().claude_model == "claude-sonnet-5-5"
 
 
 def test_objective_sustain_gap_from_env():
@@ -62,3 +63,14 @@ def test_objective_sustain_gap_from_env():
                              ).objective_sustain_gap_min == 7.5
     with pytest.raises(ValueError):
         Settings.from_env({"AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN": "-1"})
+
+
+def test_pause_while_thinking_from_env():
+    """The game keeps running between commands unless AUTOPILOT_PAUSE_WHILE_THINKING=1."""
+    assert Settings().pause_while_thinking is False
+    assert Settings.from_env({}).pause_while_thinking is False
+    assert Settings.from_env({"AUTOPILOT_PAUSE_WHILE_THINKING": "0"}).pause_while_thinking is False
+    assert Settings.from_env({"AUTOPILOT_PAUSE_WHILE_THINKING": "1"}).pause_while_thinking is True
+    assert Settings.from_env({"AUTOPILOT_PAUSE_WHILE_THINKING": "true"}).pause_while_thinking
+    with pytest.raises(ValueError):
+        Settings.from_env({"AUTOPILOT_PAUSE_WHILE_THINKING": "maybe"})

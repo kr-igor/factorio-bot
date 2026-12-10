@@ -1,7 +1,14 @@
 -- The run state machine: idle -> requested -> running -> (take_back) -> idle.
 --
 --   request(player_index, objective)  Take over: idle -> requested; pauses the game.
---   start(run_id)                     the companion starts the run: requested -> running; paused.
+--   start(run_id, pause_while_thinking)  the companion starts the run: requested -> running.
+--                                     pause_while_thinking (ap_start's run option; nil = true):
+--                                     true: the game stays paused whenever no command runs (the
+--                                     runner pauses it on the tick a command ends); false: the
+--                                     game runs from here on, between commands too (the player's
+--                                     decision, 2026-12-09: the factory keeps producing while
+--                                     Claude thinks; the character stands still meanwhile).
+--   pauses_while_thinking()           the live run's option (true when no run or none was given).
 --   request_take_back()               the player takes back: requested/running -> take_back; the
 --                                     current command is interrupted, then the game unpauses.
 --   finish(reason)                    the companion ends the run (ap_end): any -> idle; the
@@ -74,14 +81,19 @@ function run.request(player_index, objective)
   return true, storage.run.run_id
 end
 
-function run.start(run_id)
+function run.start(run_id, pause_while_thinking)
   local r = data()
   if r.state ~= "requested" or r.run_id ~= run_id then return false end
   r.state = "running"
   r.started_tick = game.tick
-  game.tick_paused = true  -- audit: 3
+  r.pause_while_thinking = pause_while_thinking ~= false
+  game.tick_paused = r.pause_while_thinking  -- audit: 3
   notify()
   return true
+end
+
+function run.pauses_while_thinking()
+  return data().pause_while_thinking ~= false
 end
 
 function run.request_take_back()

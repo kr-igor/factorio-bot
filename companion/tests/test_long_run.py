@@ -349,7 +349,7 @@ async def test_cap_stops_saves_and_leaves_it_resumable(daemon, fake_game, fake_c
     end = kinds(run, "run_end")[-1]
     assert end["reason"] == "capped" and end["cap"]["cap"] == "max_tool_calls"
     assert end["checkpoint"] == f"autopilot-{run.dir_name}-1" == fake_game.saves[-1]
-    assert fake_game.state == "running" and fake_game.paused
+    assert fake_game.state == "running" and not fake_game.paused  # the game runs on
     assert not any(line.startswith("/ap_end") for line in fake_game.received)
     assert run.setup["caps"]["max_tool_calls"] == 3
     point = resume_point(run)
@@ -463,7 +463,7 @@ async def test_1200_call_session_across_a_cap_and_a_crash(fake_game, fake_claude
     end1 = kinds(run, "run_end")[-1]
     assert end1["reason"] == "capped" and end1["cap"] == {"cap": "max_tool_calls",
                                                           "limit": CAP, "used": CAP}
-    assert len(executed(run)) == CAP and fake_game.state == "running" and fake_game.paused
+    assert len(executed(run)) == CAP and fake_game.state == "running" and not fake_game.paused
     done = len(executed(run))
 
     # session 2: resumed with a raised cap; Claude Code crashes (exit 1) at CRASH_AT

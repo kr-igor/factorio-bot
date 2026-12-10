@@ -151,10 +151,11 @@ PLAN_LIST_CAP = 50  # plan_list: plans per page (the store has no cap on their n
 INSTRUCTIONS = (
     "You control one Factorio character under the same rules as a human player: walking at "
     "walking speed, mining by hand within reach, crafting at crafting speed, building, picking "
-    "up and filling or emptying buildings within reach, nothing created from nothing. The game is "
-    "paused while you think and runs only while an action tool is running. Observe before "
-    "acting; every action needs a short `why`. The planning tools (calc_rates, plan_check, "
-    "plan_rates, route, ...) count and check designs you make; they never design for you."
+    "up and filling or emptying buildings within reach, nothing created from nothing. "
+    "Observations take no game time of their own and each result carries the tick it was taken "
+    "at; actions take the game time a player's would. Observe before acting; every action "
+    "needs a short `why`. The planning tools (calc_rates, plan_check, plan_rates, route, ...) "
+    "count and check designs you make; they never design for you."
 )
 
 
@@ -3082,8 +3083,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("continue_command", {"why": why}))
 
     async def cancel(why: Why) -> str:
-        """Cancel your last command if it is yielded or running: you stop, the game stays
-        paused. Result: interrupted / cancelled (what was done stays done)."""
+        """Cancel your last command if it is yielded or running: your character stops where it
+        is. Result: interrupted / cancelled (what was done stays done)."""
         return dumps(await server.dispatch("cancel", {"why": why}))
 
     async def notes_read() -> str:

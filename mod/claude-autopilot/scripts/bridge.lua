@@ -53,12 +53,21 @@ local function traceback(err)
   return tostring(err)
 end
 
+-- function(args, reply): called with every successful reply before it is sent (control.lua: the
+-- game events for a command asked with game_events = true).
+local after = nil
+function bridge.set_after(fn) after = fn end
+
 local function run_handler(name, handler, parameter)
   local args, why = decode(parameter)
   if args == nil then return error_reply("bad_args", why) end
   local ok, res = xpcall(handler, traceback, args)
   if ok then
     res = res or {}
+    if after then
+      local ok2, err = pcall(after, args, res)
+      if not ok2 then log("[claude-autopilot] /" .. name .. " reply hook failed: " .. tostring(err)) end
+    end
     res.ok = true
     return res
   end

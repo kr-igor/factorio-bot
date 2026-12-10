@@ -7,7 +7,15 @@
 --   runner.on_tick / on_path / on_damaged / on_died   from control.lua's events
 --
 -- On every end (finished, blocked, interrupted) the runner calls the action's stop(ctx), which
--- clears every state the action set, and pauses the game in the same tick, before returning.
+-- clears every state the action set, so the character stands still until the next command; with
+-- the run's pause_while_thinking (run.lua) it also pauses the game in the same tick. Without it
+-- the game runs on between commands: the factory works while Claude thinks, the character idle.
+-- A yielded command is not ticked, but a character with no player attached keeps the walking
+-- and mining states last written (measured on the test server, 2026-12-09), so without the pause
+-- the runner stands the character still when a command yields (halt: walking and mining off, as
+-- releasing the keys; the command's tick sets them again after continue). A path the pathfinder
+-- finishes meanwhile is kept for continue, and only a running command is interrupted by damage
+-- (the attack is still a game event).
 --
 -- Action module contract (scripts/actions/*.lua):
 --   interrupt_on = {"damaged", ...}       interrupts besides take_back / died / run_ended
@@ -223,7 +231,7 @@ local function report_of(cmd, ctx, report)
   return report
 end
 
--- End the live command: stop what it set, record, pause, in this tick.
+-- End the live command: stop what it set, record, pause (pause_while_thinking), in this tick.
 -- function(): a command ended (control.lua: the panel's status lines; display only)
 local on_end = nil
 function runner.set_on_end(fn) on_end = fn end
@@ -243,8 +251,24 @@ local function finish(cmd, status, reason, report, ctx)
   event(cmd, status, reason)
   local d = data()
   if d.live == cmd then d.live = nil end
-  game.tick_paused = true  -- audit: 3
+  if run.pauses_while_thinking() then
+    game.tick_paused = true  -- audit: 3
+  end
   if on_end then on_end() end
+end
+
+-- Stand the character still: walking and mining off, what releasing the keys does (a yielded
+-- command while the game runs on; honesty.lua's audit list, item 3).
+local function halt(character)
+  if character == nil or not character.valid then return end
+  local ws = character.walking_state
+  if ws and ws.walking then
+    character.walking_state = {walking = false, direction = ws.direction}  -- audit: 3
+  end
+  local ms = character.mining_state
+  if ms and ms.mining then
+    character.mining_state = {mining = false}  -- audit: 3
+  end
 end
 
 local function end_with(cmd, res, ctx)
@@ -306,7 +330,7 @@ function runner.act(command_id, kind, args)
   remember(cmd)
   d.live = cmd
   if res and res.status then
-    end_with(cmd, res, ctx) -- ended at once; the game stays paused
+    end_with(cmd, res, ctx) -- ended at once; a paused game stays paused
   else
     game.tick_paused = false  -- audit: 3
   end
@@ -332,7 +356,12 @@ function runner.yield(command_id)
   if cmd.status == "running" then
     cmd.status = "yielded"
     event(cmd, "yielded")
-    game.tick_paused = true  -- audit: 3
+    if run.pauses_while_thinking() then
+      game.tick_paused = true  -- audit: 3
+    else
+      local _, character = runner.resolve()
+      halt(character)
+    end
   end
   return runner.status(command_id)
 end
@@ -346,6 +375,13 @@ function runner.continue(command_id)
   cmd.status = "running"
   event(cmd, "continued")
   game.tick_paused = false  -- audit: 3
+  -- paths the pathfinder finished while it was yielded (the game ran: no pause_while_thinking)
+  local held = cmd.held_paths
+  cmd.held_paths = nil
+  for _, ev in ipairs(held or {}) do
+    if cmd.status ~= "running" then break end
+    runner.on_path(ev)
+  end
   return runner.status(command_id)
 end
 
@@ -408,6 +444,13 @@ end
 function runner.on_path(ev)
   local cmd = data().live
   if cmd == nil then return end
+  if cmd.status == "yielded" then
+    -- kept for continue (the game runs while it waits only without pause_while_thinking)
+    local held = cmd.held_paths or {}
+    held[#held + 1] = {id = ev.id, path = ev.path, try_again_later = ev.try_again_later}
+    cmd.held_paths = held
+    return
+  end
   local module = kinds[cmd.kind]
   if not module.on_event then return end
   local ctx = ctx_of(cmd)
@@ -423,7 +466,7 @@ end
 
 function runner.on_damaged(ev)
   local cmd = data().live
-  if cmd == nil or not declares(cmd, "damaged") then return end
+  if cmd == nil or cmd.status ~= "running" or not declares(cmd, "damaged") then return end
   if is_our_character(ev.entity) then finish(cmd, "interrupted", "damaged") end
 end
 

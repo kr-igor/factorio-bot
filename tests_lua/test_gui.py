@@ -115,10 +115,12 @@ def test_status_chip_per_state(lua_mod):
     assert "paused" in chip.tooltip and "Take back" in chip.tooltip
     lua_mod.invoke("ap_poll", '{"thinking_s": 15}')
     assert chip.caption == "Thinking 15 s"
+    # the game running with no command (no pause_while_thinking): still thinking, and the
+    # tooltip says the game runs on meanwhile
     lua_mod.game.tick_paused = False
     lua_mod.invoke("ap_poll", "{}")
     lua_mod.fake.on_configuration_changed()  # any refresh
-    assert chip.caption == "Playing" and chip.style.font_color.g == 0.86
+    assert chip.caption == "Thinking 15 s" and "runs on" in chip.tooltip
     lua_mod.click(header(lua_mod).autopilot_action)
     assert lua_mod.run.state() == "take_back"
     assert chip.caption == "Handing back" and chip.style.font_color.r == 1.0

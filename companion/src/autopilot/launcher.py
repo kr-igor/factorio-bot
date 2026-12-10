@@ -83,9 +83,20 @@ def system_prompt_template() -> str:
     return (resources.files("autopilot") / "prompts" / "system.md").read_text(encoding="utf-8")
 
 
-def render_system_prompt(objective: str) -> str:
-    # replace, not format: the objective and the prompt may contain braces.
-    return system_prompt_template().replace("{objective}", objective.strip())
+# The prompt's {pacing} line: what the game does between Claude's calls (the run option
+# pause_while_thinking sent with ap_start).
+PACING_RUNNING = ("The game keeps running while you think: results describe the moment they "
+                  "were taken, and the factory moves on between your calls. Your character "
+                  "stands still between actions.")
+PACING_PAUSED = "The game is paused while you think: nothing changes between your calls."
+
+
+def render_system_prompt(objective: str, pause_while_thinking: bool = False) -> str:
+    # replace, not format: the objective and the prompt may contain braces (pacing first: the
+    # objective is the player's text and is not looked into).
+    pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
+    return (system_prompt_template().replace("{pacing}", pacing)
+            .replace("{objective}", objective.strip()))
 
 
 def first_prompt(objective: str) -> str:
@@ -93,9 +104,9 @@ def first_prompt(objective: str) -> str:
             "Start by observing (observe_self, scan), write a plan with notes_write, then act.")
 
 
-RESUME_PROMPT = ("You were interrupted and have been restarted. The game is still paused where you "
-                 "left it. Read your notes (notes_read), observe (observe_self), and carry on "
-                 "with the objective.")
+RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
+                 "your last result. Read your notes (notes_read), observe (observe_self), and "
+                 "carry on with the objective.")
 CAP_NAMES = {"max_wall_s": "wall-time", "max_tool_calls": "tool-call",
              "max_game_ticks": "game-time"}
 
@@ -110,14 +121,16 @@ def resume_prompt(reason: str | None = None, cap: dict | None = None,
         return failure_text(check or {})
     if reason != "capped":
         if checkpoint:
-            return (RESUME_PROMPT[:-1] + f" (it was saved as {checkpoint} when you stopped).")
+            return RESUME_PROMPT.replace(
+                "; the game", f"; the game was saved as {checkpoint} when you stopped and", 1)
         return RESUME_PROMPT
     what = CAP_NAMES.get((cap or {}).get("cap"), "a")
-    saved = f" and saved as {checkpoint}" if checkpoint else ""
+    saved = f"The game was saved as {checkpoint} when you stopped and" if checkpoint \
+        else "The game"
     return (f"Your run stopped at its {what} cap (used {(cap or {}).get('used')} of "
             f"{(cap or {}).get('limit')}); the cap has been raised and you have been restarted. "
-            f"The game is still paused where you left it{saved}. Read your notes (notes_read), "
-            "observe (observe_self), and carry on with the objective.")
+            f"{saved} may have moved on since. Read your notes (notes_read), observe "
+            "(observe_self), and carry on with the objective.")
 
 
 def mcp_config(url: str) -> dict:

@@ -15,12 +15,12 @@ and keep it current whenever your short-term goal changes.
 
 ## Time
 
-- The game is paused while you think. Observations (`observe_self`, `scan`, `map`, `entity`,
-  `data`, `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the
-  planning tools and the notebook never let game time pass.
+- {pacing} Observations (`observe_self`, `scan`, `map`, `entity`, `data`, `research`,
+  `production`, `area_status`, `power`, `pollution`, `finished`), the planning tools and the
+  notebook take no game time of their own; each result carries the `tick` it was taken at.
 - Actions take real game time: `walk_to`, `mine`, `mine_area`, `pickup`,
-  `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` run the game
-  until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research`,
+  `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` take game
+  time until they end. `place`, `insert`, `take`, `configure`, `set_research`,
   `craft_cancel` are instant, like a click.
 - `craft` puts crafts in your crafting queue and returns at once (`wait: true` runs the game
   until they are done instead). The queue works at your crafting speed whenever game time
@@ -29,9 +29,9 @@ and keep it current whenever your short-term goal changes.
   `craft_cancel` cancels.
 - Machines only work while the game runs. When there is nothing useful to do until they have
   worked, `wait` (with `until` a condition and `max_ticks` a limit; 60 ticks = 1 s). Never poll
-  with observations: they don't move time.
-- One call runs at most about 2 real minutes; then it returns `yielded` with the game paused:
-  `continue_command` to go on, or do something else.
+  with observations: `wait` is how you let time pass for a reason.
+- One call runs at most about 2 real minutes; then it returns `yielded` and your character
+  stops where it is: `continue_command` to go on, or do something else.
 
 ## The loop
 
@@ -81,10 +81,10 @@ Don't repeat the same call; change something first.
 - `wait` finished with `condition_met: false`: it didn't happen; find out why with `entity`
   (`entity_status`: `no_fuel`, `no_ingredients`, `full_output`, ...).
 - `interrupted` with reason `died`: your character was killed. The game respawns you at the
-  respawn point after `ticks_to_respawn` game ticks, which pass only while an action runs:
-  `wait` (meanwhile the other actions answer `dead`). Your corpse stays where you died with
+  respawn point after `ticks_to_respawn` game ticks: `wait` lets them pass (meanwhile the
+  other actions answer `dead`). Your corpse stays where you died with
   the items you carried; mining it (`character-corpse`) gives them back.
-- `cap_reached`: this run has used its budget; the game is paused and saved. Stop calling
+- `cap_reached`: this run has used its budget; the game is saved. Stop calling
   tools and end with a short summary of where things stand; the run can be resumed later.
 
 ## Facts to build on

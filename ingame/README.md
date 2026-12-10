@@ -24,6 +24,19 @@ uv run python ../ingame/harness.py stop
 AUTOPILOT_INGAME=1 uv run pytest tests_ingame        # in-game tests, harness must be running
 ```
 
+Pacing in tests: a run started with a raw `ap_start {run_id}` (most in-game tests) pauses the game
+whenever no command runs, the mod's default when the option is left out, so tick counts stay exact.
+`tests_ingame/test_ingame_running.py` starts its runs with `pause_while_thinking: false`, as the
+companion does by default (`AUTOPILOT_PAUSE_WHILE_THINKING`, default `0`: the game keeps running
+between commands, the player's decision of 2026-12-09); `test_ingame_long_run.py` builds its daemon
+with `pause_while_thinking=True` (it checks that a capped run stands still). `e2e.py`'s daemon takes
+the variable from the environment: set it to `1` for a scenario that needs nothing to move between
+Claude's calls.
+
+Claude's model: the companion (and `e2e.py`'s daemon, which inherits the environment) passes
+`--model claude-sonnet-5-5` by default (the player's decision, 2026-12-10);
+`AUTOPILOT_CLAUDE_MODEL` names another, an empty value means the default. Fake Claude ignores it.
+
 Python API (`ingame/harness.py`): `Harness().start(fresh_map=True, client=False)`,
 `.rcon(cmd, args) -> dict`, `.rcon_raw(line) -> str`, `.screenshot(name) -> Path`,
 `.server_log(n)`, `.client_log(n)`, `.status()`, `.stop()`.

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from autopilot import launcher
 from autopilot.daemon import Daemon, ResumeError, work_dir
 from autopilot.runs import Run
 
@@ -34,7 +35,9 @@ async def test_takeover_starts_run_and_claude(daemon, fake_game, fake_claude, ds
     fake_claude.set(steps=[{"sleep": 30}])
     fake_game.press_take_over("chop a tree")
     await daemon.step()
-    assert fake_game.state == "running" and fake_game.paused
+    # the default run option: the game keeps running between commands
+    assert fake_game.state == "running" and not fake_game.paused
+    assert fake_game.pause_options == [False] and dsettings.pause_while_thinking is False
     await step_until(daemon, lambda: fake_claude.launches())
     assert fake_claude.started_with_objective("chop a tree")
     launch = fake_claude.launches()[0]
@@ -50,8 +53,10 @@ async def test_takeover_starts_run_and_claude(daemon, fake_game, fake_claude, ds
     prompt_path = Path(argv[argv.index("--system-prompt-file") + 1])
     assert mcp_path.parent == run.dir and prompt_path.parent == run.dir
     assert "chop a tree" in prompt_path.read_text()
+    assert launcher.PACING_RUNNING in prompt_path.read_text()
     setup = json.loads((run.dir / "setup.json").read_text())
-    assert setup["seed"] == fake_game.seed and setup["model"] is None
+    assert setup["seed"] == fake_game.seed and setup["model"] == "claude-sonnet-5-5"
+    assert setup["pause_while_thinking"] is False
     assert setup["claude_code_version"] == "9.9.9" and len(setup["prompt_tools_sha256"]) == 64
     # a fresh map took the companion's lineage proposal; the store is the lineage's
     assert setup["lineage_id"] == fake_game.lineage_id and len(setup["lineage_id"]) == 32
@@ -120,13 +125,34 @@ async def test_take_back_via_mod_interrupts_tool_and_ends(daemon, fake_game, fak
     assert fake_game.state == "idle" and ends(run)[-1]["reason"] == "take_back"
 
 
-async def test_claude_crash_suspends_and_keeps_game_paused(daemon, fake_game, fake_claude,
-                                                           dsettings, caplog):
+async def test_pause_while_thinking_setting_is_sent_and_told(fake_game, fake_claude,
+                                                             dsettings):
+    dsettings.pause_while_thinking = True
+    fake_claude.set(steps=[{"sleep": 30}])
+    d = Daemon(dsettings)
+    try:
+        fake_game.press_take_over("chop a tree")
+        await d.step()
+        assert fake_game.state == "running" and fake_game.paused
+        assert fake_game.pause_options == [True]
+        await step_until(d, lambda: fake_claude.launches())
+        run = Run.open(dsettings.runs_dir, "run-1")
+        assert json.loads((run.dir / "setup.json").read_text())["pause_while_thinking"] is True
+        argv = fake_claude.launches()[0]["argv"]
+        prompt = Path(argv[argv.index("--system-prompt-file") + 1]).read_text()
+        assert launcher.PACING_PAUSED in prompt and launcher.PACING_RUNNING not in prompt
+    finally:
+        await d.shutdown()
+
+
+async def test_claude_crash_suspends_and_keeps_the_run(daemon, fake_game, fake_claude,
+                                                       dsettings, caplog):
     caplog.set_level(logging.WARNING)
     fake_claude.set(steps=[{"call": "observe_self"}], exit_code=3, result="usage limit")
     fake_game.press_take_over("chop a tree")
     await step_until(daemon, lambda: daemon.active and daemon.active.suspended)
-    assert fake_game.state == "running" and fake_game.paused
+    # the mod's run stays; the game runs on (no pause_while_thinking), the character idle
+    assert fake_game.state == "running" and not fake_game.paused
     assert sent(fake_game, "/ap_end") == []
     run = Run.open(dsettings.runs_dir, "run-1")
     end = ends(run)[-1]
@@ -202,7 +228,7 @@ async def test_resume_reuses_session_and_run_dir(fake_game, fake_claude, dsettin
         await step_until(first, lambda: first.active and first.active.suspended)
     finally:
         await first.shutdown()  # Ctrl-C: a suspended run is left for resume
-    assert fake_game.state == "running" and fake_game.paused
+    assert fake_game.state == "running" and not fake_game.paused
     run = Run.open(dsettings.runs_dir, "run-1")
     n_entries = len(run.timeline_entries())
     transcript_lines = (run.dir / "transcript.jsonl").read_text().count("\n")

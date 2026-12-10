@@ -1,7 +1,8 @@
 -- wait {ticks} or {until, max_ticks?}: let game time pass, as a player standing still does. The
 -- character does nothing (no state is set); the player's machines run, research progresses, the
 -- character's own crafting queue goes on. Nothing is written to the world (honesty.lua's audit
--- list, item 15): only the runner unpauses and pauses the game (item 3).
+-- list, item 15): only the runner unpauses and pauses the game (item 3; with the run's
+-- pause_while_thinking off the game runs between commands too, and wait counts its own ticks).
 --
 --   ticks      1..MAX_TICKS game ticks pass, exactly (finished on the command's ticks-th tick).
 --   until      exactly one condition, checked every tick (a few reads):

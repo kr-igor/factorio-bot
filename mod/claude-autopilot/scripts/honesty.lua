@@ -30,8 +30,16 @@
 --     speed and puts the products in the inventory itself. Mining needs `selected == target` every
 --     tick (assumption check, item 3). The selection itself is target.lua's select (shared with
 --     pickup, item 7).
---  3. runner.lua / run.lua: `game.tick_paused` (the game pauses while Claude thinks and runs only
---     while an action runs). Not a world change a player makes, but it only stops time.
+--  3. runner.lua / run.lua: `game.tick_paused`. Take over pauses the game until the companion
+--     starts the run; then the run option pause_while_thinking (ap_start) decides: false (the
+--     companion's default, the player's decision of 2026-12-09) leaves the game running between
+--     commands as well, so the factory works while Claude thinks and the character stands still
+--     (every command's stop clears what it set); true pauses it whenever no command runs (on the
+--     tick a command ends or yields) and unpauses it while one runs. Take back and the run's end
+--     unpause. Not a world change a player makes: it only stops or starts time. Without the
+--     pause, a yielded command is not driven, and runner.lua's halt sets the character's
+--     `walking_state = {walking = false}` / `mining_state = {mining = false}` (what releasing the
+--     movement and mine keys does; a character with no player keeps the last written state).
 --  4. actions/place.lua, the checked fallback (no player attached: the test server; or the player
 --     has the map open; or the cursor holds an item with data that can't be put back exactly; or
 --     an underground belt with a type, input / output: the cursor can't choose the end):
@@ -116,7 +124,8 @@
 --     recipe is set by configure.lua's own start (item 9: its reach, recipe and room checks, its
 --     set_recipe), right after that entity is placed or, for one already built, once the
 --     character has walked within reach of it.
--- 15. actions/wait.lua writes nothing at all: the runner unpauses the game for it (item 3) and it
+-- 15. actions/wait.lua writes nothing at all: the game runs for it (item 3: the runner unpauses
+--     a paused game) and it
 --     only reads, once per tick, what it watches (the character's item count, a building's
 --     output count or status, a technology's researched flag). The character is left as it is
 --     (no walking / mining / selection state is set), so a player standing still is all it is;

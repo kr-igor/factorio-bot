@@ -79,7 +79,7 @@ script.on_event({defines.events.on_player_created, defines.events.on_player_join
 script.on_event(defines.events.on_gui_click, gui.on_click)
 
 -- The run's player pressing their own movement / build / mine / shoot keys takes back control.
--- These inputs fire while the game is paused, so this works while Claude is thinking.
+-- These inputs fire while the game is paused too, so this works while Claude is thinking.
 local function on_take_back_input(player_index)
   local r = run.current()
   if r.state == "running" and r.player_index == player_index then
@@ -141,6 +141,15 @@ local function with_game_events(args, reply)
   return reply
 end
 
+-- Any other command asked with game_events = true (the companion's observations: the game may
+-- run between commands, so an attack while Claude thinks reaches the next result) gets them too,
+-- while a run is running (events.lua records only then).
+bridge.set_after(function(args, reply)
+  if args.game_events == true and reply.game_events == nil and run.state() == "running" then
+    with_game_events(args, reply)
+  end
+end)
+
 -- ap_poll {thinking_s?, objective_rate?}: thinking_s is the companion's count of seconds Claude
 -- has been thinking since the last command ended (sent at most once per 5 s); objective_rate
 -- {item, per_s, unit = "s" | "min"} the rate the live run's objective asks for (the companion's
@@ -186,9 +195,17 @@ bridge.register("ap_poll", function(args)
   })
 end)
 
+-- ap_start {run_id, pause_while_thinking?}: the run option pause_while_thinking (a boolean; left
+-- out: true) says whether the game pauses whenever no command runs (true) or keeps running
+-- between commands (false: the player's decision, 2026-12-09; run.lua). Reply: {paused,
+-- pause_while_thinking}.
 bridge.register("ap_start", function(args)
   local run_id = bridge.string_arg(args, "run_id")
-  if not run.start(run_id) then
+  local pause = args.pause_while_thinking
+  if pause ~= nil and type(pause) ~= "boolean" then
+    bridge.fail("bad_args", "pause_while_thinking must be true or false")
+  end
+  if not run.start(run_id, pause) then
     local r = run.current()
     bridge.fail("no_run", "no requested run " .. run_id .. " (state " .. r.state .. ")")
   end
@@ -196,7 +213,7 @@ bridge.register("ap_start", function(args)
   events.reset()
   panel.reset_run()
   gui.refresh_all()
-  return {paused = true}
+  return {paused = game.tick_paused, pause_while_thinking = run.pauses_while_thinking()}
 end)
 
 bridge.register("ap_end", function(args)
@@ -666,12 +683,20 @@ bridge.register("ap_status", function(args)
   return with_game_events(args, runner.status(bridge.string_arg(args, "command_id")))
 end)
 
+-- A yielded command waits for Claude as an ended one does (the panel says Thinking, whether the
+-- game is paused or runs on); continue makes it the running command again.
 bridge.register("ap_yield", function(args)
-  return runner.yield(bridge.string_arg(args, "command_id"))
+  local out = runner.yield(bridge.string_arg(args, "command_id"))
+  panel.command_ended()
+  gui.refresh_all()
+  return out
 end)
 
 bridge.register("ap_continue", function(args)
-  return runner.continue(bridge.string_arg(args, "command_id"))
+  local out = runner.continue(bridge.string_arg(args, "command_id"))
+  panel.command_ended()  -- the thinking count is for the wait that just ended
+  gui.refresh_all()
+  return out
 end)
 
 bridge.register("ap_cancel", function(args)

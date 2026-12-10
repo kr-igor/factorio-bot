@@ -970,11 +970,14 @@ function world.step()
   local c = world.character
   if c == nil or not c.valid then return end
   local ws, ms = rawget(c, "_ws"), rawget(c, "_ms")
-  if rawget(c, "_wfresh") and ws.walking and not world.frozen then
+  -- world.sticky_states: a stricter world where a written state holds until it is written again
+  -- (tests that a command leaves nothing set behind)
+  local sticky = world.sticky_states
+  if (sticky or rawget(c, "_wfresh")) and ws.walking and not world.frozen then
     local vx, vy = dir_vector(ws.direction)
     c.position = { x = c.position.x + 0.15 * vx, y = c.position.y + 0.15 * vy }
   end
-  if rawget(c, "_mfresh") and ms.mining then
+  if (sticky or rawget(c, "_mfresh")) and ms.mining then
     local target = c.selected
     if target and target.valid and c.can_reach_entity(target) and not world.refuse_mining then
       if rawget(c, "_mining_entity") ~= target then
@@ -1435,7 +1438,10 @@ rawset(world.force, "get_fluid_production_statistics", stats("fluid"))
 class RT:
     """The mod with a running run, player 1 attached to a fake character at (0, 0)."""
 
-    def __init__(self, *, devtools: bool = False, attach: bool = True):
+    def __init__(self, *, devtools: bool = False, attach: bool = True,
+                 pause_while_thinking: bool | None = None):
+        """pause_while_thinking: ap_start's run option (None: left out, as the mod's default)."""
+        self.pause_while_thinking = pause_while_thinking
         lua = new_runtime()
         mods = None
         if devtools:
@@ -1465,7 +1471,10 @@ class RT:
     def _start(self, player_index):
         self.run_mod.request(player_index, "chop a tree")
         rid = self.m.invoke("ap_poll", "{}")["run_id"]
-        assert self.m.invoke("ap_start", json.dumps({"run_id": rid}))["ok"] is True
+        args = {"run_id": rid}
+        if self.pause_while_thinking is not None:
+            args["pause_while_thinking"] = self.pause_while_thinking
+        assert self.m.invoke("ap_start", json.dumps(args))["ok"] is True
         return rid
 
     # -- protocol --

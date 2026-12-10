@@ -41,7 +41,8 @@ Why it exists:
 - Planets other than Nauvis, and space platforms. The command set and tools are designed so
   these can be added later; they are not built now.
 - A separate Claude character working alongside the player.
-- Real-time play: the game pauses while Claude thinks (see Pacing).
+- Real-time play in the sense of Claude racing the clock: game time is what actions take, and
+  Claude is judged on decisions (see Pacing; the game itself keeps running between commands).
 - Reading the screen or sending mouse/keyboard input.
 - A polished timeline viewer. The first version writes a readable log; a viewer can come later.
 
@@ -101,10 +102,21 @@ Why it exists:
 
 **Pacing.**
 
-- *Pause while Claude thinks, run while commands execute — chosen.* Judged on decisions, not
-  reply latency; nothing changes while Claude thinks, so it never acts on stale state.
-- *Always running.* Rejected: Claude would look slow and be punished for latency rather than
-  judgement.
+- *Pause while Claude thinks, run while commands execute* — the first choice. Judged on
+  decisions, not reply latency; nothing changes while Claude thinks, so it never acts on stale
+  state.
+- *Always running.* Rejected at first: Claude would look slow and be punished for latency rather
+  than judgement.
+- **Decision (the player, 2026-12-09): on the player's game the game keeps running between
+  commands.** The factory keeps producing while Claude thinks; the character stands still, as a
+  player pausing to plan would (every command ends with the character idle; a yielded command is
+  not driven, and the mod turns walking and mining off when it yields, since a character with no
+  player keeps the last state written: measured on the test server). It is a run option, `pause_while_thinking`, sent by the companion with
+  `ap_start`: the companion's default comes from `AUTOPILOT_PAUSE_WHILE_THINKING` (default `0`:
+  the game runs); `1` keeps the old pacing, for tests that need nothing to move between calls.
+  The mod's own default when the option is left out is to pause. Results are snapshots at the
+  `tick` they carry; game events (attacks, destroyed buildings, ...) recorded while Claude thinks
+  reach the next tool result, an observation's included (the tools' observations ask for them).
 
 **Who designs layouts.**
 
@@ -160,15 +172,15 @@ While a run is live the panel also shows three status lines, display only (nothi
 observes or does changes; mod storage only, audit item R): **Goal:** Claude's short-term goal, set
 with the `goal` tool (at most 120 characters; kept per game lineage beside the notebook, on the
 timeline and in `notes_read`, sent again when a session starts); **Now:** the running command and
-its `why` (sent with ap_act), "Last:" once it ended; **Thinking… 42 s** while the paused game waits
-for Claude (the companion counts the real seconds since the last action ended and sends them on
+its `why` (sent with ap_act), "Last:" once it ended; **Thinking… 42 s** whenever no command runs
+and the run waits for Claude (paused or not; the tooltip says which) (the companion counts the real seconds since the last action ended and sends them on
 its ap_poll, at most once per 5 s; the mod drops the figure when a command starts or ends). Long
 lines are cut with an ellipsis, the whole text in the tooltip.
 
 The window (gui.lua; fixed 380 px wide, docked at the left edge, draggable by its header):
 
 - **Header:** "Claude Autopilot", a coloured status chip — Idle (grey), Starting (yellow: Take over
-  requested), Thinking / Thinking 42 s (light blue: the paused game waits for Claude), Playing
+  requested), Thinking / Thinking 42 s (light blue: no command runs, Claude decides), Playing
   (green: a command runs), Handing back (orange: Take back pressed) — the Take over / Take back
   button and a minimise toggle that collapses the window to the header (per player, in mod
   storage).
@@ -185,15 +197,20 @@ The window (gui.lua; fixed 380 px wide, docked at the left edge, draggable by it
 
 ### The turn loop (pacing)
 
-- The game is paused (`game.tick_paused`) whenever Claude is thinking.
-- Observation tools run while paused and return immediately.
-- An action tool call: the companion sends the command, the mod unpauses the game, and the tool
-  call blocks until the mod reports the command finished, blocked, interrupted, or timed out.
-  **The mod pauses the game itself, on the tick the command ends**; the companion's polling is
-  too slow to do it without extra ticks slipping by.
+- With `pause_while_thinking` off (the default, see Pacing) the game runs all the time; the
+  character moves only while a command drives it. With it on, the game is paused
+  (`game.tick_paused`) whenever Claude is thinking.
+- Observation tools return immediately and take no game time of their own; each result carries
+  the tick it was taken at.
+- An action tool call: the companion sends the command (the mod unpauses a paused game), and the
+  tool call blocks until the mod reports the command finished, blocked, interrupted, or timed
+  out. **The mod ends the command on its tick and clears every state it set, so the character
+  stands still from that tick**; with `pause_while_thinking` it also pauses the game on that
+  tick (the companion's polling is too slow to do it without extra ticks slipping by).
 - A tool call never blocks longer than a fixed real-time cap (a couple of minutes, kept under
   Claude Code's MCP tool timeout, which is also raised). If a command is still running at the
-  cap, the mod pauses the game, and the call returns "still running" with progress so far;
+  cap, the mod stops driving it (and pauses the game with `pause_while_thinking`), and the call
+  returns "still running" with progress so far;
   Claude then calls `continue` to resume it, or gives a different command. Long `wait`s and the
   objective check work the same way.
 - A report always says what the command achieved and what changed meanwhile that Claude would
@@ -218,7 +235,7 @@ The player watches through their normal view.
   and shoot keys through custom inputs linked to those game controls. Build events can't be used
   for this, because they also fire for the mod's own building.
 - Pressing Take back (or any of those keys) cancels the current command cleanly, clears the
-  states the mod set, unpauses, and hands control back.
+  states the mod set, unpauses (when paused), and hands control back.
 - Placing with `create_entity` after removing the item and running the placement check is a
   fallback, used only where no player-path API exists; each such place is listed in the honesty
   module.
@@ -322,7 +339,9 @@ OR-Tools / numerical libraries for the layout work.
 - RCON client; polls the mod for takeover/takeback requests a few times per second.
 - MCP server on localhost exposing the observation and action tools above, plus the planning
   tools and the notebook.
-- Spawns `claude -p` and kills it on Take back. Claude Code is isolated from everything but the
+- Spawns `claude -p` with `--model claude-sonnet-5-5` (the player's decision, 2026-12-10: the
+  companion's default model; `AUTOPILOT_CLAUDE_MODEL` names another, empty means the default)
+  and kills it on Take back. Claude Code is isolated from everything but the
   game: an empty working directory; its own config directory, so nothing from the player's own
   Claude setup (instructions, hooks, skills, plugins, other MCP servers) loads; a strict MCP
   config with only the companion's server; every built-in tool disabled (including subagents,
@@ -503,8 +522,9 @@ over a set game time without losses beyond what repairs restore.
 - **Enemies are in scope.** Runs are played on maps with biters, under normal map settings.
   Claude must defend itself and its factory: shooting, armour, turrets, walls, ammo supply.
   The observation side reports attacks on the character and on buildings, enemy bases and
-  expansion, and pollution reaching enemies. Being attacked interrupts the current command and
-  pauses the game, as already described, and Claude decides what to do; the mod never fights on
+  expansion, and pollution reaching enemies. Being attacked interrupts the current command (the
+  game pauses only with `pause_while_thinking`), as already described, and Claude decides what
+  to do; an attack while Claude thinks is a game event in the next result; the mod never fights on
   its own. Combat follows the same honesty rule (range, rate of fire, ammo consumed), with its
   own cheat attempts in the honesty checklist. Early milestones may be developed on a peaceful
   map for convenience, but the first finished version plays with enemies.
