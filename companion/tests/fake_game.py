@@ -193,6 +193,7 @@ class FakeGame:
         self.whys: list[str | None] = []
         self.goal: str | None = None
         self.thinking: list[int] = []
+        self.objective_rates: list[dict] = []  # ap_poll's objective_rate (the progress row)
         # called with the number of finished `wait`s so far after each one's effects (tests of
         # the objective check change the factory between its windows)
         self.on_wait = None
@@ -432,6 +433,14 @@ class FakeGame:
             if not _num(t) or t < 0:
                 raise _BadArgs("thinking_s must be a number of seconds, 0 or more")
             self.thinking.append(t)
+        if "objective_rate" in args:
+            r = args["objective_rate"]
+            if not isinstance(r, dict) or not isinstance(r.get("item"), str) or \
+                    not r["item"] or not _num(r.get("per_s")) or r["per_s"] <= 0 or \
+                    r.get("unit") not in ("s", "min"):
+                raise _BadArgs("objective_rate must be {item, per_s > 0, unit}")
+            if self.state != "idle":
+                self.objective_rates.append(r)
         live = self._live_command()
         summary = None if live is None else {"command_id": live["command_id"],
                                              "kind": live["kind"], "status": live["status"]}

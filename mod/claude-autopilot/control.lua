@@ -41,6 +41,20 @@ local TAKE_BACK_INPUTS = {
 run.set_on_change(gui.refresh_all)
 run.set_interrupt(runner.interrupt)
 gui.set_command_running(runner.running)
+-- The panel's progress row (display only): items per second of `item` the run's force produced on
+-- the run's character's surface, averaged over the last game minute (the production window's
+-- 1 m tab; get_flow_count is per minute there: observe.production). nil when it can't be read.
+gui.set_rate_reader(function(item)
+  local _, character = runner.resolve()
+  if character == nil or not character.valid then return nil end
+  local ok, per_min = pcall(function()
+    if prototypes.item[item] == nil then return nil end
+    return character.force.get_item_production_statistics(character.surface).get_flow_count{
+      name = item, category = "input", precision_index = defines.flow_precision_index.one_minute}
+  end)
+  if not ok or type(per_min) ~= "number" then return nil end
+  return per_min / 60
+end)
 runner.set_on_end(function()
   panel.command_ended()
   gui.refresh_all()
@@ -83,6 +97,7 @@ script.on_event(defines.events.on_tick, function()
   run.check_take_back_timeout()
   runner.on_tick()
   events.on_tick()
+  gui.on_tick()
 end)
 
 script.on_event(defines.events.on_script_path_request_finished, runner.on_path)
@@ -126,19 +141,38 @@ local function with_game_events(args, reply)
   return reply
 end
 
--- ap_poll {thinking_s?}: thinking_s is the companion's count of seconds Claude has been
--- thinking since the last command ended (sent at most once per 5 s); display only (panel.lua).
+-- ap_poll {thinking_s?, objective_rate?}: thinking_s is the companion's count of seconds Claude
+-- has been thinking since the last command ended (sent at most once per 5 s); objective_rate
+-- {item, per_s, unit = "s" | "min"} the rate the live run's objective asks for (the companion's
+-- objective parser; sent once per session), kept for the run live now. Both display only
+-- (panel.lua); the reply is the same with or without them.
+local function rate_arg(rate)
+  if type(rate) ~= "table" or type(rate.item) ~= "string" or rate.item == ""
+     or #rate.item > 100 or not targets.finite(rate.per_s) or rate.per_s <= 0
+     or (rate.unit ~= "s" and rate.unit ~= "min") then
+    bridge.fail("bad_args", "objective_rate must be {item, per_s > 0, unit = \"s\" | \"min\"}")
+  end
+  return rate
+end
+
 bridge.register("ap_poll", function(args)
   local thinking = args.thinking_s
   if thinking ~= nil then
     if not targets.finite(thinking) or thinking < 0 then
       bridge.fail("bad_args", "thinking_s must be a number of seconds, 0 or more")
     end
-    if run.state() == "running" then
-      panel.set_thinking(thinking)
-      gui.refresh_all()
-    end
   end
+  local rate = args.objective_rate ~= nil and rate_arg(args.objective_rate) or nil
+  local changed = false
+  if thinking ~= nil and run.state() == "running" then
+    panel.set_thinking(thinking)
+    changed = true
+  end
+  if rate ~= nil and run.state() ~= "idle" then
+    panel.set_rate_target(run.current().run_id, rate.item, rate.per_s, rate.unit)
+    changed = true
+  end
+  if changed then gui.refresh_all() end
   run.note_poll()
   local r = run.current()
   return with_game_events(args, {
@@ -688,15 +722,16 @@ if script.active_mods["autopilot-devtools"] then
       storage.test_character = character
       storage.test_respawn = nil
     end,
-    -- the panel's status lines (gui.lua, display only): `lines`, what every player's panel shows
-    -- now (the server has no player, so this is how a test reads them), and `players`, each
-    -- player's panel captions as they stand
+    -- the panel (gui.lua, display only): `lines`, the status lines every player's panel shows
+    -- now, `model`, the whole window a player with the default view would see (the server has
+    -- no player, so this is how a test reads them), and `players`, each player's window as its
+    -- elements stand
     panel_lines = function()
       local players = {}
       for _, p in pairs(game.players) do
         players[#players + 1] = {index = p.index, captions = gui.captions(p)}
       end
-      return {lines = gui.status_lines(), players = players}
+      return {lines = gui.status_lines(), model = gui.model(nil), players = players}
     end,
     -- whether the player force has charted chunk (cx, cy) of `surface` as Claude's map sees it
     -- (the game's charting or the marks above): devtools' free-spot search for the blueprint

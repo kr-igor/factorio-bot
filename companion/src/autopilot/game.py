@@ -90,11 +90,16 @@ class GameClient:
         self.pending_events, self.events_dropped = [], 0
         return out
 
-    async def poll(self, thinking_s: int | None = None) -> dict:
-        """ap_poll; `thinking_s`: seconds Claude has been thinking, for the panel (display
-        only)."""
-        return await self._call(protocol.POLL, {} if thinking_s is None
-                                else {"thinking_s": thinking_s})
+    async def poll(self, thinking_s: int | None = None,
+                   objective_rate: dict | None = None) -> dict:
+        """ap_poll; `thinking_s`: seconds Claude has been thinking, `objective_rate`: the live
+        run's rate target (judge.panel_rate), both for the panel (display only)."""
+        args: dict[str, Any] = {}
+        if thinking_s is not None:
+            args["thinking_s"] = thinking_s
+        if objective_rate is not None:
+            args["objective_rate"] = objective_rate
+        return await self._call(protocol.POLL, args)
 
     async def goal(self, text: str) -> dict:
         """ap_goal: the panel's goal line (display only)."""

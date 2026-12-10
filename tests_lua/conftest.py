@@ -169,7 +169,9 @@ function fake.gui_element(spec, parent)
   local el = { type = spec.type, name = spec.name, caption = spec.caption, text = spec.text or "",
                visible = spec.visible ~= false, enabled = spec.enabled ~= false,
                read_only = spec.read_only or false, direction = spec.direction,
-               style = {}, children = {}, valid = true, parent = parent }
+               style = { name = spec.style }, children = {}, valid = true, parent = parent,
+               tags = spec.tags or {}, sprite = spec.sprite, tooltip = spec.tooltip,
+               value = spec.value }
   el.add = function(s)
     assert(type(s) == "table" and s.type, "add needs a spec with a type")
     assert(s.name == nil or rawget(el, s.name) == nil, "duplicate child name " .. tostring(s.name))

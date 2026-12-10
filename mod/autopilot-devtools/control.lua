@@ -924,10 +924,11 @@ handlers.dev_commands = function(args)
   return {commands = commands.commands, game_commands = commands.game_commands}
 end
 
--- The Autopilot panel's status lines (Goal / Now / Thinking): `lines` {goal, now, thinking}
--- ({caption, tooltip} each; absent: hidden; null when no run is live), what every player's panel
--- shows (the server has no player to read GUI elements from), and `players`, the captions of
--- each player's panel (state, goal, now, thinking). Reads only.
+-- The Autopilot window: `lines` {goal, now, thinking} ({caption, tooltip} each; absent: hidden;
+-- null when no run is live), `model`, the whole window as a player with the default view sees it
+-- (status chip, action button, goal, now, progress row, objective, last; the server has no
+-- player to read GUI elements from: gui.model), and `players`, what each player's window's
+-- elements show (gui.captions). Reads only.
 handlers.dev_panel = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
   return remote.call(AUTOPILOT, "panel_lines")

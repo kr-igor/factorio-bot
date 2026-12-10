@@ -176,9 +176,13 @@
 --     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
 --     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
 --     and destroyed; its status lines show panel.lua's storage.panel: Claude's goal (ap_goal),
---     the current command's kind and why (ap_act's display-only why) and the companion's
---     thinking seconds (ap_poll's thinking_s), mod storage only, read by no observation or
---     action), ap_setup's lineage id (kept in the mod's own storage, as storage.run;
+--     the current command's kind and why (ap_act's display-only why), the companion's
+--     thinking seconds (ap_poll's thinking_s) and the objective's rate target (ap_poll's
+--     objective_rate) with the last measured rate (storage.panel.rate), mod storage only, read
+--     by no observation or action; its progress row reads the force's item production
+--     statistics for the objective's item (get_flow_count, the 1-minute window, at most once
+--     per 5 game seconds); the window's minimised / objective-expanded view per player is
+--     storage.gui, mod storage only),ap_setup's lineage id (kept in the mod's own storage, as storage.run;
 --     not the world), the devtools mod (test-only, never active in a player's run). Changes
 --     nothing in the world. Read-only, but restricted to what the player could see: every
 --     observation that reveals world content other than the force's own buildings (scan,
