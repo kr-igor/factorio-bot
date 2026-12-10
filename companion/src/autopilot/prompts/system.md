@@ -79,7 +79,7 @@ The player watches:
 | `interrupted` | Stopped early (`damaged`, `cancelled`, ...). What was done stays done. |
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
-alerts) are news: act on them.
+alerts, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are news: act on them.
 
 **End.** `OBJECTIVE COMPLETE` once it is verified, or, rarely, `GIVING UP` (see "Finishing").
 

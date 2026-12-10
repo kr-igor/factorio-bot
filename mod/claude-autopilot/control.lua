@@ -10,6 +10,7 @@ local events = require("scripts.events")
 local crafting = require("scripts.crafting")
 local panel = require("scripts.panel")
 local perf = require("scripts.perf")
+local watch = require("scripts.watch")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -98,11 +99,13 @@ end
 local tick_take_back = perf.wrap("tick_take_back", run.check_take_back_timeout)
 local tick_runner = perf.wrap("tick_runner", runner.on_tick)
 local tick_events = perf.wrap("tick_events", events.on_tick)
+local tick_watch = perf.wrap("tick_watch", watch.on_tick)
 local tick_gui = perf.wrap("tick_gui", gui.on_tick)
 script.on_event(defines.events.on_tick, function()
   tick_take_back()
   tick_runner()
   tick_events()
+  tick_watch()
   tick_gui()
 end)
 
@@ -120,10 +123,18 @@ end))
 script.on_event(defines.events.on_entity_died, perf.wrap("ev_died", function(ev)
   runner.on_died(ev)
   events.on_entity_died(ev)
+  watch.on_entity_died(ev)
 end))
 script.on_event(defines.events.on_player_died, runner.on_died)
 -- A chunk charted (again) for a force: map.lua's cached view of it is read again when stale.
-script.on_event(defines.events.on_chunk_charted, perf.wrap("ev_charted", map.on_chunk_charted))
+local charted_map = perf.wrap("ev_charted", map.on_chunk_charted)
+local charted_watch = perf.wrap("ev_charted_watch", watch.on_chunk_charted)
+script.on_event(defines.events.on_chunk_charted, function(ev)
+  charted_map(ev)
+  charted_watch(ev)
+end)
+script.on_event(defines.events.on_biter_base_built,
+                perf.wrap("ev_base_built", watch.on_biter_base_built))
 
 ------------------------------------------------------------------------------ game events
 
@@ -217,6 +228,7 @@ bridge.register("ap_start", function(args)
   end
   runner.reset()
   events.reset()
+  watch.reset()
   panel.reset_run()
   gui.refresh_all()
   return {paused = game.tick_paused, pause_while_thinking = run.pauses_while_thinking()}
@@ -750,7 +762,9 @@ if script.active_mods["autopilot-devtools"] then
     -- {marked = how many chunks are marked}.
     chart = function(surface, cx1, cy1, cx2, cy2, clear)
       map.forget(surface, cx1, cy1, cx2, cy2, clear)
-      return {marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)}
+      local marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)
+      if not clear then watch.test_charted(cx1, cy1, cx2, cy2) end
+      return {marked = marked}
     end,
     -- devtools' respawn emulation (the test server has no player, so the game respawns no
     -- one): the test character died and a new one comes at game tick `tick` (runner.dead: the
