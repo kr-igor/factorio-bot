@@ -1,7 +1,7 @@
 """Attack summaries (the player's rule: attack notices come first and override everything else).
 
 The companion folds `attacked` and `destroyed` game events into a short `under_attack` summary
-per place (32-tile cells), kept while attacks there are recent. Every tool result carries it as
+per place (events within 32 tiles of a place join it), kept while attacks there are recent. Every tool result carries it as
 its FIRST field while any place is under attack, so Claude cannot read past it. Facts only: where,
 what was hit or lost, by what, and how long ago."""
 from __future__ import annotations
@@ -23,9 +23,13 @@ class AttackLog:
                 continue
             pos = e.get("position") or {}
             try:
-                key = (int(pos["x"] // CELL), int(pos["y"] // CELL))
-            except (KeyError, TypeError):
+                x, y = float(pos["x"]), float(pos["y"])
+            except (KeyError, TypeError, ValueError):
                 continue
+            # one place per attack: join the nearest place within CELL tiles, else start one
+            key = next((k for k, q in self.places.items()
+                        if abs(q["at"]["x"] - x) <= CELL and abs(q["at"]["y"] - y) <= CELL),
+                       (round(x), round(y)))
             p = self.places.setdefault(key, {"at": {"x": pos["x"], "y": pos["y"]},
                                              "attacked": 0, "destroyed": {}, "by": set(),
                                              "first_tick": e.get("tick"), "last_tick": 0})

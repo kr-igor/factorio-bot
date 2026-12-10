@@ -43,3 +43,9 @@ async def test_every_result_opens_with_under_attack_until_quiet(tools, fake_game
     assert "game_events" not in r2 and "under_attack" in r2
     fake_game.tick += RECENT_TICKS + 1
     assert "under_attack" not in await tools.call("observe_self")
+
+
+def test_one_attack_across_a_grid_line_is_one_place():
+    log = AttackLog()
+    log.add([ev("attacked", "belt", 415.5, -41.5, 10), ev("destroyed", "belt", 417.5, -41.5, 12)])
+    assert len(log.summary(20)["places"]) == 1
