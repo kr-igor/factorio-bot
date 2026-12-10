@@ -83,6 +83,8 @@ The player watches:
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are news: act on them.
 
+`player_note` events and "this game's adjustments" carry the player's rules and lessons for this game; the player's rules carry the same weight as the rules above.
+
 **End.** `OBJECTIVE COMPLETE` once it is verified, or, rarely, `GIVING UP` (see "Finishing").
 
 ## Time

@@ -67,6 +67,20 @@ def _write_json(path: Path, data: dict) -> None:
                     encoding="utf-8")
 
 
+def safe_lineage_id(lid: Any) -> str | None:
+    """`lid` if it is usable as a lineage directory name, else None."""
+    if isinstance(lid, str) and 8 <= len(lid) <= 64 and \
+            all(c.isascii() and (c.isalnum() or c in "-_") for c in lid):
+        return lid
+    return None
+
+
+def lineage_adjustments_path(runs_dir: Path, lid: Any) -> Path | None:
+    """The adjustments file of the game lineage `lid` (lessons.py), or None for an unusable id."""
+    lid = safe_lineage_id(lid)
+    return None if lid is None else Path(runs_dir) / LINEAGES_DIR / lid / "adjustments.jsonl"
+
+
 class Run:
     def __init__(self, dir: Path, setup: dict):
         self.dir = Path(dir)
@@ -88,11 +102,7 @@ class Run:
     @property
     def lineage_id(self) -> str | None:
         """The game's lineage id from setup.json, if it is a safe directory name."""
-        lid = self.setup.get("lineage_id")
-        if isinstance(lid, str) and 8 <= len(lid) <= 64 and \
-                all(c.isascii() and (c.isalnum() or c in "-_") for c in lid):
-            return lid
-        return None
+        return safe_lineage_id(self.setup.get("lineage_id"))
 
     @property
     def plans_dir(self) -> Path:

@@ -105,10 +105,14 @@ class GameClient:
         return out
 
     async def poll(self, thinking_s: int | None = None,
-                   objective_rate: dict | None = None) -> dict:
+                   objective_rate: dict | None = None,
+                   ack_notes: list[int] | None = None) -> dict:
         """ap_poll; `thinking_s`: seconds Claude has been thinking, `objective_rate`: the live
-        run's rate target (judge.panel_rate), both for the panel (display only)."""
+        run's rate target (judge.panel_rate), both for the panel (display only); `ack_notes`:
+        ids of the player's notes (the reply's `notes`) the companion has written down."""
         args: dict[str, Any] = {}
+        if ack_notes:
+            args["ack_notes"] = ack_notes
         if thinking_s is not None:
             args["thinking_s"] = thinking_s
         if objective_rate is not None:

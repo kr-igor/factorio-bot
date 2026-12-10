@@ -48,7 +48,7 @@ def test_new_player_gets_the_window():
 
 def test_element_tree_and_styles(lua_mod):
     w = window(lua_mod)
-    assert w.type == "frame" and w.style.width == 380 and w.tags.autopilot_gui == 2
+    assert w.type == "frame" and w.style.width == 380 and w.tags.autopilot_gui == 3
     assert names(w) == ["autopilot_header", "autopilot_body"]
     h = header(lua_mod)
     assert names(h) == ["autopilot_title", "autopilot_drag", "autopilot_status",
@@ -61,7 +61,8 @@ def test_element_tree_and_styles(lua_mod):
     assert h.autopilot_minimise.sprite == "utility/collapse"
     b = body(lua_mod)
     assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_progress",
-                        "autopilot_objective_row", "autopilot_objective", "autopilot_last"]
+                        "autopilot_objective_row", "autopilot_objective", "autopilot_last",
+                        "autopilot_note_row", "autopilot_note_box", "autopilot_note_buttons"]
     assert b.autopilot_goal.style.name == "bold_label" and b.autopilot_goal.style.single_line is False
     assert b.autopilot_now.style.name == "grey_label" and b.autopilot_now.style.font == "default-small"
     assert names(b.autopilot_progress) == ["autopilot_progress_label", "autopilot_progress_bar"]
@@ -302,7 +303,7 @@ def test_window_from_the_previous_version_is_rebuilt_where_it_was():
     m.fake.on_configuration_changed()
     assert old.valid is False
     w = window(m)
-    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 2
+    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 3
     assert w.location.x == 40 and w.location.y == 300
     assert body(m).autopilot_objective.text == "build a mall"  # what the player typed is kept
     assert header(m).autopilot_status.caption == "Idle"
@@ -364,3 +365,102 @@ def test_live_tick_rebuilds_a_missing_window_and_idle_tick_does_nothing(lua_mod)
     m.game.tick = 1260
     m.fire("on_tick")
     assert header(m).autopilot_action.caption == "Take back"
+
+
+# ------------------------------------------------------------------ "Add for Claude" (notes)
+
+def note_els(m):
+    b = body(m)
+    return b.autopilot_note_row, b.autopilot_note_box, b.autopilot_note_buttons
+
+
+def test_note_row_is_collapsed_by_default(lua_mod):
+    row, box, buttons = note_els(lua_mod)
+    assert row.autopilot_note_label.caption == "Add for Claude"
+    assert row.autopilot_note_toggle.sprite == "utility/expand"
+    assert not row.autopilot_note_state.visible
+    assert not box.visible and not buttons.visible
+    assert box.type == "text-box"
+    assert names(buttons) == ["autopilot_note_rule", "autopilot_note_lesson"]
+    assert buttons.autopilot_note_rule.caption == "Add rule"
+    assert buttons.autopilot_note_lesson.caption == "Add lesson"
+
+
+def test_note_toggle_expands_and_collapses(lua_mod):
+    row, box, buttons = note_els(lua_mod)
+    lua_mod.click(row.autopilot_note_toggle)
+    assert box.visible and buttons.visible
+    assert row.autopilot_note_toggle.sprite == "utility/collapse"
+    lua_mod.click(row.autopilot_note_toggle)
+    assert not box.visible and not buttons.visible
+
+
+def send(m, kind, text):
+    row, box, buttons = note_els(m)
+    m.click(row.autopilot_note_toggle) if not box.visible else None
+    box.text = text
+    m.click(buttons.autopilot_note_rule if kind == "rule" else buttons.autopilot_note_lesson)
+
+
+def test_add_rule_queues_a_note_and_shows_sent_then_seen(lua_mod):
+    m = lua_mod
+    send(m, "rule", "  never   build on the lake\n")
+    row, box, _ = note_els(m)
+    assert box.text == "" and row.autopilot_note_state.visible
+    assert row.autopilot_note_state.caption == "sent"
+    out = m.invoke("ap_poll", "{}")
+    (n,) = out["notes"]
+    assert (n["kind"], n["text"], n["tick"]) == ("rule", "never build on the lake", 1000)
+    assert n["player"] and isinstance(n["id"], int)
+    assert row.autopilot_note_state.caption == "sent"   # polling alone does not mark it seen
+    again = m.invoke("ap_poll", "{}")
+    assert [x["id"] for x in again["notes"]] == [n["id"]]
+    m.invoke("ap_poll", '{"ack_notes":[%d]}' % n["id"])
+    assert row.autopilot_note_state.caption == "seen"
+    assert "notes" not in m.invoke("ap_poll", "{}")
+
+
+def test_add_lesson_kind_and_order(lua_mod):
+    m = lua_mod
+    send(m, "lesson", "the lake is south")
+    send(m, "rule", "keep belts straight")
+    kinds = [(n["kind"], n["text"]) for n in m.invoke("ap_poll", "{}")["notes"]]
+    assert kinds == [("lesson", "the lake is south"), ("rule", "keep belts straight")]
+
+
+def test_blank_and_long_notes_are_refused_and_kept_in_the_box(lua_mod):
+    m = lua_mod
+    send(m, "rule", "   ")
+    assert "notes" not in m.invoke("ap_poll", "{}")
+    assert any("type the note" in line for line in m.printed())
+    send(m, "rule", "x" * 301)
+    _, box, _ = note_els(m)
+    assert box.text == "x" * 301 and "notes" not in m.invoke("ap_poll", "{}")
+    assert any("at most 300" in line for line in m.printed())
+    send(m, "rule", "x" * 300)
+    assert len(m.invoke("ap_poll", "{}")["notes"][0]["text"]) == 300
+
+
+def test_notes_work_while_a_run_is_live(lua_mod):
+    m = lua_mod
+    start(m)
+    send(m, "rule", "no coal for power")
+    assert m.invoke("ap_poll", "{}")["notes"][0]["text"] == "no coal for power"
+
+
+def test_pending_notes_are_capped_and_ack_validates(lua_mod):
+    m = lua_mod
+    for i in range(20):
+        send(m, "lesson", f"fact {i}")
+    send(m, "lesson", "one too many")
+    assert len(m.invoke("ap_poll", "{}")["notes"]) == 20
+    assert any("too many notes" in line for line in m.printed())
+    assert m.invoke("ap_poll", '{"ack_notes":"x"}')["ok"] is False
+    assert m.invoke("ap_poll", '{"ack_notes":["a"]}')["ok"] is False
+
+
+def test_poll_carries_the_lineage_id(lua_mod):
+    m = lua_mod
+    assert "lineage_id" not in m.invoke("ap_poll", "{}")
+    m.invoke("ap_setup", '{"lineage_id":"abcdefgh12345678"}')
+    assert m.invoke("ap_poll", "{}")["lineage_id"] == "abcdefgh12345678"

@@ -193,7 +193,7 @@
 --     by no observation or action; its progress row reads the force's item production
 --     statistics for the objective's item (get_flow_count, the 1-minute window, at most once
 --     per 5 game seconds); the window's minimised / objective-expanded view per player is
---     storage.gui, mod storage only),ap_setup's lineage id (kept in the mod's own storage, as storage.run;
+--     storage.gui, mod storage only; the "Add for Claude" notes the player types are notes.lua's storage.notes, mod storage only, handed to the companion by ap_poll),ap_setup's lineage id (kept in the mod's own storage, as storage.run;
 --     not the world), the devtools mod (test-only, never active in a player's run). Changes
 --     nothing in the world. Read-only, but restricted to what the player could see: every
 --     observation that reveals world content other than the force's own buildings (scan,

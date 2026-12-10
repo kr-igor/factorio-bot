@@ -28,6 +28,16 @@
 --       objective       text-box: editable while idle; read-only, shown only when expanded,
 --                       while a run is live
 --       last            label "Last objective: ..." (idle, after a run)
+--       note_row        flow, horizontal (always)
+--         note_label    label "Add for Claude" (bold_label)
+--         note_state    label (grey_label, default-small): "sent" / "seen" for the player's
+--                       latest note (hidden before the first)
+--         note_toggle   sprite-button (mini_button): show / hide the note box (collapsed by default)
+--       note_box        text-box (at most notes.MAX_TEXT characters), shown only when expanded
+--       note_buttons    flow, horizontal, shown only when expanded
+--         note_rule     button "Add rule": a constraint Claude must follow in this game
+--         note_lesson   button "Add lesson": a fact about this game
+--       The note goes to notes.lua (storage); the companion writes it to this game's adjustments.
 --
 -- Each refresh computes a model (gui.model, plain data) and writes only what changed into the
 -- elements. A window from an older version (no or another tags.autopilot_gui) is rebuilt at its
@@ -39,10 +49,11 @@
 
 local run = require("scripts.run")
 local panel = require("scripts.panel")
+local notes = require("scripts.notes")
 
 local gui = {}
 
-local VERSION = 2
+local VERSION = 3
 local WINDOW = "autopilot_window"
 local HEADER = "autopilot_header"
 local TITLE = "autopilot_title"
@@ -61,6 +72,14 @@ local OBJECTIVE_LINE = "autopilot_objective_line"
 local OBJECTIVE_TOGGLE = "autopilot_objective_toggle"
 local OBJECTIVE = "autopilot_objective"
 local LAST = "autopilot_last"
+local NOTE_ROW = "autopilot_note_row"
+local NOTE_LABEL = "autopilot_note_label"
+local NOTE_STATE = "autopilot_note_state"
+local NOTE_TOGGLE = "autopilot_note_toggle"
+local NOTE_BOX = "autopilot_note_box"
+local NOTE_BUTTONS = "autopilot_note_buttons"
+local NOTE_RULE = "autopilot_note_rule"
+local NOTE_LESSON = "autopilot_note_lesson"
 -- stage 1's names (gui.top button, gui.left frame), removed from older saves
 local OLD_TOGGLE = "autopilot_toggle"
 local OLD_FRAME = "autopilot_frame"
@@ -83,7 +102,7 @@ function gui.set_rate_reader(fn) read_rate = fn end
 
 ------------------------------------------------------------------------------ per-player state
 
--- storage.gui[player_index] = {minimised = bool, objective_open = bool}: the player's own view
+-- storage.gui[player_index] = {minimised = bool, objective_open = bool, note_open = bool}: the player's own view
 -- choices (mod storage only).
 local function prefs(index)
   local all = storage.gui
@@ -93,7 +112,7 @@ local function prefs(index)
   end
   local p = all[index]
   if p == nil then
-    p = {minimised = false, objective_open = false}
+    p = {minimised = false, objective_open = false, note_open = false}
     all[index] = p
   end
   return p
@@ -122,8 +141,8 @@ end
 
 -- What a window shows, as plain data. `p`: the player's prefs (nil: the defaults, for dev_panel
 -- on a server with no player). Reads only.
-function gui.model(p)
-  p = p or {minimised = false, objective_open = false}
+function gui.model(p, player_index)
+  p = p or {minimised = false, objective_open = false, note_open = false}
   local r = run.current()
   local idle = r.state == "idle"
   local running = command_running()
@@ -132,7 +151,15 @@ function gui.model(p)
     action = {caption = idle and "Take over" or "Take back",
               enabled = idle or r.state == "requested" or r.state == "running"},
     minimised = p.minimised == true,
+    note = {expanded = p.note_open == true},
   }
+  local latest = player_index and notes.latest(player_index)
+  if latest then
+    m.note.state = latest.seen and "seen" or "sent"
+    m.note.tooltip = (latest.seen and "Claude's companion has taken your last note: "
+                      or "Waiting for the companion to pick up your last note: ")
+                     .. latest.kind .. ": " .. panel.shorten(latest.text, panel.LAST_CUT)
+  end
   local lines = gui.status_lines()
   if lines then
     m.goal, m.now = lines.goal, lines.now
@@ -224,6 +251,28 @@ local function build_window(player, location, typed)
   last.style.maximal_width = TEXT_WIDTH
   last.style.single_line = false
   for _, el in pairs({goal, now, prog, row, last}) do el.visible = false end
+  local nrow = body.add{type = "flow", name = NOTE_ROW, direction = "horizontal"}
+  nrow.style.vertical_align = "center"
+  nrow.add{type = "label", name = NOTE_LABEL, caption = "Add for Claude", style = "bold_label",
+           tooltip = "Type a rule or a lesson for this game. It is kept with this game only."}
+  local ns = nrow.add{type = "label", name = NOTE_STATE, caption = "", style = "grey_label"}
+  ns.style.font = "default-small"
+  ns.style.horizontally_stretchable = true
+  ns.visible = false
+  nrow.add{type = "sprite-button", name = NOTE_TOGGLE, style = "mini_button",
+           sprite = "utility/expand", tooltip = "Show the box"}
+  local nbox = body.add{type = "text-box", name = NOTE_BOX, text = ""}
+  nbox.word_wrap = true
+  nbox.style.width = TEXT_WIDTH
+  nbox.style.height = 56
+  nbox.tooltip = "At most " .. notes.MAX_TEXT .. " characters."
+  nbox.visible = false
+  local nb = body.add{type = "flow", name = NOTE_BUTTONS, direction = "horizontal"}
+  nb.add{type = "button", name = NOTE_RULE, caption = "Add rule",
+         tooltip = "A constraint Claude must follow in this game"}
+  nb.add{type = "button", name = NOTE_LESSON, caption = "Add lesson",
+         tooltip = "A fact about this game"}
+  nb.visible = false
 
   if location == nil then
     local res = player.display_resolution or {width = 1920, height = 1080}
@@ -243,7 +292,7 @@ local refresh
 
 local function refresh_window(player, w)
   local p = prefs(player.index)
-  local m = gui.model(p)
+  local m = gui.model(p, player.index)
   local header, body = w[HEADER], w[BODY]
 
   local chip = header[STATUS]
@@ -298,6 +347,16 @@ local function refresh_window(player, w)
                                           or "Show the whole objective")
   end
 
+  local nrow = body[NOTE_ROW]
+  local ns = nrow[NOTE_STATE]
+  set(ns, "visible", m.note.state ~= nil)
+  set(ns, "caption", m.note.state or "")
+  set(ns, "tooltip", m.note.tooltip or "")
+  set(nrow[NOTE_TOGGLE], "sprite", m.note.expanded and "utility/collapse" or "utility/expand")
+  set(nrow[NOTE_TOGGLE], "tooltip", m.note.expanded and "Hide the box" or "Show the box")
+  set(body[NOTE_BOX], "visible", m.note.expanded)
+  set(body[NOTE_BUTTONS], "visible", m.note.expanded)
+
   local last = body[LAST]
   set(last, "visible", m.last ~= nil)
   set(last, "caption", m.last and m.last.caption or "")
@@ -319,6 +378,8 @@ function gui.captions(player)
     out.progress = {caption = body[PROGRESS][PROGRESS_LABEL].caption,
                     value = body[PROGRESS][PROGRESS_BAR].value}
   end
+  out.note_state = body[NOTE_ROW][NOTE_STATE].visible and body[NOTE_ROW][NOTE_STATE].caption or nil
+  out.note_expanded = body[NOTE_BOX].visible
   if body[OBJECTIVE_ROW].visible then
     out.objective_line = body[OBJECTIVE_ROW][OBJECTIVE_LINE].caption
     out.objective_expanded = body[OBJECTIVE].visible
@@ -400,6 +461,26 @@ local function action(player)
   end
 end
 
+-- Send the text in the player's note box as a note of `kind`. The box is cleared only when the
+-- note was taken; otherwise the player is told why and the text stays.
+local REFUSED = {
+  blank = "type the note first.",
+  too_long = "a note is at most " .. notes.MAX_TEXT .. " characters; shorten it.",
+  full = "too many notes are waiting for the companion; try again in a moment.",
+}
+function gui.send_note(player, kind)
+  local body = body_of(player)
+  if body == nil then return false end
+  local n, why = notes.add(player, kind, body[NOTE_BOX].text)
+  if n == nil then
+    player.print("Claude Autopilot: " .. (REFUSED[why] or "the note was refused."))
+    return false
+  end
+  body[NOTE_BOX].text = ""
+  refresh(player)
+  return true
+end
+
 -- on_gui_click; returns true when the click was ours.
 function gui.on_click(event)
   local el = event.element
@@ -412,6 +493,14 @@ function gui.on_click(event)
     local p = prefs(player.index)
     p.minimised = not p.minimised
     refresh(player)
+  elseif el.name == NOTE_TOGGLE then
+    local p = prefs(player.index)
+    p.note_open = not p.note_open
+    refresh(player)
+  elseif el.name == NOTE_RULE then
+    gui.send_note(player, "rule")
+  elseif el.name == NOTE_LESSON then
+    gui.send_note(player, "lesson")
   elseif el.name == OBJECTIVE_TOGGLE then
     local p = prefs(player.index)
     p.objective_open = not p.objective_open

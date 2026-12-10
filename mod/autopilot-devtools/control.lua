@@ -934,6 +934,15 @@ handlers.dev_panel = function(args)
   return remote.call(AUTOPILOT, "panel_lines")
 end
 
+-- As if a player typed `text` into the window's "Add for Claude" box and pressed "Add rule" /
+-- "Add lesson" (`kind` = "rule" | "lesson"; `player` = the player index, default 1: the server has
+-- none, so the note carries the player's name only when there is one). The only way to make a
+-- note without the window.
+handlers.dev_player_note = function(args)
+  if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
+  return remote.call(AUTOPILOT, "player_note", args.player or 1, args.kind, args.text)
+end
+
 -- As if the run's player pressed the GUI's Take back button (works in `requested` too).
 handlers.dev_take_back_button = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end

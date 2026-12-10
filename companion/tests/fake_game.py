@@ -189,6 +189,7 @@ class FakeGame:
         # the character's death (tests set it): observe_self answers the death state
         self.dead: dict | None = None
         self.saves: list[str] = []  # ap_save names
+        self.player_notes: list[dict] = []  # the window's notes: {id, player, kind, text, tick, seen}
         self.lineage_id: str | None = None  # the game's lineage id (ap_setup keeps the first)
         self.dump_calls = 0
         self.multiplayer = True
@@ -238,6 +239,13 @@ class FakeGame:
                 pass
 
     # ---------------------------------------------------------------- player / test controls
+
+    def player_note(self, kind: str, text: str, player: str = "alice") -> int:
+        """The player pressed Add rule / Add lesson in the window."""
+        nid = len(self.player_notes) + 1
+        self.player_notes.append({"id": nid, "player": player, "kind": kind, "text": text,
+                                  "tick": self.tick, "seen": False})
+        return nid
 
     def press_take_over(self, objective: str, run_id: str | None = None) -> str:
         if self.state != "idle":
@@ -449,13 +457,19 @@ class FakeGame:
                 raise _BadArgs("objective_rate must be {item, per_s > 0, unit}")
             if self.state != "idle":
                 self.objective_rates.append(r)
+        for nid in args.get("ack_notes") or []:
+            for n in self.player_notes:
+                if n["id"] == nid:
+                    n["seen"] = True
         live = self._live_command()
         summary = None if live is None else {"command_id": live["command_id"],
                                              "kind": live["kind"], "status": live["status"]}
+        pending = [{k: n[k] for k in ("id", "player", "kind", "text", "tick")}
+                   for n in self.player_notes if not n["seen"]]
         return self._with_game_events(args, {
             "state": self.state, "run_id": self.run_id, "objective": self.objective,
             "command": summary, "last_ended": self.last_ended, "paused": self.paused,
-            "tick": self.tick})
+            "tick": self.tick, "notes": pending or None, "lineage_id": self.lineage_id})
 
     def _cmd_start(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")
