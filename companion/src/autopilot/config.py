@@ -129,7 +129,10 @@ class Settings:
     claude_model: str | None = DEFAULT_CLAUDE_MODEL
     # Claude Code's auto-compact window in tokens (--autocompact; its minimum is 100000).
     # Compacting near this size instead of 300k+ halves what every API call re-reads. 0: Claude Code's own.
-    autocompact_tokens: int = 150_000
+    # Context size (tokens) past which Claude is asked to update its notebook and reply HANDOFF;
+    # the daemon then starts a fresh session. 0: no handoffs. Hard limit: this + 40000.
+    handoff_tokens: int = 130_000
+    autocompact_tokens: int = 180_000
     # Claude Code's --effort (low, medium, high, xhigh, max); None: its default
     # (AUTOPILOT_EFFORT).
     effort: str | None = None
@@ -185,7 +188,8 @@ class Settings:
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
-            "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "150000")),
+            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 130_000)),
+            "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "180000")),
             "effort": _effort(env.get("AUTOPILOT_EFFORT")),
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),
             "max_tool_calls": _positive(env, "AUTOPILOT_MAX_TOOL_CALLS", int),

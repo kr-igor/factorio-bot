@@ -3,7 +3,7 @@
 `--version` prints "9.9.9 (Claude Code)". Otherwise it reads the scenario JSON named by
 $FAKE_CLAUDE_SCENARIO:
 
-    {"session_id": "sess-1", "exit_code": 0, "result": "OBJECTIVE COMPLETE",
+    {"session_id": "sess-1", "exit_code": 0, "result": "OBJECTIVE COMPLETE",   (a step's "context" sets its usage)
      "steps": [{"call": "observe_self", "args": {}}, {"sleep": 30}],
      "ignore_sigterm": false, "connect": true}
 
@@ -108,7 +108,11 @@ async def main(argv: list[str]) -> int:
             emit(init_event(session, [f"mcp__factorio__{t}" for t in tools],
                             [{"name": "factorio", "status": "connected"}],
                             scenario.get("init", {})))
-            for i, step in enumerate(scenario.get("steps", [])):
+            steps = scenario.get("steps", [])
+            if scenario.get("steps_seq"):  # the n-th launch performs the n-th list (last repeats)
+                n = sum(1 for r in _records() if "argv" in r) - 1
+                steps = scenario["steps_seq"][min(n, len(scenario["steps_seq"]) - 1)]
+            for i, step in enumerate(steps):
                 if "sleep" in step:
                     await asyncio.sleep(step["sleep"])
                     continue
@@ -119,7 +123,8 @@ async def main(argv: list[str]) -> int:
                 emit({"type": "assistant", "session_id": session,
                       "message": {"id": f"msg-{session}-{i}", "content": [
                           {"type": "tool_use", "name": f"mcp__factorio__{step['call']}"}],
-                          "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000 + i,
+                          "usage": {"input_tokens": 10,
+                                    "cache_read_input_tokens": step.get("context", 1000 + i),
                                     "output_tokens": 20}}})
                 r = await client.call_tool(step["call"], resolve(step.get("args", {}), results))
                 text = r.content[0].text

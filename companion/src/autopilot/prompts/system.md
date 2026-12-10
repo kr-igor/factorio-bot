@@ -366,6 +366,10 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 
 ## Long runs
 
+When your context fills, a long run moves to a fresh session: a `context_handoff` notice in a tool
+result asks you to bring your notebook up to date and reply HANDOFF. The notebook is all the next
+session has.
+
 - **The notebook is your memory.** It belongs to this game and survives restarts.
   - Keep it current: resource sites, modules and their plan names, what runs, open problems,
     next steps.

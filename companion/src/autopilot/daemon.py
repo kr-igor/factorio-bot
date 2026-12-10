@@ -196,10 +196,24 @@ class ActiveRun:
     give_up_reviews: int = 0  # "GIVING UP" replies sent back for review so far
     # the panel's progress target (judge.panel_rate) went with a poll this session
     rate_sent: bool = False
+    # context handoff (this session): the latest context size, the notice, the reason to hand off
+    context: int = 0
+    handoff_noticed: bool = False
+    calls_since_notice: int = 0
+    handoff_reason: str | None = None  # "hard": the daemon is stopping the process
+    handoffs: int = 0  # planned handoffs to a fresh session so far (the run's)
+
+    def reset_context(self) -> None:
+        self.context, self.handoff_noticed = 0, False
+        self.calls_since_notice, self.handoff_reason = 0, None
 
     @property
     def run_id(self) -> str:
         return self.run.run_id
+
+
+HANDOFF_HARD_MARGIN = 40_000  # tokens past the handoff threshold at which the process is stopped
+HANDOFF_REPEAT_CALLS = 15  # tool calls after a notice before it is repeated
 
 
 def run_pauses(run: Run) -> bool:
@@ -527,7 +541,7 @@ class Daemon:
         await self._launch(active, resume_session=None, tick=setup.get("tick", tick))
 
     async def _launch(self, a: ActiveRun, resume_session: str | None, *, tick: int | None = None,
-                      resume_from: dict | None = None) -> None:
+                      resume_from: dict | None = None, first_text: str | None = None) -> None:
         run, s = a.run, self.settings
         prompt = launcher.render_system_prompt(run.objective,
                                                pause_while_thinking=run_pauses(run))
@@ -545,10 +559,12 @@ class Daemon:
             await self._end_run(a, "isolation_refused", problems=problems)
             return
         a.guard = longrun.RunGuard(run, s, tick=tick)
+        a.reset_context()
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                                 give_up_s=s.unreachable_give_up_s, observation_events=True)
         server = build_server(tools_game, run, s, guard=a.guard,
-                              gate=lambda: self._isolation_gate(a))
+                              gate=lambda: self._isolation_gate(a),
+                              context_notice=lambda: self._context_notice(a))
         a.http = McpHttpServer(server)
         a.server = server
         goal = run.goal_read()
@@ -579,7 +595,8 @@ class Daemon:
                                         resume_session, resume_text,
                                         lessons.prompt_section(
                                             s.lessons_file or lessons.repo_file(),
-                                            run.adjustments_path))
+                                            run.adjustments_path),
+                                        first_text=first_text)
             a.claude = await launcher.ClaudeProcess.start(
                 argv, launcher.claude_env(s), cwd, run.dir / TRANSCRIPT_FILE,
                 stderr_path=run.dir / STDERR_FILE,
@@ -618,10 +635,48 @@ class Daemon:
                       if k not in ("type", "message", "content", "summary", "uuid")}
             a.run.timeline.record("compaction", **fields)
             log.info("run %s: Claude Code compacted its history", a.run.dir_name)
-        elif etype == "assistant" and a.guard is not None:
+        elif etype == "assistant":
             message = event.get("message")
             if isinstance(message, dict):
-                a.guard.add_usage(message.get("id"), message.get("usage"))
+                usage = message.get("usage")
+                if isinstance(usage, dict):  # only the numbers; the context is their sum
+                    a.context = sum(int(usage.get(k) or 0) for k in (
+                        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                if a.guard is not None:
+                    a.guard.add_usage(message.get("id"), usage)
+
+    def _context_notice(self, a: ActiveRun) -> str | None:
+        """Called with every tool result: the handoff notice when the context passed the
+        threshold (once, then again after HANDOFF_REPEAT_CALLS more calls); past the hard limit
+        the process is stopped (the daemon then starts a fresh session)."""
+        limit = self.settings.handoff_tokens
+        if limit <= 0 or a.context < limit:
+            return None
+        if a.context >= limit + HANDOFF_HARD_MARGIN and a.handoff_reason is None \
+                and a.claude is not None:
+            a.handoff_reason = "hard"
+            claude = a.claude
+            self._handoff_stop = asyncio.ensure_future(claude.kill())
+        if not a.handoff_noticed:
+            a.handoff_noticed, a.calls_since_notice = True, 0
+            return launcher.HANDOFF_NOTICE
+        a.calls_since_notice += 1
+        if a.calls_since_notice >= HANDOFF_REPEAT_CALLS:
+            a.calls_since_notice = 0
+            return launcher.HANDOFF_NOTICE
+        return None
+
+    async def _handoff(self, a: ActiveRun, info: launcher.ExitInfo, reason: str) -> None:
+        """A new session (not --resume) in the same run; the notebook carries the state."""
+        a.handoffs += 1
+        session = info.session_id or a.session_id
+        a.run.timeline.record("handoff", n=a.handoffs, context_tokens=a.context, reason=reason,
+                              session_id=session)
+        log.info("run %s: handoff %d (%s) at %d context tokens", a.run.dir_name, a.handoffs,
+                 reason, a.context)
+        await self._stop_http(a)
+        a.isolation, a.init_seen, a.session_id = None, asyncio.Event(), None
+        await self._launch(a, resume_session=None, first_text=launcher.HANDOFF_PROMPT)
 
     async def _isolation_gate(self, a: ActiveRun) -> str | None:
         """None when the session passed the init check; else why its tool calls are refused."""
@@ -656,6 +711,9 @@ class Daemon:
         if a.guard is not None and a.guard.cap_hit:
             await self._cap_run(a, exit_info=info)
             return
+        if a.handoff_reason == "hard":
+            await self._handoff(a, info, "hard")
+            return
         if info.code == 0:
             log.info("run %s: Claude Code finished", a.run.dir_name)
             target = judge.parse_objective(a.run.objective)
@@ -663,6 +721,11 @@ class Daemon:
                 self._start_check(a, target, info)
                 return
             if await self._review_give_up(a, info):
+                return
+            if (a.handoff_noticed and launcher.HANDOFF_WORD in (info.last_result or "")
+                    and not any(launcher.verdict(info.last_result).get(k)
+                                for k in ("objective_complete", "gave_up"))):
+                await self._handoff(a, info, "reply")
                 return
             if await self._continue_unfinished(a, info):
                 return

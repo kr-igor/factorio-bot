@@ -32,7 +32,8 @@ from typing import Any
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
-         "give_up_review", "decision", "continue", "lesson", "fresh_session", "wiki")
+         "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
+         "wiki")
 
 
 def utc_now_iso() -> str:
