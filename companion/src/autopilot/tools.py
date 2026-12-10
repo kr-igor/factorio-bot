@@ -63,6 +63,9 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
                      "area_status", "power", "pollution", "finished", "map", "can_place")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
+# Every this many actions since this session last set its goal, a result carries `goal_stale`
+# (the first one after GOAL_NUDGE_EVERY actions, for a goal left from an earlier session).
+GOAL_STALE_EVERY = 60
 
 NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide", "lesson")
 NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
@@ -653,13 +656,22 @@ class FactorioServer(MCPServer):
         events = self.game.take_events()
         if events is not None:
             result["game_events"] = events
-        if name in ACTION_TOOLS:
+        if name == "goal" and result.get("status") == "ok":
+            self._actions_without_goal, self._goal_set_here = 0, True
+        elif name in ACTION_TOOLS:
+            # actions since this session last set its goal (a goal from an earlier session counts
+            # as not set: it describes what that session was doing)
             self._actions_without_goal = getattr(self, "_actions_without_goal", 0) + 1
-            if self.run_record.goal_read():
-                self._actions_without_goal = 0
-            elif self._actions_without_goal % GOAL_NUDGE_EVERY == 0:
+            n = self._actions_without_goal
+            current = self.run_record.goal_read()
+            if not current and n % GOAL_NUDGE_EVERY == 0:
                 result["goal_unset"] = ("the player's goal line is empty: set your current "
                                         "short-term goal with `goal`")
+            elif current and (n % GOAL_STALE_EVERY == 0 or (
+                    n == GOAL_NUDGE_EVERY and not getattr(self, "_goal_set_here", False))):
+                result["goal_stale"] = (f"the player's goal line still says: {current!r} "
+                                        f"({n} actions ago or from an earlier session): set your "
+                                        "current short-term goal with `goal`")
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
         size = len(dumps(result))

@@ -181,3 +181,18 @@ async def test_actions_remind_of_an_unset_goal_every_tenth_call(tools, fake_game
     for _ in range(2 * GOAL_NUDGE_EVERY):
         r = await tools.call("walk_to", {"x": 3, "y": 4, "why": "walk to the iron patch"})
         assert "goal_unset" not in r
+
+
+async def test_a_goal_left_from_an_earlier_session_is_called_stale(tools, fake_game, run):
+    from autopilot.tools import GOAL_NUDGE_EVERY, GOAL_STALE_EVERY
+    run.goal_write("Old goal from session 2")
+    marks = []
+    for _ in range(GOAL_STALE_EVERY + 1):
+        r = await tools.call("walk_to", {"x": 3, "y": 4, "why": "walk to the iron patch"})
+        marks.append("goal_stale" in r)
+        assert "goal_unset" not in r
+    assert [i + 1 for i, m in enumerate(marks) if m] == [GOAL_NUDGE_EVERY, GOAL_STALE_EVERY]
+    await tools.call("goal", {"text": "New goal"})
+    for _ in range(GOAL_STALE_EVERY - 1):
+        r = await tools.call("walk_to", {"x": 3, "y": 4, "why": "walk to the iron patch"})
+        assert "goal_stale" not in r
