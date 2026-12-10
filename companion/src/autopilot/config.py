@@ -122,6 +122,9 @@ class Settings:
     # The run option sent with ap_start: pause the game whenever no command runs (True), or keep
     # it running between commands (False: the default, the player's decision of 2026-12-09).
     pause_while_thinking: bool = False
+    # How many times a "GIVING UP" reply is sent back to Claude's session with a review message
+    # (daemon.py) before the give-up is accepted (0: accepted at once).
+    give_up_reviews: int = 2
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -155,6 +158,7 @@ class Settings:
             "objective_sustain_gap_min": _non_negative(env, "AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN",
                                                        20.0),
             "pause_while_thinking": _flag(env, "AUTOPILOT_PAUSE_WHILE_THINKING", False),
+            "give_up_reviews": int(_non_negative(env, "AUTOPILOT_GIVE_UP_REVIEWS", 2)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

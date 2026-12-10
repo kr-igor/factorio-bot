@@ -190,6 +190,7 @@ class ActiveRun:
     check: asyncio.Task | None = None
     check_exit: launcher.ExitInfo | None = None
     checks_failed: int = 0
+    give_up_reviews: int = 0  # "GIVING UP" replies sent back for review so far
     # the panel's progress target (judge.panel_rate) went with a poll this session
     rate_sent: bool = False
 
@@ -532,7 +533,7 @@ class Daemon:
                                     after=point.get("reason"), caps=longrun.run_caps(run),
                                     usage=a.guard.usage())
             resume_text = launcher.resume_prompt(**{k: (resume_from or {}).get(k) for k in
-                                                    ("reason", "cap", "checkpoint", "check")})
+                                                    ("reason", "cap", "checkpoint", "check", "text")})
             argv = launcher.claude_argv(s, config_path, prompt_path, run.objective,
                                         resume_session, resume_text)
             a.claude = await launcher.ClaudeProcess.start(
@@ -617,6 +618,8 @@ class Daemon:
             if target is not None and launcher.verdict(info.last_result)["objective_complete"]:
                 self._start_check(a, target, info)
                 return
+            if await self._review_give_up(a, info):
+                return
             await self._end_run(a, "claude_finished", exit_info=info)
             return
         await self._stop_http(a)
@@ -629,6 +632,33 @@ class Daemon:
                     "in the game. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
                     a.run.dir_name, info.code, a.run.dir_name)
+
+    # -------------------------------------------------------------- the give-up review
+
+    async def _review_give_up(self, a: ActiveRun, info: launcher.ExitInfo) -> bool:
+        """Claude ended with "GIVING UP": unless the reason is an honest blocker
+        (launcher.is_honest_blocker), or the reviews of this run (settings.give_up_reviews) are
+        used up, resume its session with the review message (launcher.give_up_review_text) and
+        record `give_up_review`. True when Claude was resumed."""
+        text = info.last_result or ""
+        if not launcher.verdict(text)["gave_up"] or launcher.verdict(text)["objective_complete"]:
+            return False
+        reason = launcher.give_up_reason(text)
+        session = info.session_id or a.session_id
+        if (a.give_up_reviews >= self.settings.give_up_reviews or not session
+                or launcher.is_honest_blocker(reason)):
+            return False
+        a.give_up_reviews += 1
+        a.run.timeline.record("give_up_review", n=a.give_up_reviews, reason=reason[:500],
+                              session_id=session)
+        log.info("run %s: Claude gave up (%.80s); review %d of %d", a.run.dir_name, reason,
+                 a.give_up_reviews, self.settings.give_up_reviews)
+        review = launcher.give_up_review_text(a.run.objective, reason, a.run.last_decision())
+        await self._stop_http(a)
+        a.isolation, a.init_seen = None, asyncio.Event()
+        await self._launch(a, resume_session=session, resume_from={"reason": "give_up_review",
+                                                                    "text": review})
+        return True
 
     # -------------------------------------------------------------- the objective check
 

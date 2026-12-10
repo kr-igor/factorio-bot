@@ -99,23 +99,32 @@ def render_system_prompt(objective: str, pause_while_thinking: bool = False) -> 
             .replace("{objective}", objective.strip()))
 
 
+NOTES_ARE_A_RECORD = ("Your notes are a record of what you saw and did, not a verdict: check "
+                      "what they say against the game and your tools before you rely on it.")
+
+
 def first_prompt(objective: str) -> str:
     return (f"Your objective: {objective.strip()}\n"
-            "Start by observing (observe_self, scan), write a plan with notes_write, then act.")
+            "Start by observing (observe_self, scan), write a plan with notes_write, then act. "
+            "If your notes (notes_read) already hold earlier conclusions, they are a record to "
+            "check, not a verdict.")
 
 
 RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
                  "your last result. Read your notes (notes_read), observe (observe_self), and "
-                 "carry on with the objective.")
+                 "carry on with the objective. " + NOTES_ARE_A_RECORD)
 CAP_NAMES = {"max_wall_s": "wall-time", "max_tool_calls": "tool-call",
              "max_game_ticks": "game-time"}
 
 
 def resume_prompt(reason: str | None = None, cap: dict | None = None,
-                  checkpoint: str | None = None, check: dict | None = None) -> str:
+                  checkpoint: str | None = None, check: dict | None = None,
+                  text: str | None = None) -> str:
     """The first message of a resumed session: why it stopped (a cap, with the checkpoint it was
     saved as; the objective check's measured rate after a failed check) or RESUME_PROMPT after a
     crash."""
+    if reason == "give_up_review":
+        return text or GIVE_UP_REVIEW
     if reason == "objective_check_failed":
         from autopilot.judge import failure_text
         return failure_text(check or {})
@@ -130,7 +139,51 @@ def resume_prompt(reason: str | None = None, cap: dict | None = None,
     return (f"Your run stopped at its {what} cap (used {(cap or {}).get('used')} of "
             f"{(cap or {}).get('limit')}); the cap has been raised and you have been restarted. "
             f"{saved} may have moved on since. Read your notes (notes_read), observe "
-            "(observe_self), and carry on with the objective.")
+            "(observe_self), and carry on with the objective. " + NOTES_ARE_A_RECORD)
+
+
+# ---- the give-up review (daemon.py): what the companion says when Claude replies "GIVING UP".
+GIVE_UP_REVIEW = ("Your reason names work you can still do. A far patch, an outpost by belt or "
+                  "rail, research, or fixing a supply is work, not a reason to stop. Continue, "
+                  "or if the game itself makes the objective impossible, give the measurement "
+                  "that proves it.")
+# Reasons that are honest blockers: no review, the give-up is accepted at once (matched on the
+# lower-cased reason). A tool or game error that stops play, no character, the caps. Anything
+# else is reviewed: when in doubt, review.
+HONEST_BLOCKERS = ("no character", "no_character", "game_unreachable", "game unreachable",
+                   "rcon", "tool error", "tool_error", "tool failed",
+                   "internal_error", "server error", "cap reached", "tool-call cap",
+                   "wall-time cap", "game-time cap", "max_tool_calls", "max_wall_s",
+                   "max_game_ticks", "isolation", "mcp", "not connected", "tools are unavailable")
+
+
+def give_up_reason(text: str | None) -> str:
+    """What follows "GIVING UP" in Claude's final reply (":" and spaces dropped)."""
+    text = text or ""
+    i = text.find(GIVING_UP)
+    return text[i + len(GIVING_UP):].lstrip(" :-\n\t").strip() if i >= 0 else text.strip()
+
+
+def is_honest_blocker(reason: str) -> bool:
+    low = reason.lower()
+    return any(k in low for k in HONEST_BLOCKERS)
+
+
+def give_up_review_text(objective: str, reason: str, decision: dict | None = None) -> str:
+    """The review message, written as the player would."""
+    parts = [f"Your objective is: {objective.strip()}",
+             f"You replied GIVING UP: {reason[:500]}"]
+    if decision:
+        opts = "; ".join(
+            f"{o.get('name')}" + (f" ({json.dumps(o['numbers'], ensure_ascii=False)})"
+                                  if o.get("numbers") else "")
+            + (f": {o.get('why')}" if o.get("why") else "")
+            for o in decision.get("options") or [] if isinstance(o, dict))
+        parts.append(f"Your last recorded decision (decide) weighed: {opts}. You chose "
+                     f"{decision.get('chosen')}: {decision.get('why')}")
+    parts.append(GIVE_UP_REVIEW)
+    parts.append(NOTES_ARE_A_RECORD)
+    return "\n".join(parts)
 
 
 def mcp_config(url: str) -> dict:

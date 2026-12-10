@@ -61,7 +61,11 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place")
-NOTE_TOOLS = ("notes_read", "notes_write", "goal")
+NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide")
+NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
+NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
+DECIDE_TEXT_MAX = 500
+DECIDE_OPTIONS_MAX = 8
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
@@ -553,7 +557,7 @@ class FactorioServer(MCPServer):
             "can_place": self._can_place,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
-            "goal": self._goal,
+            "goal": self._goal, "decide": self._decide,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
@@ -2324,8 +2328,51 @@ class FactorioServer(MCPServer):
                            f"{size}; nothing was written. Condense it: keep what is still true "
                            "and needed (sites, modules and their plan names, what is next), drop "
                            "history, and write it again.")
+        replace = args.get("replace", False)
+        if not isinstance(replace, bool):
+            raise ArgError("bad_args", f"replace must be true or false, got {replace!r}")
+        old = len(self.run_record.notes_read().encode("utf-8"))
+        if (not replace and old >= NOTES_SHRINK_FROM and size < old * NOTES_KEEP_FRACTION):
+            raise ArgError("notes_shrink",
+                           f"this write would shrink the notebook from {old} to {size} bytes "
+                           f"(losing {old - size} bytes, {round(100 * (old - size) / old)}%); "
+                           "nothing was written. The notebook holds the factory's state, open "
+                           "problems and next steps: keep them, and drop only what is no longer "
+                           "true. If you really mean to replace it, pass replace: true.")
         self.run_record.notes_write(text)
         return {"status": "ok", "chars": len(text), "bytes": size}
+
+    async def _decide(self, args: dict) -> dict:
+        options = args.get("options")
+        if (not isinstance(options, list) or not 1 <= len(options) <= DECIDE_OPTIONS_MAX
+                or not all(isinstance(o, dict) for o in options)):
+            raise ArgError("bad_args", f"options must be a list of 1 to {DECIDE_OPTIONS_MAX} "
+                           "objects {name, numbers?, why}")
+
+        def text(v: Any, what: str) -> str:
+            if not isinstance(v, str) or not v.strip():
+                raise ArgError("bad_args", f"{what} must be a non-blank string, got {v!r}")
+            return v.strip()[:DECIDE_TEXT_MAX]
+
+        clean = []
+        for o in options:
+            item = {"name": text(o.get("name"), "an option's name"),
+                    "why": text(o.get("why"), "an option's why")}
+            if o.get("numbers") is not None:
+                nums = o["numbers"]
+                if not isinstance(nums, (dict, list, str, int, float)) or isinstance(nums, bool):
+                    raise ArgError("bad_args", "an option's numbers: the figures you used (an "
+                                   "object like {\"ore_per_s\": 57}, or a short string)")
+                item["numbers"] = nums if not isinstance(nums, str) else nums[:DECIDE_TEXT_MAX]
+            clean.append(item)
+        chosen = text(args.get("chosen"), "chosen")
+        names = [o["name"].lower() for o in clean]
+        if chosen.lower() not in names:
+            raise ArgError("bad_args", f"chosen must be one of the option names {names!r}; "
+                           f"got {chosen!r}")
+        entry = {"options": clean, "chosen": chosen, "why": text(args.get("why"), "why")}
+        self.run_record.decision_append(entry)
+        return {"status": "ok", "recorded": True, "options": len(clean)}
 
 
 class _CapReached(Exception):
@@ -3098,11 +3145,30 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("notes_read", {}))
 
     async def notes_write(text: Annotated[str, Field(
-            description="The whole notebook (replaces it), at most 16384 bytes.")]) -> str:
-        """Replace your notebook: plan, positions of resources and buildings (unit_numbers),
-        modules and their plan names, what worked, what is next. Long runs lose old context:
-        keep what matters here. Over 16 KB: notes_too_long, nothing written (condense it)."""
-        return dumps(await server.dispatch("notes_write", {"text": text}))
+            description="The whole notebook (replaces it), at most 16384 bytes.")],
+            replace: Annotated[bool, Field(
+                description="true to allow a write that shrinks the notebook to under 40% of "
+                            "its size; default false.")] = False) -> str:
+        """Replace your notebook with the factory's state: plan, positions of resources and
+        buildings (unit_numbers), modules and their plan names, open problems, what is next.
+        Never verdicts ("the map has no more iron"): a conclusion goes stale, and the next session
+        reads it as settled. Long runs lose old context: keep what matters here. Over 16 KB:
+        notes_too_long, nothing written (condense it). A write that would shrink the notebook to
+        under 40% of its size is refused (notes_shrink, says how much would be lost) unless
+        replace is true."""
+        return dumps(await server.dispatch("notes_write", {"text": text, "replace": replace}))
+
+    async def decide(
+        options: Annotated[list[dict], Field(
+            description="1 to 8 options you weighed: {name, numbers?, why}; numbers are the "
+                        "figures you used (e.g. {\"ore_per_s\": 57, \"need\": 120}).")],
+        chosen: Annotated[str, Field(description="The name of the option you chose.")],
+        why: Annotated[str, Field(description="Why, in one or two sentences.")]) -> str:
+        """Record a decision: call it before you give up and before you change your main plan.
+        No game effect and no game time. It is kept for the player and quoted back to you if you
+        give up."""
+        return dumps(await server.dispatch(
+            "decide", {"options": options, "chosen": chosen, "why": why}))
 
     async def goal(text: Annotated[str, Field(
             description=f"One sentence, at most {GOAL_MAX} characters.")]) -> str:
@@ -3417,7 +3483,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             place_line, build_plan, pickup, pickup_many,
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,
-            notes_read, notes_write, goal]
+            notes_read, notes_write, goal, decide]
 
 
 def _script_limits() -> str:

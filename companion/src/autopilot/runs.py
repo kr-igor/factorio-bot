@@ -37,6 +37,8 @@ log = logging.getLogger(__name__)
 TEST_MODS = frozenset({"base", "space-age", "quality", "elevated-rails", "recycler"})  # built-in in 2.1
 OWN_MOD = "claude-autopilot"  # always active in a run; never an "extra" mod
 SETUP_FILE, TIMELINE_FILE, NOTES_FILE = "setup.json", "timeline.jsonl", "notes.md"
+DECISIONS_FILE = "decisions.jsonl"  # the `decide` tool's records, per lineage, bounded
+DECISIONS_MAX_BYTES = 65536
 GOAL_FILE = "goal.txt"  # Claude's short-term goal (the `goal` tool), beside the notebook
 LINEAGES_DIR, PLANS_DIR, SCRIPTS_DIR = "lineages", "plans", "scripts"
 _MAX_SUFFIX = 100
@@ -224,6 +226,43 @@ class Run:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.goal_path)
         self.timeline.record("goal", goal=text)
+
+    @property
+    def decisions_path(self) -> Path:
+        return self.notes_path.with_name(DECISIONS_FILE)
+
+    def decision_append(self, entry: dict) -> None:
+        """Append one decision (a JSON line) to the lineage's decisions.jsonl and record it on the
+        timeline (`decision`). The file is bounded: past DECISIONS_MAX_BYTES the older half of
+        its lines is dropped."""
+        self.decisions_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with open(self.decisions_path, "a", encoding="utf-8") as f:
+            f.write(line)
+        try:
+            if self.decisions_path.stat().st_size > DECISIONS_MAX_BYTES:
+                lines = self.decisions_path.read_text(encoding="utf-8").splitlines(keepends=True)
+                tmp = self.decisions_path.with_name(DECISIONS_FILE + ".tmp")
+                tmp.write_text("".join(lines[len(lines) // 2:]), encoding="utf-8")
+                os.replace(tmp, self.decisions_path)
+        except OSError:
+            pass
+        self.timeline.record("decision", **entry)
+
+    def last_decision(self) -> dict | None:
+        """The lineage's most recent decision, or None."""
+        try:
+            lines = self.decisions_path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return None
+        for line in reversed(lines):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                return d
+        return None
 
     def timeline_entries(self) -> list[dict]:
         return self.timeline.entries()

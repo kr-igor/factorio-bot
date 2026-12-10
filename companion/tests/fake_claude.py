@@ -42,6 +42,14 @@ def record(entry: dict) -> None:
             f.write(json.dumps(entry) + "\n")
 
 
+def _records() -> list[dict]:
+    path = os.environ.get("FAKE_CLAUDE_RECORD")
+    if not path or not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
 def resolve(v, results: list[dict]):
     """Replace every {"$ref": "i.path"} in a step's args with that value from results[i]."""
     if isinstance(v, dict) and set(v) == {"$ref"}:
@@ -126,6 +134,9 @@ async def main(argv: list[str]) -> int:
 
     code = int(scenario.get("exit_code", 0))
     result = scenario.get("result", "OBJECTIVE COMPLETE")
+    if scenario.get("results_seq"):  # the n-th launch says the n-th reply (the last one repeats)
+        n = sum(1 for r in _records() if "argv" in r) - 1
+        result = scenario["results_seq"][min(n, len(scenario["results_seq"]) - 1)]
     emit({"type": "assistant", "session_id": session,
           "message": {"content": [{"type": "text", "text": result}]}})
     emit({"type": "result", "subtype": "success" if code == 0 else "error",
