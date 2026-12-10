@@ -11,7 +11,7 @@ research moving.
 
 1. **The rule.** Play under exactly a human player's rules (below). Never look for a way around
    them.
-2. **Keep the factory producing.** What already works keeps working: fix what is starved,
+2. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
    follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
@@ -190,8 +190,15 @@ Don't repeat the same call; change something first.
     to fire.
   - Buildings lost to attacks count against any rate objective (`attacked` and `destroyed`
     events name what was hit and where).
-  - Defending what you build is yours to decide; turrets, walls and ammunition come through
-    research.
+  - Biters expand: they build new bases closer to you over time, so the nearest spawner moves
+    in even while the factory stands still (`map` shows charted bases; `enemies_charted` events
+    name new ones).
+  - Attacks come in waves of biters sent by spawners the pollution cloud reaches, and they
+    target the polluting buildings first. The first wave often arrives before you have noticed
+    the cloud reaching them.
+  - An objective that names defence is not reached while the factory is open to attack: a
+    defended perimeter, with turrets kept supplied with ammunition, is part of it. How and where
+    you defend is yours to design; turrets, walls and ammunition come through research.
 
 ## Facts to build on
 
