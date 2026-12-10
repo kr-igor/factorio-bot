@@ -13,6 +13,8 @@ resume with `python -m autopilot resume <run> --max-...`), AUTOPILOT_CHECKPOINT_
 minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHECKPOINT_TECHS
 (comma-separated technologies whose research finishing saves a checkpoint; default: the green
 science path, CHECKPOINT_TECHS).
+Wiki (wiki.py): AUTOPILOT_WIKI_LOOKUPS (lookups per run for wiki_search and wiki together;
+default 30, 0 turns both tools off).
 Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
 default: it keeps running between commands, the player's decision of 2026-12-09; sent to the mod
 with ap_start as the run option pause_while_thinking).
@@ -152,6 +154,11 @@ class Settings:
     fresh_sessions: int = 3
     # The repo rules and lessons file (lessons.py), read only. None: the main working tree's lessons/LESSONS.md.
     lessons_file: Path | None = None
+    # The official Factorio wiki (wiki.py): lookups per run, both tools counted (0: the tools are
+    # off; AUTOPILOT_WIKI_LOOKUPS), and where fetched pages are kept for 7 days (None: a shared
+    # wiki-cache directory under the data directory).
+    wiki_lookups: int = 30
+    wiki_cache_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -192,6 +199,7 @@ class Settings:
             "give_up_reviews": int(_non_negative(env, "AUTOPILOT_GIVE_UP_REVIEWS", 2)),
             "continues": int(_non_negative(env, "AUTOPILOT_CONTINUES", 20)),
             "fresh_sessions": int(_non_negative(env, "AUTOPILOT_FRESH_SESSIONS", 3)),
+            "wiki_lookups": int(_non_negative(env, "AUTOPILOT_WIKI_LOOKUPS", 30)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:
