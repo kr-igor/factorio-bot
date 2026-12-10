@@ -55,6 +55,7 @@ def settings(fake_game, tmp_path):
         rcon_quiet_s=TEST_QUIET_S,
         runs_dir=tmp_path / "runs",
         claude_config_dir=tmp_path / "claude-config",
+        lessons_file=tmp_path / "lessons" / "LESSONS.md",
     )
 
 

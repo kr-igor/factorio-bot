@@ -228,6 +228,11 @@ class Run:
         self.timeline.record("goal", goal=text)
 
     @property
+    def adjustments_path(self) -> Path:
+        """This game's adjustments (lessons.py), beside the notebook."""
+        return self.notes_path.with_name("adjustments.jsonl")
+
+    @property
     def decisions_path(self) -> Path:
         return self.notes_path.with_name(DECISIONS_FILE)
 

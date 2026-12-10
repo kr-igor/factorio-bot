@@ -326,6 +326,9 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
   - A write that would shrink the notebook to under 40% of its size is refused unless you pass
     `replace: true`.
   - Keep it under its 16 KB cap. Near the cap, condense: keep what is still true, drop history.
+- **`lesson` records a game or tool mechanic you found, with its evidence, in this game's
+  adjustments; they are read back to you at every session start, together with the player's
+  rules for every game.** The state of this game goes in the notebook.
 - **After a context compaction or a restart:** `notes_read` first, then observe, then go on.
 - **Caps** on wall time, calls and game time may apply. The game is saved at checkpoints by
   itself. A `cap_reached` result means stop.

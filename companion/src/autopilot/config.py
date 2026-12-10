@@ -18,6 +18,8 @@ default: it keeps running between commands, the player's decision of 2026-12-09;
 with ap_start as the run option pause_while_thinking).
 Objective check (judge.py): AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN (game minutes from the end of the
 first 10-minute window to the start of the second; default 20; 0: one window only).
+Rules and lessons (lessons.py, READ only): AUTOPILOT_LESSONS_FILE (default: lessons/LESSONS.md of the MAIN repo, found
+with git rev-parse --git-common-dir, so a daemon in a worktree writes to the main repo).
 
 `claude_bin` is the Claude Code executable: a path or name, or (in tests) a list such as
 [sys.executable, "fake_claude.py"]; the launcher puts it in front of the arguments.
@@ -128,6 +130,8 @@ class Settings:
     # How many times a "GIVING UP" reply is sent back to Claude's session with a review message
     # (daemon.py) before the give-up is accepted (0: accepted at once).
     give_up_reviews: int = 2
+    # The repo rules and lessons file (lessons.py), read only. None: the main working tree's lessons/LESSONS.md.
+    lessons_file: Path | None = None
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -162,6 +166,8 @@ class Settings:
             "objective_sustain_gap_min": _non_negative(env, "AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN",
                                                        20.0),
             "pause_while_thinking": _flag(env, "AUTOPILOT_PAUSE_WHILE_THINKING", False),
+            "lessons_file": Path(env["AUTOPILOT_LESSONS_FILE"]).expanduser()
+            if env.get("AUTOPILOT_LESSONS_FILE") else None,
             "give_up_reviews": int(_non_negative(env, "AUTOPILOT_GIVE_UP_REVIEWS", 2)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
