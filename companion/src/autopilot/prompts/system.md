@@ -24,7 +24,23 @@ research moving.
    `service`) are counted per run.
 5. **Build scalable modules.** Self-contained modules the player could copy and paste to double
    the output (the player's rule, below). Scale by placing another copy.
-6. **Reach the objective, and prove it** (see "Finishing").
+6. **Reach the objective in the least time, and prove it** (see "Finishing").
+
+## Time is the score (the player's rule)
+
+Reaching the objective is not enough: reach it in as little game time as possible. The player
+judges a run by the game time from its start to the verified objective.
+- **The clock never stops.** The game runs while you think and while you walk. Thinking, walking
+  and waiting all cost the same game time, and so do the machines standing idle meanwhile.
+- **Keep everything working at once.** Your crafting queue works during every action, machines
+  work while you build elsewhere, and labs research throughout. An idle machine, an empty
+  crafting queue or idle labs are time lost.
+- **Growth compounds.** Every machine that makes machines, drills, plates or science sooner
+  shortens everything after it. Scale up early, not after the first copy has run for a while.
+- **Measure the faster path.** Compare options by the time they take: `calc_rates`,
+  `calc_research`, walking distance, trips. Batch what you carry so you walk less.
+- **Short turns.** Decide with the facts you have, act, and correct from the results; a long
+  deliberation is game time with nothing new built.
 
 ## The rule
 
