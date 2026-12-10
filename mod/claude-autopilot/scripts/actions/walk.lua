@@ -32,13 +32,13 @@ local function round(v)
   return math.floor(v * 1000 + 0.5) / 1000
 end
 
-local function request(ctx)
+local function request(ctx, start)
   local c, slot = ctx.character, ctx.slot
   local proto = c.prototype
   slot.path_id = c.surface.request_path{
     bounding_box = proto.collision_box,
     collision_mask = proto.collision_mask,
-    start = c.position,
+    start = start or c.position,
     goal = slot.goal,
     force = c.force,
     radius = slot.tolerance,
@@ -110,9 +110,23 @@ function walk.on_event(ctx, name, ev)
     return nil
   end
   if ev.path == nil then
+    -- The pathfinder refuses a start the character's box overlaps (a cliff edge, a building
+    -- placed against it). Once per walk: path from the nearest free spot within 2 tiles; the
+    -- character walks to that spot first (real walking; `stuck` if it cannot).
+    if not slot.lead_in then
+      local c = ctx.character
+      local free = c.surface.find_non_colliding_position(c.name, c.position, 2, 0.1)
+      if free and not geom.within(free, c.position, 0.05) then
+        slot.lead_in = {x = free.x, y = free.y}
+        ctx.note("start_blocked", {free = slot.lead_in})
+        request(ctx, slot.lead_in)
+        return nil
+      end
+    end
     return {status = "blocked", reason = "no_path"}
   end
   local pts = {}
+  if slot.lead_in then pts[1] = {x = slot.lead_in.x, y = slot.lead_in.y} end
   for _, wp in ipairs(ev.path) do
     pts[#pts + 1] = {x = wp.position.x, y = wp.position.y}
   end

@@ -1008,6 +1008,10 @@ end
 
 world.surface = {
   name = "nauvis", valid = true,
+  -- tests set world.free_spot to the spot the game would find; nil: none (or the same spot)
+  find_non_colliding_position = function(name, pos, radius, precision)
+    return world.free_spot
+  end,
   request_path = function(params)
     local id = world.next_path_id
     world.next_path_id = id + 1

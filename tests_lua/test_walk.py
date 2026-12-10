@@ -145,3 +145,26 @@ def test_yield_and_continue_keep_the_path(rt):
     s = rt.status("c1")
     assert s["status"] == "finished" and len(rt.path_requests()) == 1
     assert 60 <= s["report"]["ticks"] <= 62
+
+
+def test_a_blocked_start_retries_once_from_the_nearest_free_spot(rt):
+    # the character's box overlaps a cliff edge: the pathfinder refuses its position; the walk
+    # paths from the nearest free spot instead and walks there first
+    walk(rt, 10, 0)
+    rt.world.free_spot = rt.lua.table_from({"x": 0.6, "y": 0})
+    rt.path_failed()
+    reqs = rt.path_requests()
+    assert rt.status("c1")["status"] == "running" and len(reqs) == 2
+    assert reqs[1].params.start.x == 0.6
+    rt.path_found([(10, 0)])
+    rt.run_ticks(200)
+    assert rt.status("c1")["status"] == "finished"
+
+
+def test_a_refusal_from_the_free_spot_too_is_no_path(rt):
+    walk(rt, 10, 0)
+    rt.world.free_spot = rt.lua.table_from({"x": 0.6, "y": 0})
+    rt.path_failed()
+    rt.path_failed()
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "no_path" and len(rt.path_requests()) == 2
