@@ -7,7 +7,7 @@ game writes to it (the playing Claude's findings go to that game's own adjustmen
 evidence, never about one map. The newest 8 KB are sent.
 
 
-- **Rule (player, 2026-12-10): avoid manual crafting.** Hand crafting is slow and does not scale:
+- **Avoid manual crafting.** Hand crafting is slow and does not scale:
   your crafting speed is fixed, and every item you craft is time you are not building. Items you
   keep using (belts, inserters, poles, pipes, machines, ammunition) are worth automating early,
   so assemblers make them and you only pick them up. Hand-craft only to bootstrap, or for an item
