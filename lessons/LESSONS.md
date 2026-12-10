@@ -17,3 +17,8 @@ evidence, never about one map. The newest 8 KB are sent.
   armor you have, carries the best gun and a supply of its best ammunition, and gets better
   equipment as research unlocks it. Upgrade them as soon as research unlocks something better,
   and keep spare ammunition on you.
+
+- **Radars cover the polluted area.** Every chunk your pollution cloud reaches is kept under
+  radar watch, so enemies there are seen before they attack. The cloud grows with the factory:
+  add radars as it spreads (`pollution` shows how far it reaches; `enemies_charted` events report
+  enemies the radars find).
