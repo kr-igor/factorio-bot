@@ -9,8 +9,8 @@
    of this package.
 2. This game's adjustments: `adjustments.jsonl` in the game's lineage store, beside the notebook.
    One JSON line per entry {date, source, kind, text, evidence}. `source` is "claude" (the
-   `lesson` tool writes kind "lesson") or "player" (entries a later task lets the player add:
-   rules or lessons). Per game; never committed.
+   `lesson` tool writes kind "lesson") or "player" (what the player types into the game's window: evidence {tool: "window", tick};
+   kind "rule" or "lesson"; daemon._player_notes writes them). Per game; never committed.
 """
 from __future__ import annotations
 
@@ -97,14 +97,19 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
     if tick is not None and (isinstance(tick, bool) or not isinstance(tick, int)):
         raise LessonError("bad_args", f"evidence.tick must be an integer, got {tick!r}")
     path = Path(path)
-    existing = entries(path)
-    if any(_norm(e["text"]) == _norm(text) for e in existing):
-        raise LessonError("duplicate_lesson", "this lesson is already recorded")
     ev = {"tool": tool.strip(), "result_quote": quote}
     if tick is not None:
         ev["tick"] = tick
     entry = {"date": date.today().isoformat(), "source": source, "kind": "lesson",
              "text": text, "evidence": ev}
+    return _write(path, entry)
+
+
+def _write(path: Path, entry: dict) -> dict:
+    """Append `entry` unless the text is already there or the file is full."""
+    existing = entries(path)
+    if any(_norm(e["text"]) == _norm(entry["text"]) for e in existing):
+        raise LessonError("duplicate_lesson", "this lesson is already recorded")
     line = json.dumps(entry, ensure_ascii=False) + "\n"
     size = path.stat().st_size if path.exists() else 0
     if len(existing) >= MAX_LESSONS or size + len(line.encode("utf-8")) > MAX_BYTES:
@@ -116,11 +121,31 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
     return entry
 
 
+def append_player(path: Path, kind, text, tick=None) -> dict:
+    """Append a note the player typed into the game's window (a rule or a lesson for this game)
+    to the game's adjustments; returns the entry. Same limits and duplicate check as `append`."""
+    if kind not in ("rule", "lesson"):
+        raise LessonError("bad_args", f"kind must be rule or lesson, got {kind!r}")
+    if not isinstance(text, str) or not text.strip():
+        raise LessonError("bad_args", "text must be a non-blank string")
+    text = " ".join(text.split())
+    if len(text) > TEXT_MAX:
+        raise LessonError("bad_args", f"text is at most {TEXT_MAX} characters, got {len(text)}")
+    ev: dict = {"tool": "window"}
+    if isinstance(tick, int) and not isinstance(tick, bool):
+        ev["tick"] = tick
+    entry = {"date": date.today().isoformat(), "source": "player", "kind": kind, "text": text,
+             "evidence": ev}
+    return _write(Path(path), entry)
+
+
 def _entry_line(e: dict) -> str:
     ev = e.get("evidence") or {}
     tick = f", tick {ev['tick']}" if ev.get("tick") is not None else ""
-    return (f"- {e.get('date', '')} ({e.get('source', '?')}, {e.get('kind', 'lesson')}): "
-            f"{e['text']} (evidence: {ev.get('tool', '?')}{tick}: \"{ev.get('result_quote', '')}\")")
+    head = f"- {e.get('date', '')} ({e.get('source', '?')}, {e.get('kind', 'lesson')}): {e['text']}"
+    if e.get("source") == "player":
+        return head + f" (typed in the window{tick.replace(', ', ', at ', 1)})"
+    return head + f" (evidence: {ev.get('tool', '?')}{tick}: \"{ev.get('result_quote', '')}\")"
 
 
 def _newest(lines: list[str]) -> list[str]:
@@ -141,7 +166,15 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None)
     if rules:
         out += ("\n\nRules and lessons for every game (from the player; re-check if a result "
                 "contradicts one):\n" + "\n".join(rules))
-    adj = _newest([_entry_line(e) for e in entries(adjustments_path)])
+    mine = entries(adjustments_path)
+    rules = _newest([_entry_line(e) for e in mine
+                     if e.get("source") == "player" and e.get("kind") == "rule"])
+    if rules:
+        out += ("\n\nRules from the player for this game (typed in the game's window; they carry "
+                "the same weight as the player's rules in your system prompt; follow them):\n"
+                + "\n".join(rules))
+    adj = _newest([_entry_line(e) for e in mine
+                   if not (e.get("source") == "player" and e.get("kind") == "rule")])
     if adj:
         out += ("\n\nThis game's adjustments (rules and lessons for this game, from the player "
                 "and from you, with evidence; re-check if a result contradicts one):\n"

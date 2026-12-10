@@ -9,7 +9,9 @@ local honesty = require("scripts.honesty")
 local events = require("scripts.events")
 local crafting = require("scripts.crafting")
 local panel = require("scripts.panel")
+local notes = require("scripts.notes")
 local perf = require("scripts.perf")
+local watch = require("scripts.watch")
 local watch = require("scripts.watch")
 
 runner.register("walk_to", require("scripts.actions.walk"))
@@ -100,11 +102,13 @@ local tick_take_back = perf.wrap("tick_take_back", run.check_take_back_timeout)
 local tick_runner = perf.wrap("tick_runner", runner.on_tick)
 local tick_events = perf.wrap("tick_events", events.on_tick)
 local tick_watch = perf.wrap("tick_watch", watch.on_tick)
+local tick_watch = perf.wrap("tick_watch", watch.on_tick)
 local tick_gui = perf.wrap("tick_gui", gui.on_tick)
 script.on_event(defines.events.on_tick, function()
   tick_take_back()
   tick_runner()
   tick_events()
+  tick_watch()
   tick_watch()
   tick_gui()
 end)
@@ -123,6 +127,7 @@ end))
 script.on_event(defines.events.on_entity_died, perf.wrap("ev_died", function(ev)
   runner.on_died(ev)
   events.on_entity_died(ev)
+  watch.on_entity_died(ev)
   watch.on_entity_died(ev)
 end))
 script.on_event(defines.events.on_player_died, runner.on_died)
@@ -172,6 +177,9 @@ end)
 -- {item, per_s, unit = "s" | "min"} the rate the live run's objective asks for (the companion's
 -- objective parser; sent once per session), kept for the run live now. Both display only
 -- (panel.lua); the reply is the same with or without them.
+-- ap_poll {ack_notes?: [id]} marks the player's notes (notes.lua) with these ids seen; the reply
+-- carries `notes` (the unseen ones, left out when none; oldest first: {id, player, kind, text, tick}) and
+-- `lineage_id` (this game's, nil before the first ap_setup).
 local function rate_arg(rate)
   if type(rate) ~= "table" or type(rate.item) ~= "string" or rate.item == ""
      or #rate.item > 100 or not targets.finite(rate.per_s) or rate.per_s <= 0
@@ -190,6 +198,15 @@ bridge.register("ap_poll", function(args)
   end
   local rate = args.objective_rate ~= nil and rate_arg(args.objective_rate) or nil
   local changed = false
+  if args.ack_notes ~= nil then
+    if type(args.ack_notes) ~= "table" then
+      bridge.fail("bad_args", "ack_notes must be a list of note ids")
+    end
+    for _, id in ipairs(args.ack_notes) do
+      if type(id) ~= "number" then bridge.fail("bad_args", "ack_notes must be a list of note ids") end
+    end
+    if notes.ack(args.ack_notes) > 0 then changed = true end
+  end
   if thinking ~= nil and run.state() == "running" then
     panel.set_thinking(thinking)
     changed = true
@@ -201,6 +218,7 @@ bridge.register("ap_poll", function(args)
   if changed then gui.refresh_all() end
   run.note_poll()
   local r = run.current()
+  local pending = notes.pending()
   return with_game_events(args, {
     state = r.state,
     run_id = r.run_id,
@@ -209,6 +227,8 @@ bridge.register("ap_poll", function(args)
     last_ended = r.last_ended,
     paused = game.tick_paused,
     tick = game.tick,
+    notes = #pending > 0 and pending or nil,
+    lineage_id = storage.lineage_id,
   })
 end)
 
@@ -787,6 +807,16 @@ if script.active_mods["autopilot-devtools"] then
         players[#players + 1] = {index = p.index, captions = gui.captions(p)}
       end
       return {lines = gui.status_lines(), model = gui.model(nil), players = players}
+    end,
+    -- the window's "Add rule" / "Add lesson" buttons pressed by `player_index` with `text` typed
+    -- into the note box (the server has no player to type: this is the only way to make a note
+    -- without the window). Returns {ok, error?}.
+    player_note = function(player_index, kind, text)
+      -- (the test server has no player: a stand-in with a name and an index)
+      local player = game.get_player(player_index) or {name = "test-player", index = player_index}
+      local n, why = notes.add(player, kind, text)
+      gui.refresh_all()
+      return n and {ok = true, id = n.id} or {ok = false, error = why}
     end,
     -- whether the player force has charted chunk (cx, cy) of `surface` as Claude's map sees it
     -- (the game's charting or the marks above): devtools' free-spot search for the blueprint

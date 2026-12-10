@@ -87,9 +87,10 @@ from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
 from autopilot.rcon import RconClient, RconUnavailable
-from autopilot.runs import Run
+from autopilot.runs import Run, lineage_adjustments_path
 from autopilot.tools import build_server
 
+MAX_PENDING_NOTES = 50  # player_note events kept for Claude's next result, at most
 log = logging.getLogger(__name__)
 
 WORK_DIR = ".work"  # <runs_dir>/.work/<run dir name>: Claude's empty working directory
@@ -272,6 +273,8 @@ class Daemon:
         # the poll's own cost, and when the last timeline `perf` entry was written (_perf_due)
         self._poll_stats = perf.Stats()
         self._perf_at: float | None = None
+        # ids of the player's notes written down, sent back with the next poll (ack_notes)
+        self._ack_notes: list[int] = []
 
     def _apply_caps(self, run: Run, new: dict) -> None:
         """Raise (or set, or clear with 0) the run's caps for its resume; refuse a resume that
@@ -315,7 +318,10 @@ class Daemon:
         rate = self._objective_rate(a)
         try:
             t_poll = time.perf_counter()
-            reply = await self.game.poll(thinking_s=self._thinking(a), objective_rate=rate)
+            acking = list(self._ack_notes)
+            reply = await self.game.poll(thinking_s=self._thinking(a), objective_rate=rate,
+                                         ack_notes=acking)
+            self._ack_notes = [i for i in self._ack_notes if i not in acking]
             self._poll_stats.add((time.perf_counter() - t_poll) * 1000)
             if rate is not None:
                 a.rate_sent = True
@@ -333,6 +339,7 @@ class Daemon:
             log.info("game reachable again")
             self._unreachable = False
         await self._perf_due(a)
+        self._player_notes(a, reply)
         if self._pending_end and not await self._retry_pending_end(reply):
             return
         state, run_id = reply.get("state"), reply.get("run_id")
@@ -344,6 +351,38 @@ class Daemon:
             if await self._end_stale(state, run_id):
                 return
         await self._handle(state, run_id, reply)
+
+    def _player_notes(self, a: ActiveRun | None, reply: dict) -> None:
+        """The notes the player typed into the game's window (ap_poll's `notes`): each goes into
+        this game's adjustments (source "player"), is delivered to the live session as a
+        `player_note` game event on its next tool result, and is acked with the next poll. The
+        game is the live run's, else the lineage the game reports (the loaded save's); with
+        neither (a fresh map no run has set up yet) the notes are held: not acked, so the mod
+        keeps them and the next poll brings them again."""
+        notes = reply.get("notes")
+        if not isinstance(notes, list) or not notes:
+            return
+        path = a.run.adjustments_path if a is not None else \
+            lineage_adjustments_path(self.settings.runs_dir, reply.get("lineage_id"))
+        if path is None:
+            return
+        for n in notes:
+            nid = n.get("id") if isinstance(n, dict) else None
+            if isinstance(nid, bool) or not isinstance(nid, int) or nid in self._ack_notes:
+                continue
+            kind, text, tick = n.get("kind"), n.get("text"), n.get("tick")
+            try:
+                lessons.append_player(path, kind, text, tick)
+            except lessons.LessonError as e:
+                if e.code != "duplicate_lesson":
+                    log.warning("player note %s not recorded: %s", nid, e.message)
+            else:
+                if a is not None and not a.suspended and a.server is not None:
+                    pending = a.server.game.pending_events
+                    if len(pending) < MAX_PENDING_NOTES:
+                        pending.append({"event": "player_note", "kind": kind, "text": text,
+                                        "tick": tick})
+            self._ack_notes.append(nid)
 
     async def _perf_due(self, a: ActiveRun | None) -> None:
         """Every PERF_EVERY_S of wall time while a run is live: a timeline `perf` entry with the

@@ -95,6 +95,7 @@ one JSON line each:
 - `dev_press_input {player_index?=0}` → as if that player pressed a linked movement / build / mine /
   shoot key (take back while `running` and the player is the run's player)
 - `dev_take_back_button` → `{taken_back}`: the GUI's Take back button (works in `requested` too)
+- `dev_player_note {kind, text, player?=1}` → `{ok, id?, error?}`: as if a player typed `text` into the window's "Add for Claude" box and pressed Add rule / Add lesson (`kind` rule or lesson; refused: blank, over 300 characters, bad kind)
 - `dev_panel` → `{lines, players}`: the Autopilot panel's status lines, `lines` = {goal, now,
   thinking} ({caption, tooltip}; a hidden line is absent; no `lines` while no run is live), as
   every player's panel shows them (the server has no player whose GUI elements could be read),
