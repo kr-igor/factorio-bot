@@ -113,6 +113,8 @@ local function push(e)
   d.list[#d.list + 1] = e
 end
 
+events.push = push
+
 local function same_force(a, b)
   if a == nil or b == nil then return false end
   if a == b then return true end
