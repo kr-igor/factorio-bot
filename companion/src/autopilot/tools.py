@@ -44,7 +44,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import lessons, perf, protocol, shaping, wiki
+from autopilot import attacks, lessons, perf, protocol, shaping, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
@@ -593,6 +593,7 @@ class FactorioServer(MCPServer):
         }
         self._handlers.update(self._script_handlers())
         self._snapshots = shaping.SnapshotStore()
+        self._attacks = attacks.AttackLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
@@ -670,6 +671,10 @@ class FactorioServer(MCPServer):
         events = self.game.take_events()
         if events is not None:
             result["game_events"] = events
+            self._attacks.add(events.get("events") or [])
+        under = self._attacks.summary(self.game.last_tick)
+        if under is not None:  # the player's rule: attack notices first, over everything else
+            result = {"under_attack": under, **result}
         notice = self.context_notice() if self.context_notice is not None else None
         if notice:
             result["context_handoff"] = notice

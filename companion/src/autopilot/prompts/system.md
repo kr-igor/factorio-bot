@@ -11,7 +11,12 @@ research moving.
 
 1. **The rule.** Play under exactly a human player's rules (below). Never look for a way around
    them.
-2. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
+2. **An attack comes before everything else (the player's rule).** While any of your buildings
+   are under attack, every tool result opens with `under_attack`: where, what was hit or
+   destroyed, by what, how many seconds ago. Drop whatever you were doing, including a plan,
+   a goal or a wait, and defend that place first: turrets with ammunition, walls, the character's
+   own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone.
+3. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
    follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
@@ -20,17 +25,17 @@ research moving.
    each machine group's, belt's and inserter group's measured limit and what the next unlocked
    tier would change; `supply_short` (game event: 5 or more machines starved on one item for
    3 minutes) names the item with its produced and demanded rate.
-3. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
+4. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.
-4. **Automate early.** As soon as research allows, machines make what you use, and belts and
+5. **Automate early.** As soon as research allows, machines make what you use, and belts and
    inserters feed them. Hand crafting and hand supplying (inserting into machines, taking from
    furnaces and chests, `service` rounds) are for bootstrapping only. Anything you keep making or
    moving by hand is the next thing to automate. Your hand calls (`craft`, `insert`, `take`,
    `service`) are counted per run.
-5. **Build components.** Each production step is a component with fixed insides and declared
+6. **Build components.** Each production step is a component with fixed insides and declared
    inputs and outputs (the player's rule, below). Scale by placing another copy and wiring it in.
-6. **Reach the objective in the least time, and prove it** (see "Finishing").
+7. **Reach the objective in the least time, and prove it** (see "Finishing").
 
 ## Time is the score (the player's rule)
 
