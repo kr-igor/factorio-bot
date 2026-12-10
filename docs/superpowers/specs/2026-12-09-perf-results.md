@@ -441,3 +441,22 @@ craft_cancel, calc_research, script_delete, plan_delete (11.7 KB), cancel and co
 Thinking blocks (26%) are Claude's own and stay in the history; a lower thinking budget would
 cut them but costs play quality, so it is not listed as a cut. Cuts 2-10 together save about
 13-15M of 62M (~22%); with cut 1 the run would read roughly half of what it read.
+
+### Cuts applied (lane B, 2026-12-10)
+
+Measured on the bytes Claude receives (tool definitions as `list_tools` returns them; results
+re-shaped from the recorded results of the six latest runs, game data unchanged).
+
+| Cut | Before | After |
+|---|---|---|
+| 1 Compaction | Claude Code's default (context grew to 300-365k) | `--autocompact 150000` on every launch (`AUTOPILOT_AUTOCOMPACT_TOKENS`, 0 = off). Found in `claude --help` of 2.1.340: `--autocompact <auto\|tokens>`, minimum 100k (also env `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Not run against a real Claude (rules), so the actual compaction point is unverified. |
+| 4 Tool definitions (53 tools, incl. six new `since` parameters) | 81,316 bytes | 65,770 bytes (-19%): schemas without `title`, `additionalProperties`, `default: null` and null `anyOf`; the 8 never-called tools have one-line descriptions; `Plan` and `Inputs` parameter text shortened |
+| 3 area_status (97 calls) | median 3,467 / mean 3,959 / max 7,875 | median 1,631 / mean 1,576 / max 3,089 (problems grouped by name and state with `at: [[unit, x, y]]`, 12 machines and 5 belt runs listed, totals kept, area not echoed) |
+| 3 build_plan inline (17 calls) | median 1,133 / mean 1,514 / max 6,721 | median 611 / mean 839 / max 2,624 (counts, `built_by_name`, `remaining_by_name`, first 10 failures; `built` lists machines only; belts, pipes and poles counted) |
+| 3 scan (3 calls) | median 1,627 / mean 3,042 / max 6,230 | median 1,444 / mean 1,606 / max 2,225 (entities grouped by name, 5 nearest each; with `types` the full list) |
+| 3 walk_to / craft / pickup | 269 / 392 / 289 median | 135 / 238 / 207 (started, path_found, finished events and echoed recipe, count, queued dropped) |
+| 2 Change-only observations | n/a | `since: <snapshot>` on area_status, scan, map, production, power, entity: an unchanged result is about 100 bytes; changed results carry added / removed / changed and an `unchanged` count; missing or stale ids return the full result with `full: true`. Companion memory: last full result per (tool, arguments), 24 keys, 60 KB each. |
+| 3 Paging | plan_show 8 KB, script_show 8 KB, notes_read whole, finished 80 machines | 4 KB, 5 KB, 8,000 characters (`from_char`), 20 machines |
+
+Not measured here: the effect of `since` (it depends on how often Claude uses it) and the real
+compaction point.

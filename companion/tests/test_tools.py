@@ -36,7 +36,9 @@ async def test_lists_exactly_the_game_tools_with_closed_schemas(tools):
     assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | set(
         PLANNING_TOOLS) | {"notes_read", "notes_write", "goal", "decide"}
     for t in listed.values():
-        assert t.description and t.input_schema.get("additionalProperties") is False
+        assert t.description
+        assert "additionalProperties" not in t.input_schema  # unknown arguments are refused by dispatch
+        assert "title" not in json.dumps(t.input_schema.get("properties", {}))
     walk = listed["walk_to"].input_schema
     assert set(walk["required"]) == {"x", "y", "why"}
     assert walk["properties"]["x"]["type"] == "number"
@@ -154,7 +156,7 @@ async def test_scan_patches_trees_and_counts(tools, fake_game):
     r = await tools.call("scan", {"radius": 20})
     assert [(p["name"], p["tiles"], p["amount"]) for p in r["resources"]] == [
         ("iron-ore", 2, 500)]
-    assert all(e["type"] != "corpse" for e in r["entities"])
+    assert all(g["type"] != "corpse" for g in r["entities"].values())
     assert r["entity_counts"] == {"container": 1}
 
 
@@ -187,7 +189,7 @@ async def test_walk_to_records_timeline(tools, fake_game, run):
     await tools.call("observe_self")  # learn the tick
     r = await tools.call("walk_to", {"x": 5, "y": 0, "why": "reach the tree"})
     assert r["status"] == "finished" and r["tick"] == tick0 + 90
-    assert set(r) >= {"status", "reason", "report", "events", "tick"}
+    assert set(r) >= {"status", "reason", "report", "tick"} and "events" not in r
     assert fake_game.acts == [("walk_to", {"x": 5, "y": 0})]
     e = _tool_calls(run)[-1]
     assert e["tool"] == "walk_to" and e["why"] == "reach the tree"
@@ -306,8 +308,7 @@ async def test_craft_finishes_and_is_recorded(tools, fake_game, run):
     r = await tools.call("craft", {"recipe": "iron-gear-wheel", "count": 5,
                                    "why": "gears for a drill"})
     assert r["status"] == "finished" and r["report"]["crafted"] == 5
-    assert r["report"]["queued"] == [{"recipe": "iron-gear-wheel", "count": 5,
-                                      "prerequisite": False}]
+    assert "queued" not in r["report"] and "recipe" not in r["report"]  # the request, not echoed
     assert fake_game.acts == [("craft", {"recipe": "iron-gear-wheel", "count": 5})]
     assert fake_game.inventory["iron-gear-wheel"] == 5 and fake_game.paused
     e = _tool_calls(run)[-1]
@@ -486,7 +487,6 @@ async def test_place_line_schema(tools):
     schema = listed["place_line"].input_schema
     assert set(schema["required"]) == {"item", "from", "to", "why"}
     assert set(schema["properties"]) == {"item", "from", "to", "why", "direction", "underground"}
-    assert schema["additionalProperties"] is False
     d = listed["place_line"].description
     assert "WALKS" in d and "spacing" in d and "remaining" in d and "UNDERGROUND" in d
 
@@ -590,7 +590,6 @@ async def test_build_plan_schema(tools):
     assert set(schema["required"]) == {"why"}
     assert set(schema["properties"]) == {"why", "entities", "lines", "partial", "skip_built",
                                          "plan_name"}
-    assert schema["additionalProperties"] is False
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
     assert "partial" in d and "your own design" in d  # no example layout (no templates)
@@ -635,7 +634,8 @@ async def test_build_plan_finishes_lists_normalised_and_recorded(tools, fake_gam
     rep = r["report"]
     assert [(b["index"], b["name"]) for b in rep["built"]] == [(1, "burner-mining-drill"),
                                                                 (2, "stone-furnace")]
-    assert rep["remaining"] == [] and rep["walks"] == [] and rep["lines"] == []
+    assert rep["built_count"] == 2 and rep["remaining_count"] == 0
+    assert not {"remaining", "walks", "lines", "order"} & set(rep)
     assert fake_game.acts == [("build_plan", {"entities": BLOCK})]
     assert fake_game.inventory["burner-mining-drill"] == fake_game.inventory["stone-furnace"] == 0
     e = _tool_calls(run)[-1]
@@ -650,7 +650,7 @@ async def test_build_plan_lines_and_partial_pass_through(tools, fake_game):
     line = {"item": "pipe", "from": {"x": 0, "y": 0}, "to": {"x": 9, "y": 0}}
     r = await tools.call("build_plan", {"lines": [line], "partial": True, "why": "water"})
     assert r["status"] == "finished", r
-    assert r["report"]["lines"][0]["segments"] == [] and r["report"]["built"] == []
+    assert r["report"]["built_count"] == 0 and "lines" not in r["report"]
     assert fake_game.acts[-1] == ("build_plan", {"lines": [line], "partial": True})
 
 
@@ -665,8 +665,9 @@ async def test_build_plan_blocked_reports_built_remaining_failed(tools, fake_gam
     r = await tools.call("build_plan", {"entities": BLOCK, "why": "w"})
     assert (r["status"], r["reason"]) == ("blocked", "cannot_place")
     rep = r["report"]
-    assert rep["remaining"][0]["index"] == 1 and rep["failed"]["index"] == 1
-    assert rep["walks"] == []
+    assert rep["remaining_count"] == 1 and rep["remaining_by_name"] == {"burner-mining-drill": 1}
+    assert rep["failed"]["index"] == 1 and rep["built"][0]["unit_number"] == 7
+    assert "walks" not in rep
 
 
 async def test_build_plan_no_item_reports_missing_items(tools, fake_game):
@@ -1080,11 +1081,12 @@ async def test_wait_yields_at_the_cap_continues_and_take_back(tools, fake_game, 
 
 async def test_entity_data_production_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
-    assert set(listed["entity"].input_schema["properties"]) == {"unit_number", "x", "y", "name"}
+    assert set(listed["entity"].input_schema["properties"]) == {"unit_number", "x", "y", "name",
+                                                                            "since"}
     assert set(listed["data"].input_schema["properties"]) == {"recipe", "item", "entity",
                                                               "technology"}
     assert set(listed["production"].input_schema["properties"]) == {"items", "fluids",
-                                                                    "seconds"}
+                                                                    "seconds", "since"}
     for name in ("entity", "data", "production"):
         assert listed[name].input_schema.get("required", []) == []
         assert "why" not in listed[name].input_schema["properties"]
@@ -1259,7 +1261,7 @@ async def test_observations_are_recorded_with_null_why(tools, fake_game, run):
     me = await tools.call("observe_self")
     assert me["status"] == "ok" and me["position"] == {"x": 0.0, "y": 0.0}
     found = await tools.call("scan", {"radius": 8})
-    assert [e["unit_number"] for e in found["entities"]] == [103]
+    assert [e["unit_number"] for g in found["entities"].values() for e in g["nearest"]] == [103]
     assert found["trees"] == {"count": 1, "nearest": [
         {"name": "tree-01", "position": {"x": 6, "y": 2}, "distance": 6.3}]}
     assert found["rocks"]["count"] == 0
@@ -1316,7 +1318,7 @@ def test_every_tool_is_in_the_matrix():
 async def test_every_action_happy_and_blocked(tools, fake_game, run, name):
     r = await tools.call(name, {**VALID[name], "why": f"happy {name}"})
     assert r["status"] == "finished", r
-    assert set(r) >= {"status", "reason", "report", "events", "tick"}
+    assert set(r) >= {"status", "reason", "report", "tick"}
     fake_game.set_outcome(name, "blocked", "out_of_reach", 0, {"detail": "too far"})
     r = await tools.call(name, {**VALID[name], "why": f"blocked {name}"})
     assert r["status"] == "blocked" and r["reason"] == "out_of_reach"
@@ -1372,7 +1374,7 @@ async def test_mine_names_and_counts_checked_like_the_other_tools(tools, fake_ga
 async def test_scale_observation_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["area_status"].input_schema["required"]) == {"x1", "y1", "x2", "y2"}
-    assert set(listed["power"].input_schema["properties"]) == {"unit_number"}
+    assert set(listed["power"].input_schema["properties"]) == {"unit_number", "since"}
     assert set(listed["pollution"].input_schema["properties"]) == {"radius"}
     assert listed["finished"].input_schema["required"] == ["recipe"]
     assert "tiles" not in listed  # ap_tiles is the planning tools', not Claude's
@@ -1659,7 +1661,8 @@ async def test_save_through_the_game_client(game, fake_game):
 async def test_map_schema_and_args_passed(tools, fake_game):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["map"].input_schema["properties"]) == {
-        "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource", "ore_tiles"}
+        "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource", "ore_tiles",
+        "since"}
     assert listed["map"].input_schema.get("required", []) == []
     r = await tools.call("map", {})
     assert r["status"] == "ok" and r["resources"]["patches"][0]["name"] == "iron-ore"
