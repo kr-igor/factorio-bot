@@ -12,6 +12,7 @@
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
 local crafting = require("scripts.crafting")
+local equipment = require("scripts.equipment")
 
 local observe = {}
 
@@ -96,6 +97,7 @@ function observe.self(player, character)
     inventory = inventory_of(ctl),
     cursor = cursor_of(ctl),
     crafting_queue = crafting_queue_of(ctl, alive),
+    equipment = alive and equipment.describe(character) or nil,
     -- mine: trees, rocks and resources are mined by hand only within resource_reach_distance
     -- (2.7, about from the target's edge); reach_distance (10) is for building and opening
     -- things. The game's can_reach_entity refused a tree ~3.3 tiles away while reach_distance

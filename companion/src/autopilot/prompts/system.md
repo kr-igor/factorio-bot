@@ -106,8 +106,9 @@ a tool.
   Each result carries the `tick` it was taken at.
 - **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`,
   `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
-- **Instant, like a click:** `place`, `insert`, `take`, `configure`, `set_research`,
-  `craft_cancel`.
+- **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
+  `set_research`, `craft_cancel`. `observe_self` `equipment` shows what the character wears and
+  carries (armor, guns with their ammo).
 - **Crafting:** `craft` puts crafts in your crafting queue and returns at once (`wait: true`
   runs the game until they are done instead). The queue works at your crafting speed whenever
   game time passes, during any action.

@@ -15,7 +15,7 @@ from fake_game import PASSWORD
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "craft_cancel",
              "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many",
-             "insert", "take", "service", "configure", "set_research", "wait",
+             "insert", "take", "service", "equip", "unequip", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
              "supply", "bottlenecks",
@@ -1308,6 +1308,7 @@ VALID = {
     "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
     "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
     "service": {"targets": [103], "insert": {"iron-plate": 2}},
+    "equip": {"item": "heavy-armor"}, "unequip": {"slot": "armor"},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 
@@ -1753,3 +1754,69 @@ async def test_supply_and_bottlenecks_pass_arguments_and_lists_stay_lists(tools,
     assert r["reason"] == "bad_args"
     r = await tools.call("bottlenecks", {})
     assert r["reason"] == "bad_args"
+
+
+# ------------------------------------------------------------------ equip / unequip
+
+async def test_equip_and_unequip_schemas_and_groups(tools):
+    from autopilot.tools import ACTION_TOOLS
+    assert "equip" in ACTION_TOOLS and "unequip" in ACTION_TOOLS
+    listed = {t.name: t for t in await tools.list_tools()}
+    eq = listed["equip"].input_schema
+    assert set(eq["required"]) == {"item", "why"}
+    assert set(eq["properties"]) == {"item", "count", "why"}
+    un = listed["unequip"].input_schema
+    assert set(un["required"]) == {"slot", "why"}
+    assert set(un["properties"]) == {"slot", "index", "why"}
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("equip", {"item": "heavy-armor"}),                                  # no why
+    ("equip", {"why": "w"}),
+    ("equip", {"item": "Heavy Armor", "why": "w"}),
+    ("equip", {"item": "firearm-magazine", "count": 0, "why": "w"}),
+    ("unequip", {"slot": "hat", "why": "w"}),
+    ("unequip", {"why": "w"}),
+    ("unequip", {"slot": "gun", "index": 4, "why": "w"}),
+    ("unequip", {"slot": "gun", "index": True, "why": "w"}),
+])
+async def test_equip_bad_args_never_reach_the_game(tools, fake_game, tool, args):
+    received = len(fake_game.received)
+    r = await tools.call(tool, args)
+    assert r.get("status") == "error" or r.get("reason") == "bad_args" or "error" in str(r)
+    assert len(fake_game.received) == received
+
+
+async def test_equip_and_unequip_pass_their_args_to_the_game(tools, fake_game):
+    fake_game.set_outcome("equip", "finished", None, ticks=0)
+    fake_game.set_outcome("unequip", "finished", None, ticks=0)
+    r = await tools.call("equip", {"item": "firearm-magazine", "count": 20, "why": "w"})
+    assert r["status"] == "finished"
+    await tools.call("equip", {"item": "heavy-armor", "why": "w"})
+    await tools.call("unequip", {"slot": "gun", "index": 2, "why": "w"})
+    await tools.call("unequip", {"slot": "armor", "why": "w"})
+    assert fake_game.acts == [("equip", {"item": "firearm-magazine", "count": 20}),
+                              ("equip", {"item": "heavy-armor"}),
+                              ("unequip", {"slot": "gun", "index": 2}),
+                              ("unequip", {"slot": "armor"})]
+
+
+async def test_observe_self_equipment_empty_tables_become_lists_and_nulls():
+    from autopilot import game as game_mod
+
+    g = object.__new__(game_mod.GameClient)
+
+    async def call(self, name, args):
+        return {"crafting_queue": {}, "equipment": {"guns": {}}}
+
+    g._call = call.__get__(g)
+    r = await g.observe_self()
+    assert r["equipment"] == {"guns": [], "armor": None}
+
+    async def call2(self, name, args):
+        return {"crafting_queue": {}, "equipment": {"armor": {"name": "heavy-armor"},
+                                                    "guns": [{"index": 1, "name": "pistol"}]}}
+
+    g._call = call2.__get__(g)
+    r = await g.observe_self()
+    assert r["equipment"]["guns"] == [{"index": 1, "name": "pistol", "ammo": None}]

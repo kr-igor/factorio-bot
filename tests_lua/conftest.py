@@ -44,7 +44,8 @@ defines = {
                     no_minable_resources = 21, missing_science_packs = 25,
                     waiting_for_source_items = 30, full_output = 32,
                     waiting_for_space_in_destination = 38, no_ammo = 57, no_fuel = 59 },
-  inventory = { character_corpse = 1 },
+  inventory = { character_corpse = 1, character_armor = 3, character_guns = 4,
+                character_ammo = 5 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },
@@ -518,7 +519,65 @@ function world.new_inventory()
     for n, c in pairs(inv.items) do out[#out + 1] = { name = n, count = c, quality = "normal" } end
     return out
   end
+  -- an empty stack of the main inventory a transfer_stack can fill (nil when none is free)
+  inv.find_empty_stack = function(name)
+    if inv.count_empty_stacks() < 1 then return nil end
+    local es = { valid_for_read = false, _inv = inv }
+    es.transfer_stack = function(src)
+      if not src.valid_for_read then return false end
+      local name, n = src.name, src.count
+      src.clear()
+      inv.insert({ name = name, count = n })
+      return true
+    end
+    return es
+  end
   return inv
+end
+
+-- The character's armor / gun / ammo slots: arrays of stacks with the stack calls a click uses.
+-- A source given to transfer_stack / swap_stack is a slot stack or a find_item_stack view of the
+-- main inventory (one stack's worth of one name).
+function world.new_slots(n)
+  local slots = setmetatable({}, { __len = function() return n end })
+  for i = 1, n do
+    local s = { valid_for_read = false, name = nil, count = 0 }
+    s.set_stack = function(spec)
+      if spec == nil or (spec.count or 1) < 1 then
+        s.valid_for_read, s.name, s.count = false, nil, 0
+      else
+        s.valid_for_read, s.name, s.count = true, spec.name, spec.count or 1
+      end
+      return true
+    end
+    s.clear = function() s.set_stack(nil) end
+    local function take_from(src)
+      local name, count = src.name, src.count
+      if src._inv then src._inv.remove({ name = name, count = count }) else src.clear() end
+      return name, count
+    end
+    s.transfer_stack = function(src)
+      if not src.valid_for_read then return true end
+      if s.valid_for_read and s.name ~= src.name then return false end
+      local name, count = take_from(src)
+      s.set_stack({ name = name, count = (s.valid_for_read and s.count or 0) + count })
+      return true
+    end
+    s.swap_stack = function(other)
+      local oname, ocount = other.name, other.count
+      local mname, mcount = s.name, s.count
+      if other._inv then
+        other._inv.remove({ name = oname, count = ocount })
+        if mname then other._inv.insert({ name = mname, count = mcount }) end
+      else
+        other.set_stack(mname and { name = mname, count = mcount } or nil)
+      end
+      s.set_stack({ name = oname, count = ocount })
+      return true
+    end
+    slots[i] = s
+  end
+  return slots
 end
 
 -- dirs: defines.direction value (16 directions) -> unit vector
@@ -909,6 +968,10 @@ function world.new_character(x, y)
   local inv = world.new_inventory()
   raw.inventory = inv
   raw.get_main_inventory = function() return inv end
+  raw.slots = { [defines.inventory.character_armor] = world.new_slots(1),
+                [defines.inventory.character_guns] = world.new_slots(3),
+                [defines.inventory.character_ammo] = world.new_slots(3) }
+  raw.get_inventory = function(id) return raw.slots[id] end
   raw.prototype.crafting_categories = { crafting = true }
   world.attach_crafting(raw)
   raw.get_item_count = function(name) return inv.get_item_count(name) end
@@ -1386,6 +1449,24 @@ for name, size in pairs({ ["iron-plate"] = 100, ["iron-ore"] = 50, coal = 50, wo
   it.stack_size = size
   prototypes.item[name] = it
 end
+-- armor, guns and ammunition (types and categories as on 2.1.25)
+for name, spec in pairs({
+  ["heavy-armor"] = { type = "armor", stack_size = 1 },
+  ["light-armor"] = { type = "armor", stack_size = 1 },
+  pistol = { type = "gun", stack_size = 5, attack_parameters = { ammo_categories = { "bullet" } } },
+  ["submachine-gun"] = { type = "gun", stack_size = 5,
+                         attack_parameters = { ammo_categories = { "bullet" } } },
+  shotgun = { type = "gun", stack_size = 5,
+              attack_parameters = { ammo_categories = { "shotgun-shell" } } },
+  ["piercing-rounds-magazine"] = { type = "ammo", stack_size = 200,
+                                   ammo_category = { name = "bullet" } },
+  ["shotgun-shell"] = { type = "ammo", stack_size = 200,
+                        ammo_category = { name = "shotgun-shell" } } }) do
+  spec.name = name
+  prototypes.item[name] = spec
+end
+prototypes.item["firearm-magazine"].type = "ammo"
+prototypes.item["firearm-magazine"].ammo_category = { name = "bullet" }
 prototypes.item.coal.fuel_value = 4000000
 prototypes.item.coal.fuel_categories = { "chemical" }
 prototypes.fluid = { water = { name = "water" } }
