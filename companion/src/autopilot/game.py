@@ -270,6 +270,48 @@ class GameClient:
         out["tick"] = self.last_tick
         return out
 
+    async def world_context(self, x1: int, y1: int, x2: int, y2: int) -> dict:
+        """What the force's own belts in [x1, x2) x [y1, y2) carry and its poles' networks
+        (ap_world_context, asked in blocks of at most TILES_SIDE tiles), merged: belts and
+        poles listed once each (by name and position), networks once per id, belts_empty
+        summed; truncated when any block was cut."""
+        out: dict[str, Any] = {"belts": [], "poles": [], "networks": [], "belts_empty": 0}
+        seen: set[tuple] = set()
+        nets: set[Any] = set()
+        cut = False
+        for by in range(y1, y2, TILES_SIDE):
+            for bx in range(x1, x2, TILES_SIDE):
+                r = await self._call(protocol.WORLD_CONTEXT, {
+                    "x1": bx, "y1": by, "x2": min(bx + TILES_SIDE, x2),
+                    "y2": min(by + TILES_SIDE, y2)})
+                cut = cut or bool(r.get("truncated"))
+                out["belts_empty"] += r.get("belts_empty") or 0
+                for key in ("belts", "poles"):
+                    for e in r.get(key) or []:
+                        if not isinstance(e, dict):
+                            continue
+                        k = (key, e.get("name"), e.get("x"), e.get("y"))
+                        if k not in seen:
+                            seen.add(k)
+                            out[key].append(e)
+                for n in r.get("networks") or []:
+                    if isinstance(n, dict) and n.get("network") not in nets:
+                        nets.add(n.get("network"))
+                        out["networks"].append(n)
+        if cut:
+            out["truncated"] = True
+        return out
+
+    async def can_place(self, args: dict) -> dict:
+        """ap_can_place {name, direction?, positions}: the game's manual placement check at
+        each position (placeable, refused, counts)."""
+        return _lists(await self._call(protocol.CAN_PLACE, args), "placeable", "refused")
+
+    async def ore_tiles(self, args: dict) -> dict:
+        """ap_ore_tiles {resource, x1, y1, x2, y2}: that resource's tiles in the charted part of
+        the area as run-length rows, with amounts."""
+        return _lists(await self._call(protocol.ORE_TILES, args), "rows", "uncharted")
+
     async def dump_prototypes(self, *, max_parts: int = 100) -> dict:
         """Every part of ap_dump {what: "prototypes"}, merged: {game_version, counts, parts,
         recipes, items, entities, technologies}, each section a {name: record} map (GameData's

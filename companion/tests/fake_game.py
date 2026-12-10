@@ -18,7 +18,11 @@ researched (a set), available_techs (ap_research's available list). ap_entity re
 ap_production `production` (name -> (produced, consumed) within the window); ap_area_status /
 ap_power / ap_pollution / ap_map the canned area_status_reply / power_reply / pollution_reply /
 map_reply (map_calls keeps ap_map's args), `dead` (a death state) makes ap_observe_self answer it, ap_tiles
-tiles_fn(area), ap_finished the `entities` with that recipe. ap_dump serves the committed
+tiles_fn(area), ap_finished the `entities` with that recipe. ap_world_context: world_context_fn(area)
+(default: the `entities` with `items` (belts) or `network` (poles) in the area, and the
+`networks` list), ap_can_place: refused[(x, y)] = {reason, with?} per snapped position, the rest
+placeable (calls kept in can_place_calls), ap_ore_tiles: the resource `entities` of that name in
+the area, as run-length rows (uncharted_chunks: chunks [cx, cy] answered as uncharted). ap_dump serves the committed
 prototype snapshot (tests/data/game-2.1.25.json) in three parts, with `researched` technologies
 researched and the recipes they unlock enabled (`dump_calls` counts the parts asked for). mine
 by x, y and name finds the entity at exactly that position: a resource tile gives `count` of its name.
@@ -172,6 +176,12 @@ class FakeGame:
                         "worms": 0},
             "buildings": {"count": 0, "types_total": 0, "types": {}}}
         self.map_calls: list[dict] = []
+        # facts for design: plan_check's world context, can_place, ore tiles
+        self.world_context_fn = None
+        self.networks: list[dict] = []
+        self.refused: dict[tuple[float, float], dict] = {}
+        self.can_place_calls: list[dict] = []
+        self.uncharted_chunks: set[tuple[int, int]] = set()
         # the character's death (tests set it): observe_self answers the death state
         self.dead: dict | None = None
         self.saves: list[str] = []  # ap_save names
@@ -1021,6 +1031,94 @@ class FakeGame:
         if not all(float(v).is_integer() for v in area.values()):
             raise _BadArgs("whole tiles")
         return {"area": area, **self.tiles_fn(area), "tick": self.tick}
+
+    def _cmd_world_context(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 64)
+        if self.world_context_fn is not None:
+            return {"area": area, **self.world_context_fn(area), "tick": self.tick}
+        belts, poles, empty = [], [], 0
+        for e in self.entities:
+            p = e.get("position") or {}
+            if not (area["x1"] <= p.get("x", 1e9) < area["x2"] and
+                    area["y1"] <= p.get("y", 1e9) < area["y2"]):
+                continue
+            if e.get("type") in ("transport-belt", "underground-belt", "splitter"):
+                if e.get("items"):
+                    belts.append({"name": e["name"], "x": p["x"], "y": p["y"],
+                                  "items": e["items"]})
+                else:
+                    empty += 1
+            elif e.get("type") == "electric-pole":
+                poles.append({"name": e["name"], "x": p["x"], "y": p["y"],
+                              "network": e.get("network")})
+        ids = {q["network"] for q in poles}
+        nets = [n for n in self.networks if n.get("network") in ids]
+        return {"area": area, "belts": belts or {}, "belts_total": len(belts),
+                "belts_empty": empty, "poles": poles or {}, "poles_total": len(poles),
+                "networks": nets or {}, "tick": self.tick}
+
+    def _cmd_can_place(self, args: dict) -> dict:
+        self._require_run()
+        self.can_place_calls.append(json.loads(json.dumps(args)))
+        name = args.get("name")
+        if not isinstance(name, str) or not name:
+            raise _BadArgs("name must be an entity name")
+        pos = args.get("positions")
+        if not isinstance(pos, list) or not 1 <= len(pos) <= 200:
+            raise _BadArgs("positions must be a list of 1 to 200 [x, y] pairs")
+        ok, refused = [], []
+        counts = {"ok": 0, "refused": 0, "uncharted": 0}
+        for xy in pos:
+            x, y = math.floor(xy[0]) + 0.5, math.floor(xy[1]) + 0.5
+            r = self.refused.get((x, y))
+            if r is None:
+                ok.append([x, y])
+                counts["ok"] += 1
+            else:
+                refused.append({"x": x, "y": y, **r})
+                counts["uncharted" if r["reason"] == "uncharted" else "refused"] += 1
+        return {"name": name, "direction": args.get("direction", "north"), "placeable": ok or {},
+                "refused": refused or {}, "counts": counts, "tick": self.tick}
+
+    def _cmd_ore_tiles(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 256)
+        res = args.get("resource")
+        rows: dict[int, list[int]] = {}
+        amounts = []
+        for e in self.entities:
+            p = e.get("position") or {}
+            if e.get("type") != "resource" or e.get("name") != res:
+                continue
+            tx, ty = math.floor(p["x"]), math.floor(p["y"])
+            if (tx // 32, ty // 32) in self.uncharted_chunks:
+                continue
+            if area["x1"] <= tx < area["x2"] and area["y1"] <= ty < area["y2"]:
+                rows.setdefault(ty, []).append(tx)
+                amounts.append(e.get("amount", 0))
+        out_rows = []
+        for y in sorted(rows):
+            r, xs = [y], sorted(rows[y])
+            start = prev = xs[0]
+            for x in xs[1:] + [None]:
+                if x is not None and x == prev + 1:
+                    prev = x
+                    continue
+                r += [start, prev - start + 1]
+                if x is not None:
+                    start = prev = x
+            out_rows.append(r)
+        n = len(amounts)
+        unch = sorted(c for c in self.uncharted_chunks
+                      if area["x1"] // 32 <= c[0] <= (area["x2"] - 1) // 32 and
+                      area["y1"] // 32 <= c[1] <= (area["y2"] - 1) // 32)
+        return {"resource": res, "area": area, "rows": out_rows or {}, "tiles": n,
+                "amount": {"total": sum(amounts), "min": min(amounts, default=0),
+                           "max": max(amounts, default=0),
+                           "mean": round(sum(amounts) / n) if n else 0},
+                "uncharted_chunks": len(unch), "uncharted": [list(c) for c in unch] or {},
+                "tick": self.tick}
 
     def _cmd_finished(self, args: dict) -> dict:
         self._require_run()

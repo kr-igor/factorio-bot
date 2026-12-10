@@ -174,6 +174,11 @@ The planning tools count, check and draw what you ask for; they never design for
 - Write your design as a plan (build_plan's format), then `plan_check` it (collisions, ore,
   inserters' targets, belts, pipes, power, fuel) and `plan_rates` it (what it makes per second
   from the inputs you name, and what limits it). Fix and check again before building.
+- Facts about the ground before you place: `can_place` tells for up to 200 positions whether an
+  entity could stand there (the green or red ghost) and what is in the way; `map` with
+  `ore_tiles` lists one resource's tiles in an area, row by row. `plan_check` with
+  `context: "world"` also reads what your belts around the plan carry and whether your poles'
+  networks have power.
 - `route` lays a belt or pipe between two points you choose, around what the map shows.
   `plan_transform` moves or turns a plan, `plan_footprint` measures it.
 - `plan_save` stores a plan by name for this game (yours only; it starts empty; `plan_list`,

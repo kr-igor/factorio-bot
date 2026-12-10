@@ -17,7 +17,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "build_plan", "pickup", "mine_area", "pickup_many",
              "insert", "take", "service", "configure", "set_research", "wait",
              "entity", "data", "production",
-             "area_status", "power", "pollution", "finished", "map",
+             "area_status", "power", "pollution", "finished", "map", "can_place",
              "continue_command", "cancel",
              "notes_read", "notes_write", "goal", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
@@ -1291,6 +1291,7 @@ VALID = {
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
+    "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
     "craft": {"recipe": "iron-gear-wheel", "count": 1},
     "craft_cancel": {"recipe": "iron-gear-wheel", "count": 1},
@@ -1658,7 +1659,7 @@ async def test_save_through_the_game_client(game, fake_game):
 async def test_map_schema_and_args_passed(tools, fake_game):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["map"].input_schema["properties"]) == {
-        "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource"}
+        "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource", "ore_tiles"}
     assert listed["map"].input_schema.get("required", []) == []
     r = await tools.call("map", {})
     assert r["status"] == "ok" and r["resources"]["patches"][0]["name"] == "iron-ore"

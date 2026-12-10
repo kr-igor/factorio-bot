@@ -196,6 +196,14 @@
 --     ticks_to_respawn, the character-corpses at the run's death places and what they hold)
 --     reads only; storage.run_deaths (where the run's character died) and storage.test_respawn
 --     (devtools' respawn emulation, test server only) are mod storage.
+--     The facts for design read only: ap_world_context (observe.world_context: the force's own
+--     belts' transport lines and its poles' electric networks, flow_last_tick; nothing of
+--     another force), ap_can_place (observe.can_place: surface.can_place_entity with
+--     build_check_type manual, a query that places nothing, asked only for positions whose
+--     ground lies wholly in charted chunks; else `uncharted` without asking; a refusal names a
+--     blocker only when sight shows it) and ap_ore_tiles (map.lua's ore_tiles:
+--     find_entities_filtered over the charted chunks of the area only, the rest counted as
+--     uncharted chunks).
 --     crafting.lua (the character's crafting queue, watched: what finished, a queue the game
 --     holds because the inventory is full, the time left at the character's speed) reads the
 --     queue and writes only mod storage (storage.craft_watch).

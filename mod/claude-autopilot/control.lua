@@ -532,6 +532,56 @@ bridge.register("ap_map", function(args)
   return map.view(force, surface, from, view)
 end)
 
+-- {resource, x1, y1, x2, y2} (whole tiles, at most 256 per side): that resource's tiles in the
+-- charted part of the area as run-length rows, with amounts (map.ore_tiles). Reads only.
+bridge.register("ap_ore_tiles", function(args)
+  local name = args.resource
+  local ok, p = pcall(function() return prototypes.entity[name] end)
+  if type(name) ~= "string" or not ok or p == nil or p.type ~= "resource" then
+    bridge.fail("bad_args", "resource must be a resource name, e.g. iron-ore")
+  end
+  local area = area_arg(args, map.MAX_ORE_SIDE, true)
+  local _, force, surface = observer()
+  return map.ore_tiles(force, surface, name, area)
+end)
+
+-- {x1, y1, x2, y2} (whole tiles, at most 64 per side): what the force's own belts there carry and
+-- its poles' networks, for plan_check's world context (observe.world_context). Reads only.
+bridge.register("ap_world_context", function(args)
+  local area = area_arg(args, observe.MAX_TILES_SIDE, true)
+  local _, force, surface = observer()
+  return observe.world_context(force, surface, area)
+end)
+
+-- {name, direction?, positions = [[x, y], ...]} (1 to 200): the game's manual placement check for
+-- that entity at each position, as the cursor's ghost shows it (observe.can_place). Reads only.
+bridge.register("ap_can_place", function(args)
+  local name = args.name
+  local ok, p = pcall(function() return prototypes.entity[name] end)
+  if type(name) ~= "string" or not ok or p == nil then
+    bridge.fail("bad_args", "name must be an entity name, e.g. electric-mining-drill")
+  end
+  local dir_name = args.direction or "north"
+  local dirs = {north = true, east = true, south = true, west = true}
+  if type(dir_name) ~= "string" or not dirs[dir_name] then
+    bridge.fail("bad_args", "direction must be north, east, south or west")
+  end
+  local positions = args.positions
+  if type(positions) ~= "table" or #positions < 1 or #positions > observe.MAX_CAN_PLACE then
+    bridge.fail("bad_args", "positions must be a list of 1 to " .. observe.MAX_CAN_PLACE ..
+                " [x, y] pairs")
+  end
+  local list = {}
+  for i, xy in ipairs(positions) do
+    if type(xy) ~= "table" or not targets.finite(xy[1]) or not targets.finite(xy[2]) then
+      bridge.fail("bad_args", "positions[" .. i .. "] must be [x, y] (numbers)")
+    end
+    list[i] = {x = xy[1], y = xy[2]}
+  end
+  local _, force, surface = observer()
+  return observe.can_place(force, surface, name, defines.direction[dir_name], dir_name, list)
+end)
+
 -- {name}: save the game as `name` (checkpoint.lua: an "autopilot-" name, a multiplayer game
 -- only). Needs no run: the companion saves at run end too.
 bridge.register("ap_save", function(args)

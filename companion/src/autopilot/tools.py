@@ -60,7 +60,7 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "pickup", "pickup_many", "insert", "take", "service",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
-                     "area_status", "power", "pollution", "finished", "map")
+                     "area_status", "power", "pollution", "finished", "map", "can_place")
 NOTE_TOOLS = ("notes_read", "notes_write", "goal")
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
@@ -78,6 +78,7 @@ MAX_TILE_COPIES = 50
 MAX_RATE_INPUTS = 40  # plan_rates / plan_check: input entries
 MAX_INPUT_RATE = 10000.0  # items per second
 CHECK_MARGIN = 10  # plan_check: tiles of world fetched around the plan (pole reach 9, pickups)
+CONTEXT_MARGIN = 30  # plan_check context world: tiles read around the plan (a big pole's wires)
 MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 5 ap_tiles blocks)
 RESULT_BYTES = 8000  # a planning result's JSON is kept under this
 ROTATIONS_DEG = (0, 90, 180, 270)
@@ -109,6 +110,9 @@ MAX_POLLUTION_RADIUS = 2048
 MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
 MAX_MAP_PAGE = 10000
+MAX_ORE_SIDE = 256  # map ore_tiles: an area's tiles per side (the mod's cap)
+MAX_CAN_PLACE = 200  # can_place: positions per call (the mod's cap)
+CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
@@ -545,6 +549,7 @@ class FactorioServer(MCPServer):
             "entity": self._entity, "data": self._data, "production": self._production,
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
+            "can_place": self._can_place,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "goal": self._goal,
@@ -1094,6 +1099,8 @@ class FactorioServer(MCPServer):
         return self._ok(await self.game.pollution(radius))
 
     async def _map(self, args: dict) -> dict:
+        if _given(args, "ore_tiles"):
+            return await self._ore_tiles(args)
         game_args: dict[str, Any] = {}
         corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
         if corners:
@@ -1136,6 +1143,59 @@ class FactorioServer(MCPServer):
                                f"\"iron-ore\", got {res!r}")
             game_args["resource"] = res
         return self._ok(await self.game.map(game_args))
+
+    async def _ore_tiles(self, args: dict) -> dict:
+        """map {ore_tiles: {resource, x1, y1, x2, y2}}: one resource's tiles in a charted area
+        (ap_ore_tiles), alone: no other argument of map goes with it."""
+        others = sorted(k for k in args if k != "ore_tiles" and args[k] is not None)
+        if others:
+            raise ArgError("bad_args", f"ore_tiles goes alone (not with {', '.join(others)}): "
+                           "put the area inside it")
+        o = args["ore_tiles"]
+        keys = {"resource", "x1", "y1", "x2", "y2"}
+        if not isinstance(o, dict) or set(o) != keys:
+            raise ArgError("bad_args", f"ore_tiles must be {{resource, x1, y1, x2, y2}} (a "
+                           f"resource name and an area in whole tiles), got {o!r}")
+        res = o["resource"]
+        if not isinstance(res, str) or not PROTOTYPE_NAME_RE.match(res):
+            raise ArgError("bad_args", f"ore_tiles.resource must be a resource name like "
+                           f"\"iron-ore\", got {res!r}")
+        area = {}
+        for k in ("x1", "y1", "x2", "y2"):
+            v = o[k]
+            if not _is_number(v) or not float(v).is_integer():
+                raise ArgError("bad_args", f"ore_tiles.{k} must be a whole number (a tile "
+                               f"edge), got {v!r}")
+            area[k] = int(v)
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "ore_tiles: x2 must be greater than x1 and y2 greater "
+                           "than y1")
+        if area["x2"] - area["x1"] > MAX_ORE_SIDE or area["y2"] - area["y1"] > MAX_ORE_SIDE:
+            raise ArgError("bad_args", f"ore_tiles: the area is at most {MAX_ORE_SIDE} tiles "
+                           "per side: ask for it in parts")
+        return self._ok(await self.game.ore_tiles({"resource": res, **area}))
+
+    async def _can_place(self, args: dict) -> dict:
+        name = args.get("name")
+        if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+            raise ArgError("bad_args", f"name must be an entity name like "
+                           f"\"electric-mining-drill\", got {name!r}")
+        game_args: dict[str, Any] = {"name": name}
+        if _given(args, "direction"):
+            if args["direction"] not in DIRECTIONS:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                               f"got {args['direction']!r}")
+            game_args["direction"] = args["direction"]
+        pos = args.get("positions")
+        if not isinstance(pos, list) or not 1 <= len(pos) <= MAX_CAN_PLACE:
+            raise ArgError("bad_args", f"positions must be a list of 1 to {MAX_CAN_PLACE} [x, y] "
+                           f"pairs, got {pos!r}"[:300])
+        for i, xy in enumerate(pos, 1):
+            if not isinstance(xy, list) or len(xy) != 2 or not all(_is_number(v) for v in xy):
+                raise ArgError("bad_args", f"positions[{i}] must be [x, y] (two numbers), got "
+                               f"{xy!r}")
+        game_args["positions"] = pos
+        return self._ok(await self.game.can_place(game_args))
 
     async def _with_death(self, result: dict) -> dict:
         """An action ended because the character died: add the death state (observe_self while
@@ -1808,6 +1868,10 @@ class FactorioServer(MCPServer):
     async def _plan_check(self, args: dict) -> dict:
         plan, _ = self._plan_source(args)
         inputs = self._inputs_arg(args)
+        context = args.get("context")
+        if context is not None and context not in CHECK_CONTEXTS:
+            raise ArgError("bad_args", f"context must be \"world\" (or left out), got "
+                           f"{context!r}")
         tiled = None
         if _given(args, "tiled"):
             t = args["tiled"]
@@ -1829,6 +1893,12 @@ class FactorioServer(MCPServer):
         if box is None:
             raise ArgError("bad_args", "plan has no entities")
         world = await self._world_box(box)
+        if context == "world":  # the ground's area, widened for poles' wires where it can be
+            a, m = world["area"], CONTEXT_MARGIN - CHECK_MARGIN
+            c = (a["x1"] - m, a["y1"] - m, a["x2"] + m, a["y2"] + m)
+            if c[2] - c[0] > MAX_CHECK_SIDE or c[3] - c[1] > MAX_CHECK_SIDE:
+                c = (a["x1"], a["y1"], a["x2"], a["y2"])
+            world["context"] = await self.game.world_context(*c)
         try:
             if tiled:
                 result = validate.validate_tiling(gd, plan, *tiled, world=world, inputs=inputs)
@@ -1836,7 +1906,7 @@ class FactorioServer(MCPServer):
                 result = validate.validate(gd, plan, world, inputs)
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
-        if world.get("truncated"):
+        if world.get("truncated") or (world.get("context") or {}).get("truncated"):
             result["stats"]["world_truncated"] = True
         return {"status": "ok", **_fit(result)}
 
@@ -2946,6 +3016,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Page of the lists (20 per page, nearest first; default 1).")] = None,
         resource: Annotated[str | None, Field(
             description="Only this resource's patches, e.g. iron-ore.")] = None,
+        ore_tiles: Annotated[dict[str, Any] | None, Field(
+            description="{resource, x1, y1, x2, y2}: instead of the patches, every tile of "
+                        "that resource in the area (whole tiles, at most 256 per side), as the "
+                        "ore overlay shows it. Goes alone, without the other arguments.")] = None,
     ) -> str:
         """Your map, as the map screen shows it: only chunks your force has charted, never
         unknown land; no game time passes. Distances are from you to the centre.
@@ -2958,11 +3032,38 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         - buildings: your own buildings {count, bbox, types (count per entity type)}.
         - charted: {chunks, chunk_bbox, tile_bbox} of everything charted (chunks are 32 tiles);
           with an area or radius also covered (charted chunks in it) and uncharted_chunks (in
-          it, not charted: unknown land, not empty land)."""
+          it, not charted: unknown land, not empty land).
+        With ore_tiles: rows [[y, x, w, x, w, ...], ...] (per tile row y, the runs of ore tiles,
+        each starting at x and w tiles long), tiles, amount {total, min, max, mean per tile},
+        charted_chunks, uncharted_chunks and uncharted [[cx, cy], ...] (chunks of the area not
+        charted: unknown, not empty; their ore is neither listed nor counted). A long answer
+        lists the first rows only: truncated, rows_listed, rows_total and next_y1 (ask again
+        with y1 = next_y1); the totals are always over the whole area."""
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "x": x, "y": y,
-                "types": types, "page": page, "resource": resource}
+                "types": types, "page": page, "resource": resource, "ore_tiles": ore_tiles}
         return dumps(await server.dispatch("map", {k: v for k, v in args.items()
                                                    if v is not None}))
+
+    async def can_place(
+        name: Annotated[str, Field(description="An entity name, e.g. electric-mining-drill.")],
+        positions: Annotated[list[list[float]], Field(
+            description="1 to 200 positions [x, y] to test.")],
+        direction: Annotated[str | None, Field(
+            description="north, east, south or west (default north).")] = None,
+    ) -> str:
+        """Could this entity stand at each position, by the game's own placement check (the
+        green or red ghost a player sees while placing)? Reach and your inventory are not
+        counted; no game time passes, nothing is built. Each position is snapped as the game
+        snaps it. placeable: the snapped positions [x, y] that can be built. refused: [{x, y,
+        reason, with?, at?}]: reason collides_with_entity (a building or the character: with
+        its name, at its position), collides_with_world (a tree, rock or cliff: with its name;
+        or water: with "water"), needs_ore (a drill with no ore in its mining area),
+        needs_shore (an offshore pump not at the water's edge facing the water), cannot_place
+        (another reason), uncharted (its ground touches land your map doesn't show: not
+        checked). counts {ok, refused, uncharted}."""
+        args = {"name": name, "positions": positions, "direction": direction}
+        return dumps(await server.dispatch("can_place", {k: v for k, v in args.items()
+                                                         if v is not None}))
 
     async def finished(
         recipe: Annotated[str, Field(description="A recipe name, e.g. "
@@ -3136,6 +3237,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="{dx, dy}: also check two copies, the second moved dx, dy whole tiles, "
                         "and the seam between them.")] = None,
         inputs: Inputs = None,
+        context: Annotated[str | None, Field(
+            description="\"world\": also read what your buildings around the plan carry "
+                        "and how their networks are powered (see below). Default: not "
+                        "read.")] = None,
     ) -> str:
         """Check your plan before building it; no game time passes, nothing is built. Reads
         the ground around the plan that your map shows (water, ore, trees, rocks, cliffs, what
@@ -3152,8 +3257,18 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         player's rule; what a belt carries is traced from drills, machines and your inputs:
         a belt fed from outside the plan or a chest without inputs is unknown, a warning).
         With tiled: the same for two copies, plus the seam (trunk belts lining up, poles
-        within reach). It reports problems; the design is yours."""
-        args = {"plan": plan, "plan_name": plan_name, "tiled": tiled, "inputs": inputs}
+        within reach). Your buildings already standing within 10 tiles of the plan always
+        count: their poles' supply areas and wires, their belts and chests as inserters'
+        targets. With context "world" the check also reads, within 30 tiles, your poles (for
+        wires), what is on your belts now and whether your poles' networks have power now
+        (production or stored energy): an
+        inserter of the plan taking from your belt sees its items, your belt running into
+        the plan's belt carries its items in, and your poles count as a power source only
+        when their network has power (world_network_unpowered warns otherwise). Then
+        no_power names the nearest pole and burner_not_fed the nearest belt of yours carrying
+        a fuel it burns. It reports problems; the design is yours."""
+        args = {"plan": plan, "plan_name": plan_name, "tiled": tiled, "inputs": inputs,
+                "context": context}
         return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -3289,7 +3404,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, map, calc_rates, calc_research, where, plan_transform,
+            pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, craft_cancel,
             place,

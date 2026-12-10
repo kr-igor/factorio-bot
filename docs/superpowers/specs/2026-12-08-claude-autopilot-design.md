@@ -284,7 +284,8 @@ without ammo, a player typing the mod's commands in chat).
 **Claude sees only what its map shows** (2026-12-08). A player knows the world only through the
 chunks its force has charted (the map, including the screen around the character) and its own
 buildings. Every observation that reveals world content other than the force's own buildings
-(scan, tiles, entity, pollution and its spawners, the pollution_at_spawner event) keeps only what
+(scan, tiles, entity, pollution and its spawners, the pollution_at_spawner event, can_place,
+map's ore tiles) keeps only what
 stands in chunks the run's force has charted (`force.is_chunk_charted`), and reports what it left
 out only as a count of uncharted chunks (tiles also says which chunks: where the map is black,
 never what is there); an entity the force can't see gets the same answer as no entity. The
