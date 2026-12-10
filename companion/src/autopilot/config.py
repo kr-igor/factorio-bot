@@ -94,6 +94,18 @@ def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
     return value
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort(value):
+    """AUTOPILOT_EFFORT: one of EFFORTS, or unset/empty for Claude Code's default."""
+    if not value:
+        return None
+    if value not in EFFORTS:
+        raise ValueError(f"AUTOPILOT_EFFORT must be one of {', '.join(EFFORTS)}, got {value!r}")
+    return value
+
+
 @dataclass
 class Settings:
     rcon_host: str = "127.0.0.1"
@@ -116,6 +128,9 @@ class Settings:
     # Claude Code's auto-compact window in tokens (--autocompact; its minimum is 100000).
     # Compacting near this size instead of 300k+ halves what every API call re-reads. 0: Claude Code's own.
     autocompact_tokens: int = 150_000
+    # Claude Code's --effort (low, medium, high, xhigh, max); None: its default
+    # (AUTOPILOT_EFFORT).
+    effort: str | None = None
     # Long runs: caps (None: off) and checkpoint saves.
     max_wall_s: float | None = None
     max_tool_calls: int | None = None
@@ -164,6 +179,7 @@ class Settings:
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
             "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "150000")),
+            "effort": _effort(env.get("AUTOPILOT_EFFORT")),
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),
             "max_tool_calls": _positive(env, "AUTOPILOT_MAX_TOOL_CALLS", int),
             "max_game_ticks": _positive(env, "AUTOPILOT_MAX_GAME_TICKS", int),

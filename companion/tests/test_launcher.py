@@ -146,3 +146,15 @@ def test_autocompact_window_is_passed(tmp_path):
     argv = claude_argv(make_settings(tmp_path, autocompact_tokens=0), tmp_path / "m.json",
                        tmp_path / "s.md", "x", None)
     assert "--autocompact" not in argv
+
+
+def test_effort_is_passed_when_set(tmp_path):
+    import pytest as _pytest
+    from autopilot.config import Settings
+    assert Settings.from_env({}).effort is None
+    s = Settings.from_env({"AUTOPILOT_EFFORT": "medium"})
+    assert s.effort == "medium"
+    argv = launcher.claude_argv(s, tmp_path / "mcp.json", tmp_path / "p.md", "obj", None, None)
+    assert argv[argv.index("--effort") + 1] == "medium"
+    with _pytest.raises(ValueError):
+        Settings.from_env({"AUTOPILOT_EFFORT": "huge"})

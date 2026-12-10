@@ -175,7 +175,9 @@ def is_honest_blocker(reason: str) -> bool:
 SAFEGUARD_FLAG = "safeguards flagged"
 
 CONTINUE_TEXT = ("You ended your turn without OBJECTIVE COMPLETE or GIVING UP, so the run goes on: "
-                 "the objective is not verified yet. Continue with the next step toward it.")
+                 "the objective is not verified yet. Continue with the next step toward it. No "
+                 "progress report is needed: every reply calls a tool until one of those two "
+                 "replies.")
 
 
 def continue_text(objective: str) -> str:
@@ -246,6 +248,8 @@ def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: P
             "--system-prompt-file", str(system_prompt_path)]
     if settings.claude_model:
         argv += ["--model", settings.claude_model]
+    if settings.effort:
+        argv += ["--effort", settings.effort]
     if settings.autocompact_tokens:
         argv += ["--autocompact", str(max(100_000, settings.autocompact_tokens))]
     if resume_session:

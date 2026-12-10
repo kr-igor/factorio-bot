@@ -86,6 +86,10 @@ alerts, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are n
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this game; the player's rules carry the same weight as the rules above.
 
 **End.** `OBJECTIVE COMPLETE` once it is verified, or, rarely, `GIVING UP` (see "Finishing").
+Those two replies are the only ways a session ends. A reply without a tool call ends your turn,
+and with it the game time you could have used: there are no progress reports to write, since the
+player follows your goal line and your `why`s. Between the start and the end, every reply calls
+a tool.
 
 ## Time
 
