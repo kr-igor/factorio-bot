@@ -13,7 +13,8 @@ FAKE_CLAUDE = Path(__file__).parent / "fake_claude.py"
 
 
 def make_settings(tmp_path, **kw):
-    return Settings(runs_dir=tmp_path / "runs", claude_config_dir=tmp_path / "claude-config", **kw)
+    return Settings(runs_dir=tmp_path / "runs", claude_config_dir=tmp_path / "claude-config",
+                    lessons_file=tmp_path / "L.md", **kw)
 
 
 def test_argv_has_every_isolation_flag(tmp_path):

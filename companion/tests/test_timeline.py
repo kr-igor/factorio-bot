@@ -32,7 +32,7 @@ def test_kinds_are_the_planned_set():
                           "claude_init", "run_resume", "plan_saved", "plan_deleted",
                           "checkpoint", "notes_snapshot", "summary", "compaction", "isolation",
                           "objective_check", "script_saved", "script_deleted", "goal", "perf",
-                          "give_up_review", "decision", "continue"}
+                          "give_up_review", "decision", "continue", "lesson"}
 
 
 def test_ts_field_cannot_be_overridden(tmp_path):

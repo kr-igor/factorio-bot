@@ -227,8 +227,10 @@ def claude_command(settings: Settings) -> list[str]:
 
 def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: Path,
                 objective: str, resume_session: str | None,
-                resume_text: str | None = None) -> list[str]:
-    prompt = (resume_text or RESUME_PROMPT) if resume_session else first_prompt(objective)
+                resume_text: str | None = None, extra: str = "") -> list[str]:
+    """`extra`: the rules and this game's adjustments (lessons.prompt_section), appended to the
+    first or resume prompt."""
+    prompt = ((resume_text or RESUME_PROMPT) if resume_session else first_prompt(objective)) + extra
     argv = [*claude_command(settings), "-p", prompt,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", str(mcp_config_path),

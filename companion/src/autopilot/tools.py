@@ -43,7 +43,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import perf, protocol, shaping
+from autopilot import lessons, perf, protocol, shaping
 from autopilot.config import Settings
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
@@ -64,7 +64,7 @@ OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "prod
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 
-NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide")
+NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide", "lesson")
 NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
 DECIDE_TEXT_MAX = 500
@@ -568,7 +568,7 @@ class FactorioServer(MCPServer):
             "can_place": self._can_place,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
-            "goal": self._goal, "decide": self._decide,
+            "goal": self._goal, "decide": self._decide, "lesson": self._lesson,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
@@ -2384,6 +2384,15 @@ class FactorioServer(MCPServer):
         self.run_record.notes_write(text)
         return {"status": "ok", "chars": len(text), "bytes": size}
 
+    async def _lesson(self, args: dict) -> dict:
+        try:
+            entry = lessons.append(self.run_record.adjustments_path, args.get("text"),
+                                   args.get("evidence"), source="claude")
+        except lessons.LessonError as e:
+            raise ArgError(e.code, e.message) from None
+        self.run_record.timeline.record("lesson", lesson_kind=entry["kind"], **{k: v for k, v in entry.items() if k != "kind"})
+        return {"status": "ok", "recorded": True}
+
     async def _decide(self, args: dict) -> dict:
         options = args.get("options")
         if (not isinstance(options, list) or not 1 <= len(options) <= DECIDE_OPTIONS_MAX
@@ -3248,6 +3257,18 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch(
             "decide", {"options": options, "chosen": chosen, "why": why}))
 
+    async def lesson(
+        text: Annotated[str, Field(description="The fact, at most 300 characters.")],
+        evidence: Annotated[dict, Field(
+            description="{tool, tick?, result_quote}: the tool whose result showed it, the game "
+                        "tick, and a short quote of the result (at most 300 characters).")]) -> str:
+        """Record a lesson in this game's adjustments (kept per game, read back to you at every
+        session start): a fact about how the game or the tools behave, found in play with
+        evidence (e.g. "standing on a belt moves the character"). Never a conclusion about a map,
+        its resources or an objective: those go stale (state of this game goes in the notebook).
+        No game time. An exact duplicate is refused; at most 200 entries."""
+        return dumps(await server.dispatch("lesson", {"text": text, "evidence": evidence}))
+
     async def goal(text: Annotated[str, Field(
             description=f"One sentence, at most {GOAL_MAX} characters.")]) -> str:
         """Set your current short-term goal, shown to the player on their Autopilot panel
@@ -3527,7 +3548,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             place_line, build_plan, pickup, pickup_many,
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,
-            notes_read, notes_write, goal, decide]
+            notes_read, notes_write, goal, decide, lesson]
 
 
 def _script_limits() -> str:

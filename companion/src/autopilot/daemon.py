@@ -82,7 +82,7 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import judge, launcher, longrun, perf, protocol
+from autopilot import judge, launcher, lessons, longrun, perf, protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -536,7 +536,10 @@ class Daemon:
             resume_text = launcher.resume_prompt(**{k: (resume_from or {}).get(k) for k in
                                                     ("reason", "cap", "checkpoint", "check", "text")})
             argv = launcher.claude_argv(s, config_path, prompt_path, run.objective,
-                                        resume_session, resume_text)
+                                        resume_session, resume_text,
+                                        lessons.prompt_section(
+                                            s.lessons_file or lessons.repo_file(),
+                                            run.adjustments_path))
             a.claude = await launcher.ClaudeProcess.start(
                 argv, launcher.claude_env(s), cwd, run.dir / TRANSCRIPT_FILE,
                 stderr_path=run.dir / STDERR_FILE,
