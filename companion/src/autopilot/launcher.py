@@ -146,7 +146,9 @@ def resume_prompt(reason: str | None = None, cap: dict | None = None,
 
 # ---- the give-up review (daemon.py): what the companion says when Claude replies "GIVING UP".
 GIVE_UP_REVIEW = ("Your reason names work you can still do. A far patch, an outpost by belt or "
-                  "rail, research, or fixing a supply is work, not a reason to stop. Continue, "
+                  "rail, research, or fixing a supply is work, not a reason to stop. There is no "
+                  "effort budget: hours of building across many sessions is the expected path. "
+                  "Continue, "
                   "or if the game itself makes the objective impossible, give the measurement "
                   "that proves it.")
 # Reasons that are honest blockers: no review, the give-up is accepted at once (matched on the

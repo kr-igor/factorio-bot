@@ -378,6 +378,9 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
   adjustments; they are read back to you at every session start, together with the player's
   rules for every game.** The state of this game goes in the notebook.
 - **After a context compaction or a restart:** `notes_read` first, then observe, then go on.
+- **There is no effort budget.** Objectives are meant to take many hours and many sessions;
+  your notebook carries the work from one session to the next. The size of the remaining work is
+  never a reason to stop: only the caps end a run, and the player starts the next one.
 - **Caps** on wall time, calls and game time may apply. The game is saved at checkpoints by
   itself. A `cap_reached` result means stop.
 
