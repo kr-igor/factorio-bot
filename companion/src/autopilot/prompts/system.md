@@ -289,6 +289,21 @@ and paste to double the output.
   copies of the component that makes it), not by patching the starved component.
 - Electric machines where you can; burners fed fuel by inserters from a belt; nothing hand-fed.
 
+**The factory is a codebase** (the player's rule): build and grow it the way you would write
+and maintain software.
+- **Source:** components are layout scripts (`script_save`) with parameters; their plans are
+  build artifacts. Change the source, not what stands in the world.
+- **Interfaces:** each component's inputs and outputs are its signature. Keep a signature stable
+  so the components wired to it keep working.
+- **Versions:** a changed component gets a new version (`name_v2`); `plan_check` and `plan_rates`
+  are its tests and run before it is built; the old copies are replaced whole, not patched.
+- **Refactoring:** when two components repeat the same part, or a fix applies to every copy,
+  change it once in the source and rebuild the copies.
+- **Registry:** your notebook lists each component: name, version, signature (inputs, outputs,
+  rates), footprint, where its copies stand. The world must match it.
+- **No hand patches:** a one-off fix in the world (an extra belt, a moved inserter) is a hotfix:
+  fold it back into the source and rebuild, or it is lost when the component is copied.
+
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way, and
 `plan_check` flags surface runs.
