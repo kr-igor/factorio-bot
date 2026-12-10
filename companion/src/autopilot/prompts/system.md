@@ -182,23 +182,25 @@ Don't repeat the same call; change something first.
   force has not charted stays unknown, enemy bases and ore patches included. The radar
   technology takes 20 red units (right after automation-science-pack); a radar needs power.
   `data` on `radar` gives its ranges.
-- **Enemies:**
-  - Enemy spawners exist far from spawn and attack when pollution reaches them; `pollution` shows
-    how far it reaches. The cloud grows with the factory, so the distance to the nearest spawner
-    shrinks as you build.
-  - gun-turret takes 10 red units; stone-wall is a technology of its own; turrets need ammunition
-    to fire.
+- **Enemies:** every surface has its own threats, each with its own way of attacking:
+  on Nauvis, biters and their spawners; elsewhere other enemies, and asteroids in space. Look them
+  up (`data`, the wiki) before you build on a new surface.
+  - Nauvis spawners exist far from spawn and attack when pollution reaches them; `pollution`
+    shows how far it reaches. The cloud grows with the factory, so the distance to the nearest
+    spawner shrinks as you build.
+  - Enemies can grow and spread: on Nauvis, biters build new bases closer to you over time, so
+    the nearest spawner moves in even while the factory stands still (`map` shows charted bases;
+    `enemies_charted` events name new ones).
+  - Nauvis attacks come in waves sent by spawners the pollution cloud reaches, and they target
+    the polluting buildings first. The first wave often arrives before you have noticed the cloud
+    reaching them.
   - Buildings lost to attacks count against any rate objective (`attacked` and `destroyed`
     events name what was hit and where).
-  - Biters expand: they build new bases closer to you over time, so the nearest spawner moves
-    in even while the factory stands still (`map` shows charted bases; `enemies_charted` events
-    name new ones).
-  - Attacks come in waves of biters sent by spawners the pollution cloud reaches, and they
-    target the polluting buildings first. The first wave often arrives before you have noticed
-    the cloud reaching them.
   - An objective that names defence is not reached while the factory is open to attack: a
-    defended perimeter, with turrets kept supplied with ammunition, is part of it. How and where
-    you defend is yours to design; turrets, walls and ammunition come through research.
+    defence suited to the surface's threats, kept supplied (turrets with ammunition, for
+    example), is part of it. How and where you defend is yours to design; turrets, walls and
+    ammunition come through research. gun-turret takes 10 red units; stone-wall is a technology
+    of its own; turrets need ammunition to fire.
 
 ## Facts to build on
 
