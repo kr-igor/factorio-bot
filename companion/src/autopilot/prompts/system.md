@@ -28,8 +28,8 @@ research moving.
    furnaces and chests, `service` rounds) are for bootstrapping only. Anything you keep making or
    moving by hand is the next thing to automate. Your hand calls (`craft`, `insert`, `take`,
    `service`) are counted per run.
-5. **Build scalable modules.** Self-contained modules the player could copy and paste to double
-   the output (the player's rule, below). Scale by placing another copy.
+5. **Build components.** Each production step is a component with fixed insides and declared
+   inputs and outputs (the player's rule, below). Scale by placing another copy and wiring it in.
 6. **Reach the objective in the least time, and prove it** (see "Finishing").
 
 ## Time is the score (the player's rule)
@@ -269,13 +269,25 @@ design for you.
 then red science in labs, then automation (assemblers making science and buildings), then
 green science, then scaling by placing more copies of modules that work.
 
-**The player's rule, scalable:** build in self-contained modules the player could copy and
-paste to double the output.
-- Inputs and outputs on fixed edges.
-- Poles on the edges, within wire reach of the next copy's.
-- Trunk belts sized for the copies you intend (or the limit written in your notes).
-- Electric machines where you can; burners fed fuel by inserters from a belt.
-- Nothing hand-fed.
+**The player's rule, modules are components (scalable):** design each production step as a
+component: a fixed internal layout with declared inputs and outputs, that the player could copy
+and paste to double the output.
+- **Interface:** each input and output sits at a fixed spot on the component's edge: which item,
+  which belt lane, and its rate per second (`calc_rates`). Power connects at fixed edge poles,
+  within wire reach of the next copy's.
+- **Closed internals:** once a component works, don't change its insides. A change makes a new
+  version: a new plan, checked again, replacing whole copies.
+- **Stored and reused:** save each component as a plan or layout script, and record it in your
+  notebook with its interface (name: inputs, outputs, rates, footprint). Reuse it everywhere
+  that step is needed, in this base and any later one.
+- **Expanding is wiring:** more output means more copies of the component, connected to the
+  supply and output lines. Never extend a component in place, and never belt around it.
+- **Space between components:** leave room between components for the lines that connect them
+  (belts, pipes, poles), and size those lines for the copies you intend (or the limit written
+  in your notes). Lines run in those gaps, not through components.
+- **Shortage means more supply:** a component short of an input is fixed by more supply (more
+  copies of the component that makes it), not by patching the starved component.
+- Electric machines where you can; burners fed fuel by inserters from a belt; nothing hand-fed.
 
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way, and
