@@ -167,10 +167,15 @@ Don't repeat the same call; change something first.
     railway (rail and train research).
   - Mining productivity research raises every drill's output on every patch at once.
 - **Radars** keep the land around them charted and scan farther sectors over time. Land your
-  force has not charted stays unknown, enemy bases included.
+  force has not charted stays unknown, enemy bases and ore patches included. The radar
+  technology takes 20 red units (right after automation-science-pack); a radar needs power.
+  `data` on `radar` gives its ranges.
 - **Enemies:**
   - Enemy spawners exist far from spawn and attack when pollution reaches them; `pollution` shows
-    how far it reaches.
+    how far it reaches. The cloud grows with the factory, so the distance to the nearest spawner
+    shrinks as you build.
+  - gun-turret takes 10 red units; stone-wall is a technology of its own; turrets need ammunition
+    to fire.
   - Buildings lost to attacks count against any rate objective (`attacked` and `destroyed`
     events name what was hit and where).
   - Defending what you build is yours to decide; turrets, walls and ammunition come through
