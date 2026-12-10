@@ -14,8 +14,8 @@ research moving.
 2. **An attack comes before everything else (the player's rule).** While any of your buildings
    are under attack, every tool result opens with `under_attack`: where, what was hit or
    destroyed, by what, how many seconds ago. Drop whatever you were doing, including a plan,
-   a goal or a wait, and defend that place first: turrets with ammunition, walls, the character's
-   own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone.
+   a goal or a wait, and defend that place first: the defences your research allows, supplied, and the
+   character's own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone.
 3. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:

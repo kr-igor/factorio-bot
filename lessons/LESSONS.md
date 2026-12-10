@@ -22,3 +22,11 @@ evidence, never about one map. The newest 8 KB are sent.
   radar watch, so enemies there are seen before they attack. The cloud grows with the factory:
   add radars as it spreads (`pollution` shows how far it reaches; `enemies_charted` events report
   enemies the radars find).
+
+- **Every outpost is defended from the day it is built.** Defences are part of an outpost
+  component's insides, not something added after the first attack: whatever defences your
+  research allows (turrets of any kind, walls, and later artillery), with their supply.
+- **Defences are supplied by the factory, with a reserve.** Whatever your defences use
+  (ammunition, fluid, power, shells, rockets) comes from production, and a stock of defence
+  buildings and their supply waits near the hub, so an attack is answered from stock, not by
+  hand crafting. As research unlocks stronger weapons, move the defences onto them.
