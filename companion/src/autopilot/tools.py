@@ -43,7 +43,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import perf, protocol
+from autopilot import perf, protocol, shaping
 from autopilot.config import Settings
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
@@ -84,6 +84,10 @@ MAX_INPUT_RATE = 10000.0  # items per second
 CHECK_MARGIN = 10  # plan_check: tiles of world fetched around the plan (pole reach 9, pickups)
 CONTEXT_MARGIN = 30  # plan_check context world: tiles read around the plan (a big pole's wires)
 MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 5 ap_tiles blocks)
+PLAN_SHOW_BYTES = 4000  # plan_show: entities per page
+SCRIPT_SHOW_BYTES = 5000  # script_show: code per page
+NOTES_PAGE = 8000  # notes_read: characters per page
+FINISHED_LISTED = 20  # finished: machines listed (machines_total counts all)
 RESULT_BYTES = 8000  # a planning result's JSON is kept under this
 ROTATIONS_DEG = (0, 90, 180, 270)
 MAX_SCAN_RADIUS = 64
@@ -159,7 +163,11 @@ INSTRUCTIONS = (
     "Observations take no game time of their own and each result carries the tick it was taken "
     "at; actions take the game time a player's would. Observe before acting; every action "
     "needs a short `why`. The planning tools (calc_rates, plan_check, plan_rates, route, ...) "
-    "count and check designs you make; they never design for you."
+    "count and check designs you make; they never design for you. "
+    "area_status, scan, map, production, power and entity results carry a `snapshot` id; call "
+    "again with the same arguments and `since: <id>` to get only what changed (added, removed, "
+    "changed, an `unchanged` count; `unchanged: true` when nothing did). An unknown or stale "
+    "id returns the whole result with `full: true`."
 )
 
 
@@ -567,13 +575,14 @@ class FactorioServer(MCPServer):
             "plan_bill": self._plan_bill,
         }
         self._handlers.update(self._script_handlers())
+        self._snapshots = shaping.SnapshotStore()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self) + _script_declarations(self):
             tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
                                       structured_output=False)
-            tool.parameters["additionalProperties"] = False
+            tool.parameters = slim_schema(tool.parameters)
             tools.append(tool)
         self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
         super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
@@ -612,8 +621,15 @@ class FactorioServer(MCPServer):
                 _check_why(args)
                 self.game.display_why = why.strip()
                 self.thinking_since, self._thinking_sent = None, None
+            since_given = "since" in args
+            if since_given:
+                args = {k: v for k, v in args.items() if k != "since"}
             try:
                 result = await self._handlers[name](args)
+                if name in shaping.SNAPSHOT_TOOLS:
+                    result = self._snapshots.apply(
+                        name, {**args, **({"since": arguments["since"]} if since_given else {})},
+                        result)
             finally:
                 if name in ACTION_TOOLS:
                     self.game.display_why = None
@@ -717,12 +733,13 @@ class FactorioServer(MCPServer):
                 if not isinstance(t, str) or not ENTITY_TYPE_RE.match(t):
                     raise ArgError("bad_args", f"types must be entity type names like "
                                    f"\"mining-drill\" (lowercase, dashes), got {t!r}")
-        return self._ok(await self.game.scan(radius, types))
+        result = self._ok(await self.game.scan(radius, types))
+        return result if types is not None else shaping.group_scan(result)
 
     async def _walk_to(self, args: dict) -> dict:
         x, y = _number(args, "x"), _number(args, "y")
-        return self._action_result(await self.game.run_command(
-            protocol.WALK_TO, {"x": x, "y": y}, **self._wait_kwargs()))
+        return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.WALK_TO, {"x": x, "y": y}, **self._wait_kwargs())))
 
     async def _mine(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. iron-ore")
@@ -797,7 +814,7 @@ class FactorioServer(MCPServer):
             protocol.CRAFT, game_args, **self._wait_kwargs()))
         if isinstance(result.get("report"), dict):
             _lists(result["report"], "queued", "missing")
-        return result
+        return shaping.brief_craft(args, result)
 
     async def _craft_cancel(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -917,12 +934,13 @@ class FactorioServer(MCPServer):
             for line in report.get("lines") or []:
                 if isinstance(line, dict):
                     _lists(line, "segments")
+            shaping.brief_build_report(report)
         return result
 
     async def _pickup(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. stone-furnace")
-        return self._action_result(await self.game.run_command(
-            protocol.PICKUP, game_args, **self._wait_kwargs()))
+        return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.PICKUP, game_args, **self._wait_kwargs())))
 
     async def _insert(self, args: dict) -> dict:
         game_args = {"unit_number": _unit_number(args),
@@ -1088,7 +1106,7 @@ class FactorioServer(MCPServer):
         if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
-        return self._ok(await self.game.area_status(area))
+        return shaping.brief_area_status(self._ok(await self.game.area_status(area)))
 
     async def _power(self, args: dict) -> dict:
         unit = None
@@ -1230,7 +1248,12 @@ class FactorioServer(MCPServer):
         if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
             raise ArgError("bad_args", f"recipe must be a recipe name like "
                            f"\"automation-science-pack\", got {recipe!r}")
-        return self._ok(await self.game.finished(recipe))
+        result = self._ok(await self.game.finished(recipe))
+        machines = result.get("machines")
+        if isinstance(machines, list) and len(machines) > FINISHED_LISTED:
+            result.setdefault("machines_total", len(machines))
+            del machines[FINISHED_LISTED:]
+        return result
 
     def _current_command(self) -> str:
         if self.game.current_command_id is None:
@@ -1521,7 +1544,7 @@ class FactorioServer(MCPServer):
         out["entities_from"] = start
         for e in ents[start - 1:]:
             shown.append(e)
-            if len(dumps(out)) > RESULT_BYTES:
+            if len(dumps(out)) > PLAN_SHOW_BYTES:
                 shown.pop()
                 break
         if not shown and ents and start <= len(ents):
@@ -2249,11 +2272,11 @@ class FactorioServer(MCPServer):
                                "params_schema": rec.get("params_schema"),
                                "runs": runs, "lines_total": total, "from_line": start}
         for shown, full in zip(runs, kept):  # older runs' params give way to their hash first
-            if len(dumps(out)) <= RESULT_BYTES // 2:
+            if len(dumps(out)) <= SCRIPT_SHOW_BYTES // 2:
                 break
             shown.pop("params", None)
             shown["params_sha256"] = full.get("params_sha256")
-        room = RESULT_BYTES - len(dumps(out)) - 40
+        room = SCRIPT_SHOW_BYTES - len(dumps(out)) - 40
         code: list[str] = []
         for ln in lines[start - 1:start - 1 + want]:
             cost = len(dumps(ln))  # the line as JSON, its quotes standing in for the \n
@@ -2296,7 +2319,16 @@ class FactorioServer(MCPServer):
         return {"status": "ok", "name": name, "deleted": deleted}
 
     async def _notes_read(self, args: dict) -> dict:
-        out = {"status": "ok", "notes": self.run_record.notes_read()}
+        notes = self.run_record.notes_read()
+        start = self._whole(args, "from_char", 0, max(0, len(notes)), 0) if \
+            _given(args, "from_char") else 0
+        out = {"status": "ok", "notes": notes[start:start + NOTES_PAGE]}
+        if len(notes) > NOTES_PAGE or start:
+            out["notes_chars"] = len(notes)
+            out["from_char"] = start
+            if start + NOTES_PAGE < len(notes):
+                out["more"] = (f"characters {start + NOTES_PAGE} to {len(notes)} not shown: "
+                               f"notes_read with from_char {start + NOTES_PAGE}")
         goal = self.run_record.goal_read()
         if goal:
             out["goal"] = goal
@@ -2375,6 +2407,32 @@ class FactorioServer(MCPServer):
         return {"status": "ok", "recorded": True, "options": len(clean)}
 
 
+def slim_schema(schema: Any, in_properties: bool = False) -> Any:
+    """A tool's input schema without noise Claude does not need: pydantic's `title`s,
+    `additionalProperties` (unknown arguments are refused with a message that lists the allowed
+    ones), `default: null`, and `anyOf [X, null]` for an optional parameter (written as X)."""
+    if isinstance(schema, list):
+        return [slim_schema(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if in_properties:  # {parameter name: schema}: names are kept whatever they are
+        return {k: slim_schema(v) for k, v in schema.items()}
+    out = {}
+    for k, v in schema.items():
+        if k in ("title", "additionalProperties") or (k == "default" and v is None):
+            continue
+        out[k] = slim_schema(v, in_properties=(k == "properties"))
+    any_of = out.get("anyOf")
+    if isinstance(any_of, list):
+        rest = [x for x in any_of if x != {"type": "null"}]
+        if len(rest) == 1 and len(rest) < len(any_of):
+            del out["anyOf"]
+            out = {**rest[0], **out}
+        elif len(rest) < len(any_of):
+            out["anyOf"] = rest
+    return out
+
+
 class _CapReached(Exception):
     pass
 
@@ -2447,12 +2505,9 @@ Why = Annotated[str, Field(description="Why you take this action, in a short sen
                                        "Required, not blank.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
 Plan = Annotated[dict[str, Any] | None, Field(
-    description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, "
-                "direction?, item?, type?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
-                "underground?}]}, at most 300 entries. type: an underground belt's end, input or "
-                "output (direction is the way items travel for both). recipe: an assembling "
-                "machine's recipe (build_plan sets it after placing; plan_rates needs it). Give "
-                "plan or plan_name.")]
+    description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, direction?, "
+                "item?, type?, recipe?}], \"lines\"?: [{item, from, to, direction?, "
+                "underground?}]}, at most 300 entries. Give plan or plan_name.")]
 PlanName = Annotated[str | None, Field(
     description="Instead of plan: the name of a plan you stored (plan_save, save_as; plan_list "
                 "lists them), up to 2000 entries.")]
@@ -2462,11 +2517,12 @@ SaveAs = Annotated[str | None, Field(
                 "verdict instead of the whole plan.")]
 Inputs = Annotated[dict[str, Any] | None, Field(
     description="What enters your plan: {key: {item: per second, lane?}} (or a list of those "
-                "per key). key: an entity of the plan (\"entities[3]\" or \"3\"), a line's tile "
-                "(\"lines[2] tile 4\") or a tile as \"x,y\". A chest given items is restocked "
-                "at that rate; a belt gets them at that tile on lane left, right or both "
-                "(default: half each; left and right looking along the belt); a drill mines the "
-                "ore named.")]
+                "per key). key: \"entities[3]\" or \"3\", a line's tile (\"lines[2] tile 4\") "
+                "or \"x,y\". A chest is restocked at that rate; a belt gets the items at that "
+                "tile on lane left, right or both (default half each, looking along the belt); "
+                "a drill mines the ore named.")]
+Since = Annotated[str | None, Field(description="A snapshot id from an earlier call with the "
+                                              "same other arguments: only what changed.")]
 Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
 
 
@@ -2496,14 +2552,16 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "\"resource\", \"tree\", \"simple-entity\" (rocks). \"corpse\" and "
                         "\"item-entity\" (items on the ground) appear only when asked for.")]
         = None,
+        since: Since = None,
     ) -> str:
         """What is around you within `radius` tiles; no game time passes.
         - resources: ore patches nearest first {name, tiles, amount, bbox, nearest {position,
           distance}} (counted within the radius). Mine any tile of a patch by x, y and name.
         - trees / rocks: {count, nearest: up to 10 {name, position, distance}}; mine them by
           position and name (they have no unit_number).
-        - entities: everything else nearest first, at most 30 per type {unit_number, name, type,
-          position, distance}; entity_counts has the totals per type.
+        - entities: everything else, grouped by name {count, type, nearest: up to 5 {unit_number,
+          position, distance}}; with `types`: nearest first, at most 30 per type {unit_number,
+          name, type, position, distance}. entity_counts has the totals per type.
         - truncated: true when the reply hit its size limit: use a smaller radius or `types`.
         You see only what your map shows: anything but your own buildings only in chunks your
         force has charted; uncharted_chunks counts the chunks in the radius you have not charted
@@ -2511,6 +2569,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args: dict[str, Any] = {"radius": radius}
         if types is not None:
             args["types"] = types
+        if since is not None:
+            args["since"] = since
         return dumps(await server.dispatch("scan", args))
 
     async def walk_to(x: Coord, y: Coord, why: Why) -> str:
@@ -2630,13 +2690,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="How many crafts, counted from the end of the queue (default: all of "
                         "them).")] = None,
     ) -> str:
-        """Cancel queued hand crafts, from the end of your crafting queue backwards (the last
-        queued first, the one in progress last, its progress lost). The game gives the
-        ingredients back. Counts and cancels the crafts you asked for; intermediates the game
-        queued for one go with it when its whole queue entry goes, otherwise they stay queued
-        and come out as items. More than are queued cancels all there are. No game time passes.
-        finished: report.cancelled {recipe: crafts}, report.returned {item: count},
-        report.queue (what is left). blocked / not_queued: nothing of that recipe queued."""
+        """Cancel queued hand crafts from the end of the queue (the one in progress last, its progress lost); the ingredients come back. report.cancelled, returned, queue; not_queued if none."""
         args = {"why": why, "recipe": recipe, "count": count}
         return dumps(await server.dispatch("craft_cancel", {k: v for k, v in args.items()
                                                             if v is not None}))
@@ -2737,11 +2791,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         command. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
         that no two entries overlap, and that you hold every item (else blocked / no_item with
         report.missing_items {item: how many more}, NOTHING built, unless partial). Then it
-        places them one per tick, nearest first (report.order), and WALKS you to the next one
-        when it is out of build reach (game time passes). It stops at the first one it can't
-        build and never skips: blocked cannot_place / out_of_reach / no_item, with report.built
-        ({index or line + tile, name, position, direction, unit_number}), report.remaining and
-        report.failed: fix that spot and send the plan again (what stands as planned is
+        places them one per tick, nearest first, and WALKS you to the next one when it is out
+        of build reach (game time passes). It stops at the first one it can't build and never
+        skips: blocked cannot_place / out_of_reach / no_item, with report.built_count, built_by_name,
+        report.built (machines only, not belts, pipes or poles: {index or line + tile, name,
+        position, direction, unit_number}), remaining_count, remaining_by_name and report.failed (the first 10
+        {index or line + tile, name, position, reason, detail}; failed_total counts all): fix
+        that spot and send the plan again (what stands as planned is
         skipped). Recipes set: report.recipes_set; one refused (not researched yet) is listed in
         report.recipes_failed and the build goes on. Buildings come empty: insert fuel
         afterwards. With plan_name (a stored plan): report.progress {total, built, left, done}
@@ -2952,6 +3008,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         x: Annotated[float | None, Field(description="Its position (with y and name).")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
         name: Annotated[str | None, Field(description="Its name at (x, y).")] = None,
+        since: Since = None,
     ) -> str:
         """One entity in detail (within 64 tiles; no game time passes): entity_status (working,
         no_fuel, no_ingredients, full_output, waiting_for_space_in_destination,
@@ -2961,7 +3018,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         mining_target, health. Only what your map shows (your buildings anywhere, anything else
         in a charted chunk).
         Use it to find out why a machine is not working."""
-        args = {"unit_number": unit_number, "x": x, "y": y, "name": name}
+        args = {"unit_number": unit_number, "x": x, "y": y, "name": name, "since": since}
         return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
                                                       if v is not None}))
 
@@ -2991,12 +3048,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Fluid names (at most 20).")] = None,
         seconds: Annotated[int | None, Field(
             description="The window: 60 (default), 600 or 3600 seconds of game time.")] = None,
+        since: Since = None,
     ) -> str:
         """Your force's production statistics, as the production window (P) shows them; no game
         time passes. Per name: produced_per_min / consumed_per_min over the last `seconds`,
         produced / consumed in that window, and totals since the map began. Everything counts
         (hand crafting too). Use it to verify an objective: wait a game minute, then check."""
-        args = {"items": items, "fluids": fluids, "seconds": seconds}
+        args = {"items": items, "fluids": fluids, "seconds": seconds, "since": since}
         return dumps(await server.dispatch("production", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -3007,24 +3065,28 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                "tiles from x1.")],
         y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
                                                "tiles from y1.")],
+        since: Since = None,
     ) -> str:
         """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
         Use it to find what is starved or stuck instead of opening buildings one by one.
         machines: {name: {status: count}} (working, no_ingredients, no_fuel, full_output,
-        no_power, low_power, ...). problems: machines not working (at most 30; problems_total
-        counts all) {unit_number, name, position, status, recipe, lacks (what two crafts need
-        that the input does not hold: {item: count}), full (output contents when full), ammo
-        (a turret's ammo)}. Turrets count as machines: working (armed) or no_ammo.
-        inserters: {status: count}. belts: counts of runs; runs (at most 20, backed up first,
+        no_power, low_power, ...). problems: machines not working, grouped by name and state (at most 12 machines
+        listed; problems_total counts all) {name, status, recipe, lacks (what two crafts need
+        that the input does not hold: {item: count}), full (the items it is full of), ammo
+        (a turret's ammo), at: [[unit_number, x, y], ...]}. Turrets count as machines: working
+        (armed) or no_ammo.
+        inserters: {status: count}. belts: counts of runs; runs (at most 5, backed up first,
         then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
         backed_up: both lanes at least 90% full (nothing takes the items at its end)."""
-        return dumps(await server.dispatch("area_status", {"x1": x1, "y1": y1, "x2": x2,
-                                                           "y2": y2}))
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "since": since}
+        return dumps(await server.dispatch("area_status", {k: v for k, v in args.items()
+                                                           if v is not None}))
 
     async def power(
         unit_number: Annotated[int | None, Field(
             description="One of your poles: only its network. Default: every network.")] = None,
+        since: Since = None,
     ) -> str:
         """Your electric networks, as a pole's electric network window shows them; no game time
         passes. Per network (the most demanding first, at most 10): satisfaction (0..1: the share
@@ -3033,7 +3095,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         minute {consumption_w, production_w, consumers / producers [{name, watts}]} averaged
         over the last game minute, accumulators, poles. A power_low game event comes when a
         network stays below 1 for 5 s."""
-        args = {} if unit_number is None else {"unit_number": unit_number}
+        args = {k: v for k, v in {"unit_number": unit_number, "since": since}.items()
+                if v is not None}
         return dumps(await server.dispatch("power", args))
 
     async def pollution(
@@ -3073,6 +3136,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="{resource, x1, y1, x2, y2}: instead of the patches, every tile of "
                         "that resource in the area (whole tiles, at most 256 per side), as the "
                         "ore overlay shows it. Goes alone, without the other arguments.")] = None,
+        since: Since = None,
     ) -> str:
         """Your map, as the map screen shows it: only chunks your force has charted, never
         unknown land; no game time passes. Distances are from you to the centre.
@@ -3093,7 +3157,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         lists the first rows only: truncated, rows_listed, rows_total and next_y1 (ask again
         with y1 = next_y1); the totals are always over the whole area."""
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "x": x, "y": y,
-                "types": types, "page": page, "resource": resource, "ore_tiles": ore_tiles}
+                "types": types, "page": page, "resource": resource, "ore_tiles": ore_tiles,
+                "since": since}
         return dumps(await server.dispatch("map", {k: v for k, v in args.items()
                                                    if v is not None}))
 
@@ -3123,7 +3188,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                  "automation-science-pack.")],
     ) -> str:
         """How much your machines on one recipe have made; no game time passes. machines (at
-        most 80; machines_total counts all) {unit_number, name, products_finished (crafts since
+        most 20; machines_total counts all) {unit_number, name, products_finished (crafts since
         it was built), status} and sum over all of them, with the tick. Call it twice with a
         wait between to measure a rate (hand crafting is not counted here; production counts
         everything)."""
@@ -3139,10 +3204,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         is. Result: interrupted / cancelled (what was done stays done)."""
         return dumps(await server.dispatch("cancel", {"why": why}))
 
-    async def notes_read() -> str:
+    async def notes_read(from_char: Annotated[int | None, Field(
+            description="Start at this character (default 0); a notebook over 8000 characters "
+                        "comes in parts (more says where to go on).")] = None) -> str:
         """Read your notebook (it carries over within this game, including runs continued from
         its saves). Read it first after a context compaction or a restart."""
-        return dumps(await server.dispatch("notes_read", {}))
+        return dumps(await server.dispatch("notes_read", {} if from_char is None
+                                           else {"from_char": from_char}))
 
     async def notes_write(text: Annotated[str, Field(
             description="The whole notebook (replaces it), at most 16384 bytes.")],
@@ -3200,15 +3268,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         fuel: Annotated[str | None, Field(
             description="What furnaces, burner drills and boilers burn (default coal).")] = None,
     ) -> str:
-        """Ratio calculator: what making items at a rate takes, every machine at full speed; no
-        game time passes. It counts, it doesn't place anything. Per recipe: crafts_per_s, the
-        machine, machines (exact) and machines_ceil, inserters per machine (in from a belt, out)
-        with the items they move. items: per item per_s, the recipe or raw (mined, pumped,
-        choose_recipe, no_recipe), belts and lanes. smelted_per_s (plates), raw_per_s, drills
-        (per ore, exact and ceil, coal for fuel included), power (watts per building kind at
-        full load with drain; steam engines, boilers, offshore pumps for it), fuel_per_s,
-        pollution_per_min, locked (recipes not researched yet). Numbers come from the game's
-        prototypes; inserter and drill rates were measured in the game (hand size 1)."""
+        """Ratio calculator: machines, inserters, belts, drills, power and fuel to make items at a rate (per recipe, per item, raw_per_s, locked recipes); counts only."""
         args = {"targets": targets, "machines": machines, "recipes": recipes,
                 "smelter": smelter, "drill": drill, "belt": belt, "inserter": inserter,
                 "fuel": fuel}
@@ -3225,10 +3285,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="With this many labs: how many game seconds the research takes.")
         ] = None,
     ) -> str:
-        """What research toward technologies costs from what your force has researched; no game
-        time passes. order (every technology still needed, each after its prerequisites), packs
-        ({science pack: count}), lab_seconds (at lab speed 1), triggers (technologies unlocked by
-        doing something, not by labs) and with labs, game_seconds."""
+        """Research cost toward technologies: order, packs, lab_seconds, triggers, and game_seconds with labs."""
         args = {"technologies": technologies, "assume_researched": assume_researched,
                 "labs": labs}
         return dumps(await server.dispatch("calc_research", {k: v for k, v in args.items()
@@ -3279,25 +3336,14 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                              "south positive.")],
         plan: Plan = None, plan_name: PlanName = None, save_as: SaveAs = None,
     ) -> str:
-        """Copies of your plan side by side (each moved dx, dy from the one before), and a
-        check of the seam between two copies; no game time passes, nothing is built. plan
-        (build_plan's format, at most 300 entries), footprint, seam: ok (no overlaps),
-        overlaps (entries of the two copies on the same tiles), belts (a belt of one copy
-        running into the other: straight, side, head_on or blocked), gaps (a belt leaving
-        towards the other copy that meets nothing), poles (pairs within wire reach across the
-        seam, nearest pair), pipes (fluid connections meeting the other copy, connected or
-        not). Refs name entries as build_plan does, per copy. More than 300 entries need
-        save_as (a stored plan holds up to 2000)."""
+        """Copies of a plan side by side (dx, dy apart) and the seam check between two copies (overlaps, belts, gaps, poles, pipes); nothing is built."""
         args = {"plan": plan, "plan_name": plan_name, "copies": copies, "dx": dx, "dy": dy,
                 "save_as": save_as}
         return dumps(await server.dispatch("plan_tile", {k: v for k, v in args.items()
                                                          if v is not None}))
 
     async def plan_footprint(plan: Plan = None, plan_name: PlanName = None) -> str:
-        """The ground your plan covers; no game time passes. bbox ({x1, y1, x2, y2}, tile
-        corners), width, height, area, covered (tiles its entities stand on), entities (lines
-        counted as build_plan lays them: belts per tile, poles at their spacing, pipes as
-        pipe-to-ground pairs) and how many of each name."""
+        """The ground a plan covers: bbox, width, height, area, covered, entity counts by name."""
         args = {"plan": plan, "plan_name": plan_name}
         return dumps(await server.dispatch("plan_footprint", {k: v for k, v in args.items()
                                                               if v is not None}))
@@ -3354,19 +3400,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "the previous copy's belt runs into is fed by that belt (a shared "
                         "trunk).")] = None,
     ) -> str:
-        """What your plan makes per second once it runs steadily, fed your inputs; no game time
-        passes, nothing is built. A steady-state estimate, not a simulation: belts as two lanes
-        of half the belt's rate (side-loads fill the lane on their side; inserters drop on the
-        lane past the belt's middle, drills on the near lane), inserters at the throughput
-        measured in the game (hand size 1), machines at crafting speed over recipe time when
-        fed and emptied, burners as far as fuel reaches them, a lane carrying an item nothing
-        downstream takes clogs. Assumes power; fluids not modelled. Returns outputs (per item,
-        into chests nothing takes from, off belts leaving the plan), output_points, inputs
-        (given and drawn), machines (recipe, crafts_per_s, max_per_s, utilisation,
-        limited_by: full_speed, input, fuel, output, no_recipe, and the cause), belts (runs,
-        per lane: per_s, load, items), inserters_at_cap, bottlenecks (what holds machines
-        back and which), warnings. With tiled: copies (each copy's outputs) and
-        first_short_copy (where a shared trunk runs out). It reports; the design is yours."""
+        """Steady-state output per second of a plan fed your inputs (outputs, machines, belts, bottlenecks, warnings; tiled: per copy); an estimate, nothing is built."""
         args = {"plan": plan, "plan_name": plan_name, "inputs": inputs, "tiled": tiled}
         return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
@@ -3608,8 +3642,7 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
     async def script_delete(
         name: Annotated[str, Field(description="One of your stored scripts.")],
     ) -> str:
-        """Delete one of your stored scripts. deleted: whether there was one. Plans saved from
-        it stay, with their source."""
+        """Delete one of your stored scripts (plans saved from it stay)."""
         return dumps(await call("script_delete", {"name": name}))
 
     script_save.__doc__ = SCRIPT_SAVE_DOC + plan_script.reference_text()

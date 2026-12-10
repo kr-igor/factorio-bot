@@ -230,6 +230,8 @@ def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: P
             "--system-prompt-file", str(system_prompt_path)]
     if settings.claude_model:
         argv += ["--model", settings.claude_model]
+    if settings.autocompact_tokens:
+        argv += ["--autocompact", str(max(100_000, settings.autocompact_tokens))]
     if resume_session:
         argv += ["--resume", resume_session]
     return argv

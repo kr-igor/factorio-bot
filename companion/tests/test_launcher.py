@@ -137,3 +137,11 @@ async def test_kill_terminates_then_kills(tmp_path, monkeypatch):
     info = await p.kill(grace_s=0.3)
     assert info.killed and info.code != 0 and not p.running
     assert time.monotonic() - t0 < 3
+
+
+def test_autocompact_window_is_passed(tmp_path):
+    argv = claude_argv(make_settings(tmp_path), tmp_path / "m.json", tmp_path / "s.md", "x", None)
+    assert argv[argv.index("--autocompact") + 1] == "150000"
+    argv = claude_argv(make_settings(tmp_path, autocompact_tokens=0), tmp_path / "m.json",
+                       tmp_path / "s.md", "x", None)
+    assert "--autocompact" not in argv

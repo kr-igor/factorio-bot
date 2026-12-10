@@ -465,7 +465,7 @@ async def test_the_script_tools_are_listed_with_factual_descriptions(tools):
         assert fact in run_.description, fact
     for name in ("script_save", "script_run", "script_show", "script_list", "script_delete"):
         t = listed[name]
-        assert t.input_schema.get("additionalProperties") is False
+        assert "additionalProperties" not in t.input_schema
         for pname, prop in (t.input_schema.get("properties") or {}).items():
             assert prop.get("description"), (name, pname)
     assert set(save.input_schema["required"]) == {"name", "code"}
