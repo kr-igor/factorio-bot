@@ -110,6 +110,15 @@ def first_prompt(objective: str) -> str:
             "check, not a verdict.")
 
 
+HANDOFF_PROMPT = ("This is a new session continuing the same run after a planned handoff: the previous "
+                  "session's context was full. Read your notes (notes_read), observe "
+                  "(observe_self), and carry on with the objective. " + NOTES_ARE_A_RECORD)
+HANDOFF_WORD = "HANDOFF"
+HANDOFF_NOTICE = ("Your context is nearly full. Bring your notebook up to date now (notes_write: "
+                  "state, components, open problems, next steps), then reply HANDOFF. A fresh "
+                  "session continues from your notebook.")
+
+
 RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
                  "your last result. Read your notes (notes_read), observe (observe_self), and "
                  "carry on with the objective. " + NOTES_ARE_A_RECORD)
@@ -234,10 +243,11 @@ def claude_command(settings: Settings) -> list[str]:
 
 def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: Path,
                 objective: str, resume_session: str | None,
-                resume_text: str | None = None, extra: str = "") -> list[str]:
+                resume_text: str | None = None, extra: str = "",
+                first_text: str | None = None) -> list[str]:
     """`extra`: the rules and this game's adjustments (lessons.prompt_section), appended to the
     first or resume prompt."""
-    prompt = ((resume_text or RESUME_PROMPT) if resume_session else first_prompt(objective)) + extra
+    prompt = ((resume_text or RESUME_PROMPT) if resume_session else (first_text or first_prompt(objective))) + extra
     argv = [*claude_command(settings), "-p", prompt,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", str(mcp_config_path),

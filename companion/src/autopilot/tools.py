@@ -549,8 +549,10 @@ def _wait_condition(u: Any) -> dict[str, Any]:
 
 class FactorioServer(MCPServer):
     def __init__(self, game: GameClient, run: Run, settings: Settings, *, guard=None,
-                 gate: Callable[[], Awaitable[str | None]] | None = None):
+                 gate: Callable[[], Awaitable[str | None]] | None = None,
+                 context_notice: Callable[[], str | None] | None = None):
         self.game = game
+        self.context_notice = context_notice  # the daemon's handoff notice (None: none due)
         self.run_record = run  # not self.run: MCPServer.run() is the transport runner
         self.app_settings = settings
         self.guard = guard  # longrun.RunGuard: caps, checkpoints (None: no long-run bookkeeping)
@@ -666,6 +668,9 @@ class FactorioServer(MCPServer):
         events = self.game.take_events()
         if events is not None:
             result["game_events"] = events
+        notice = self.context_notice() if self.context_notice is not None else None
+        if notice:
+            result["context_handoff"] = notice
         if name == "goal" and result.get("status") == "ok":
             self._actions_without_goal, self._goal_set_here = 0, True
         elif name in ACTION_TOOLS:
@@ -3875,7 +3880,8 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
 
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
-                 gate: Callable[[], Awaitable[str | None]] | None = None) -> FactorioServer:
+                 gate: Callable[[], Awaitable[str | None]] | None = None,
+                 context_notice: Callable[[], str | None] | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
     if settings.action_cap_s + settings.unreachable_give_up_s > budget:
@@ -3883,4 +3889,5 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"action_cap_s ({settings.action_cap_s:g}) + unreachable_give_up_s "
             f"({settings.unreachable_give_up_s:g}) must stay under {budget} s so a tool call "
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
-    return FactorioServer(game, run, settings, guard=guard, gate=gate)
+    return FactorioServer(game, run, settings, guard=guard, gate=gate,
+                         context_notice=context_notice)

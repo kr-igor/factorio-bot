@@ -33,7 +33,7 @@ def test_kinds_are_the_planned_set():
                           "checkpoint", "notes_snapshot", "summary", "compaction", "isolation",
                           "objective_check", "script_saved", "script_deleted", "goal", "perf",
                           "give_up_review", "decision", "continue", "lesson", "fresh_session",
-                          "wiki"}
+                          "handoff", "wiki"}
 
 
 def test_ts_field_cannot_be_overridden(tmp_path):
