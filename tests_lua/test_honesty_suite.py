@@ -834,13 +834,53 @@ def test_ap_speed_is_not_a_claude_tool():
     assert not any("ap_speed" in f.read_text() for f in src.rglob("*.py"))
 
 
+# ====================================================================== facts for design
+
+def test_design_facts_reveal_nothing_about_uncharted_land_and_change_nothing(rt):
+    """can_place, ore_tiles and world_context (plan_check's world context) read only what the map
+    shows: a position whose ground touches an uncharted chunk is answered `uncharted` without
+    the game being asked; ore in uncharted chunks is neither listed nor counted (only the
+    chunk, as black map); another force's belts and poles are not read at all. No tick runs,
+    nothing changes."""
+    neutral = rt.lua.table_from({"name": "neutral"})
+    other = rt.lua.table_from({"name": "other"})
+    rt.world.uncharted["1,0"] = True                      # x 32..63, y 0..31: black on the map
+    rt.add_entity(name="wooden-chest", type="container", x=40.5, y=5.5, unit_number=901,
+                  force=other, half=0.35)                 # hidden building
+    rt.add_entity(name="big-rock", type="simple-entity", x=45, y=8, force=neutral)
+    for x, y, amount in ((5, 5, 111), (40, 5, 7777), (50, 20, 8888)):
+        rt.add_entity(name="iron-ore", type="resource", x=x + 0.5, y=y + 0.5, amount=amount,
+                      half=0.5, force=neutral)
+    rt.add_entity(name="transport-belt", type="transport-belt", x=10.5, y=10.5,
+                  unit_number=902, force=other, half=0.4)  # charted, but not the force's
+    rt.world.cannot_place = True
+    before = snapshot(rt)
+    cp = rt.invoke("ap_can_place", {"name": "wooden-chest",
+                                    "positions": [[40.5, 5.5], [45, 8], [50.5, 20.5]]})
+    assert cp["ok"] is True and cp["placeable"] in ({}, [])
+    assert [f["reason"] for f in cp["refused"]] == ["uncharted"] * 3
+    assert len(rt.world.place_checks) == 0                # the game was never asked
+    ot = rt.invoke("ap_ore_tiles", {"resource": "iron-ore", "x1": 0, "y1": 0, "x2": 64,
+                                    "y2": 32})
+    assert ot["rows"] == [[5, 5, 1]] and ot["tiles"] == 1 and ot["amount"]["total"] == 111
+    assert ot["uncharted"] == [[1, 0]] and ot["uncharted_chunks"] == 1
+    wc = rt.invoke("ap_world_context", {"x1": 0, "y1": 0, "x2": 64, "y2": 32})
+    assert wc["belts"] in ({}, []) and wc["poles"] in ({}, []) and wc["belts_empty"] == 0
+    text = json.dumps([cp, ot, wc])
+    for hidden in ("7777", "8888", "big-rock", "other", "40.5, 5.5]"):
+        assert hidden not in text, hidden
+    assert snapshot(rt) == before
+    assert rt.game.tick_paused is True and rt.run_ticks(1) == 0
+
+
 # ====================================================================== RCON only
 
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
                "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
-               "ap_goal", "ap_perf"}
+               "ap_goal", "ap_world_context", "ap_can_place", "ap_ore_tiles",
+               "ap_perf"}
 
 # arguments that would change something if the command ran
 CHAT_ARGS = {

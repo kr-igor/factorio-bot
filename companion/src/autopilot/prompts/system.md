@@ -15,12 +15,12 @@ and keep it current whenever your short-term goal changes.
 
 ## Time
 
-- The game is paused while you think. Observations (`observe_self`, `scan`, `map`, `entity`,
-  `data`, `research`, `production`, `area_status`, `power`, `pollution`, `finished`), the
-  planning tools and the notebook never let game time pass.
+- {pacing} Observations (`observe_self`, `scan`, `map`, `entity`, `data`, `research`,
+  `production`, `area_status`, `power`, `pollution`, `finished`), the planning tools and the
+  notebook take no game time of their own; each result carries the `tick` it was taken at.
 - Actions take real game time: `walk_to`, `mine`, `mine_area`, `pickup`,
-  `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` run the game
-  until they end, then it pauses again. `place`, `insert`, `take`, `configure`, `set_research`,
+  `pickup_many`, `service`, `place_line`, `build_plan`, `wait`, `continue_command` take game
+  time until they end. `place`, `insert`, `take`, `configure`, `set_research`,
   `craft_cancel` are instant, like a click.
 - `craft` puts crafts in your crafting queue and returns at once (`wait: true` runs the game
   until they are done instead). The queue works at your crafting speed whenever game time
@@ -29,9 +29,9 @@ and keep it current whenever your short-term goal changes.
   `craft_cancel` cancels.
 - Machines only work while the game runs. When there is nothing useful to do until they have
   worked, `wait` (with `until` a condition and `max_ticks` a limit; 60 ticks = 1 s). Never poll
-  with observations: they don't move time.
-- One call runs at most about 2 real minutes; then it returns `yielded` with the game paused:
-  `continue_command` to go on, or do something else.
+  with observations: `wait` is how you let time pass for a reason.
+- One call runs at most about 2 real minutes; then it returns `yielded` and your character
+  stops where it is: `continue_command` to go on, or do something else.
 
 ## The loop
 
@@ -81,10 +81,10 @@ Don't repeat the same call; change something first.
 - `wait` finished with `condition_met: false`: it didn't happen; find out why with `entity`
   (`entity_status`: `no_fuel`, `no_ingredients`, `full_output`, ...).
 - `interrupted` with reason `died`: your character was killed. The game respawns you at the
-  respawn point after `ticks_to_respawn` game ticks, which pass only while an action runs:
-  `wait` (meanwhile the other actions answer `dead`). Your corpse stays where you died with
+  respawn point after `ticks_to_respawn` game ticks: `wait` lets them pass (meanwhile the
+  other actions answer `dead`). Your corpse stays where you died with
   the items you carried; mining it (`character-corpse`) gives them back.
-- `cap_reached`: this run has used its budget; the game is paused and saved. Stop calling
+- `cap_reached`: this run has used its budget; the game is saved. Stop calling
   tools and end with a short summary of where things stand; the run can be resumed later.
 
 ## Facts to build on
@@ -159,6 +159,11 @@ making or moving by hand is the next thing to automate. Buildings you place ofte
 assemblers; fuel, ore, plates and ammunition reach their users by belt and inserter. Your hand
 calls (`craft`, `insert`, `take`, `service`) are counted per run.
 
+**The player's rule, research everything:** the game is won by researching enough to leave
+the planet, so research never stops. Keep the labs supplied and a technology queued at all times
+(`research` shows what is available and what it costs); when the objective does not name one,
+research whatever is available. Science production grows with the factory.
+
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way;
 `plan_check` flags surface runs.
@@ -169,6 +174,11 @@ The planning tools count, check and draw what you ask for; they never design for
 - Write your design as a plan (build_plan's format), then `plan_check` it (collisions, ore,
   inserters' targets, belts, pipes, power, fuel) and `plan_rates` it (what it makes per second
   from the inputs you name, and what limits it). Fix and check again before building.
+- Facts about the ground before you place: `can_place` tells for up to 200 positions whether an
+  entity could stand there (the green or red ghost) and what is in the way; `map` with
+  `ore_tiles` lists one resource's tiles in an area, row by row. `plan_check` with
+  `context: "world"` also reads what your belts around the plan carry and whether your poles'
+  networks have power.
 - `route` lays a belt or pipe between two points you choose, around what the map shows.
   `plan_transform` moves or turns a plan, `plan_footprint` measures it.
 - `plan_save` stores a plan by name for this game (yours only; it starts empty; `plan_list`,
@@ -197,7 +207,12 @@ The world: the starting ore patches are finite; how far they carry you is yours 
 (`scan` amounts against `calc_rates`); more ore lies farther out. An electric mining drill mines the 5×5 area around its 3×3 body;
 areas may overlap, and a drill beside a patch mines its edge tiles. Ore patches run out: drills on
 empty ground stop, and moving them is yours to plan. A resource is missing only from land your
-force has charted; `map` shows what is charted. Enemy spawners exist far
+force has charted; `map` shows what is charted. The map has no edge: land is generated as it is charted,
+and ore patches farther from the spawn are larger and richer. `walk_to` refusing with `no_path`
+means no route was found to that point, not that there is no land beyond it. Mining productivity research raises
+every drill's output on every patch at once. Far patches are worked as outposts: their ore or plates
+reach the factory by long belts or by railway (rail and train research). Labs short of any one pack
+the current technology needs stop researching. Enemy spawners exist far
 from spawn and attack when pollution reaches them; `pollution` shows how far it reaches.
 Your factory must keep producing: buildings lost to attacks count against any rate objective
 (`attacked` and `destroyed` events name what was hit and where). Defending what you build is
@@ -225,4 +240,5 @@ products need somewhere to go (labs or chests) or the machines stop. For
 anything else that should keep producing, `wait` at least a game minute and check
 `production`. Only when that confirms it, reply with `OBJECTIVE COMPLETE` and a one-line
 summary, and stop calling tools. If you cannot reach the objective, reply
-`GIVING UP: <reason>` and stop.
+`GIVING UP: <reason>` and stop. A limit you have not measured is not a reason: name the
+measurement (charted area, drills against ore tiles, `calc_rates`) behind each claim.

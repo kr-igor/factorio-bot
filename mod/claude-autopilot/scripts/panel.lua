@@ -7,10 +7,11 @@
 --              it too, per game lineage, and sends it again when a session starts).
 --   Now:       the running command and its `why` ("walk_to: Go to the labs ..."), set when each
 --              command starts (ap_act's display-only `why`). Once it ended: "Last: ...".
---   Thinking:  while the run waits for Claude between commands (no command running, the game
---              paused): "Thinking…", with the seconds the companion counted ("Thinking… 40 s").
---              Real time does not pass in the mod while paused, so the seconds come from the
---              companion (ap_poll's thinking_s, sent at most once per 5 s); they are cleared when
+--   Thinking:  while the run waits for Claude between commands (no command running; the game
+--              paused or, without the run's pause_while_thinking, running on): "Thinking…", with
+--              the seconds the companion counted ("Thinking… 40 s"). Real time does not pass in
+--              the mod while paused, so the seconds come from the companion (ap_poll's
+--              thinking_s, sent at most once per 5 s; the same either way); they are cleared when
 --              a command starts or ends, so a figure never outlives the wait it measured.
 --              Shown in the window's status chip ("Thinking 40 s").
 --   Progress:  the objective's measured rate against its target ("Green science 3.8 / 10 per s").
@@ -107,7 +108,7 @@ end
 
 -- The three lines for a live run: {goal, now, thinking} (each {caption, tooltip}; thinking is
 -- nil when Claude is not being waited for). `running`: a command is running now; `paused`: the
--- game is paused.
+-- game is paused (the tooltip says whether the game waits or runs on meanwhile).
 function panel.lines(running, paused)
   local d = data()
   local out = {}
@@ -121,11 +122,11 @@ function panel.lines(running, paused)
     now = "Now: (no command yet)"
   end
   out.now = {caption = panel.shorten(now, panel.NOW_CUT), tooltip = now}
-  if not running and paused then
+  if not running then
     local t = "Thinking" .. panel.ELLIPSIS
     if d.thinking_s then t = t .. " " .. d.thinking_s .. " s" end
-    out.thinking = {caption = t, tooltip = "Claude is deciding what to do next; the game is "
-                                           .. "paused meanwhile"}
+    out.thinking = {caption = t, tooltip = "Claude is deciding what to do next; "
+                                           .. panel.meanwhile(paused)}
   end
   return out
 end
@@ -141,9 +142,15 @@ local COLORS = {
 }
 panel.COLORS = COLORS
 
+-- What the game does while Claude thinks: paused, or running on (no pause_while_thinking).
+function panel.meanwhile(paused)
+  if paused then return "the game is paused meanwhile" end
+  return "the game runs on meanwhile and your character stands still"
+end
+
 -- The header's status chip for run state `state` (run.lua: idle / requested / running /
--- take_back): {key, caption, tooltip, color}. `running`: a command runs now; `paused`: the game
--- is paused (while running and no command runs: Claude is thinking).
+-- take_back): {key, caption, tooltip, color}. `running`: a command runs now (while the run is
+-- live and none runs: Claude is thinking, paused or not); `paused`: the game is paused.
 function panel.status(state, running, paused)
   if state == "idle" then
     return {key = "idle", caption = "Idle", color = COLORS.idle,
@@ -156,11 +163,12 @@ function panel.status(state, running, paused)
             tooltip = "Taking back: waiting for the companion to end the run."}
   end
   local back = "\nPress Take back or any movement key to take over."
-  if not running and paused then
+  if not running then
     local s = data().thinking_s
     return {key = "thinking", caption = "Thinking" .. (s and (" " .. s .. " s") or ""),
             color = COLORS.thinking,
-            tooltip = "Claude is deciding what to do next; the game is paused meanwhile." .. back}
+            tooltip = "Claude is deciding what to do next; " .. panel.meanwhile(paused) .. "."
+                      .. back}
   end
   return {key = "playing", caption = "Playing", color = COLORS.playing,
           tooltip = "Claude is playing." .. back}

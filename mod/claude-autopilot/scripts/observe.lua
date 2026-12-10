@@ -1724,4 +1724,183 @@ function observe.tiles(force, surface, area)
   return out
 end
 
+---------------------------------------------------------------------------- world context
+
+local CONTEXT_BELTS = {"transport-belt", "underground-belt", "splitter"}
+
+-- ap_world_context: for plan_check with context "world": what the force's own buildings inside
+-- `area` ({x1, y1, x2, y2}, whole tiles, at most MAX_TILES_SIDE per side) carry and how its poles
+-- are powered, as the player sees them (the items on a belt, a pole's electric network window).
+-- Only the force's own buildings (always visible: honesty.sight); nothing else is listed.
+--   belts:    [{name, x, y, items = {left = {item = n}, right = {...}}}] belts, underground belts
+--             and splitters of the force with anything on them (left / right as the belt moves);
+--             belts_empty counts the force's belts there with nothing on them;
+--   poles:    [{name, x, y, network}] the force's electric poles;
+--   networks: [{network, production_max_w, accumulator_mj?, powered}] each of those poles'
+--             networks once: what its producers could give on the last tick that ran and the
+--             accumulators' charge; powered = either is above 0. Absent fields: not readable.
+-- Over MAX_BYTES: belts, then poles are cut from the end and `truncated` = true.
+function observe.world_context(force, surface, area)
+  local box = {{area.x1, area.y1}, {area.x2, area.y2}}
+  local belts, poles, nets, net_order = {}, {}, {}, {}
+  local empty = 0
+  local function inside(p)
+    return p.x >= area.x1 and p.x < area.x2 and p.y >= area.y1 and p.y < area.y2
+  end
+  for _, b in pairs(surface.find_entities_filtered{area = box, type = CONTEXT_BELTS,
+                                                    force = force}) do
+    if b.valid and inside(b.position) then
+      local lanes, any = {left = {}, right = {}}, false
+      local n = get(function() return b.get_max_transport_line_index() end) or 0
+      for i = 1, n do
+        local line = get(function() return b.get_transport_line(i) end)
+        if line then
+          local lane = lanes[lane_name(i)]
+          for _, it in pairs(get(function() return line.get_contents() end) or {}) do
+            local key = item_key(it.name, it.quality)
+            lane[key] = (lane[key] or 0) + it.count
+            any = true
+          end
+        end
+      end
+      if any then
+        belts[#belts + 1] = {name = b.name, x = r2(b.position.x), y = r2(b.position.y),
+                             items = lanes}
+      else
+        empty = empty + 1
+      end
+    end
+  end
+  for _, p in pairs(surface.find_entities_filtered{area = box, type = "electric-pole",
+                                                    force = force}) do
+    if p.valid and inside(p.position) then
+      local id = get(function() return p.electric_network_id end)
+      poles[#poles + 1] = {name = p.name, x = r2(p.position.x), y = r2(p.position.y),
+                           network = id}
+      if id ~= nil and nets[id] == nil then
+        local rec = {network = id}
+        local net = network_of(p)
+        local flow = net and get(function() return net.flow_last_tick end)
+        if flow then
+          local prod = math.floor((flow.maximum_production or 0) * 60 + 0.5)
+          local acc = (flow.accumulator_energy or 0) / 1e6
+          rec.production_max_w = prod
+          if (flow.accumulator_capacity or 0) > 0 then rec.accumulator_mj = r2(acc) end
+          rec.powered = prod > 0 or acc > 0
+        end
+        nets[id] = rec
+        net_order[#net_order + 1] = rec
+      end
+    end
+  end
+  local function by_pos(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    if a.x ~= b.x then return a.x < b.x end
+    return a.name < b.name
+  end
+  table.sort(belts, by_pos)
+  table.sort(poles, by_pos)
+  table.sort(net_order, function(a, b) return a.network < b.network end)
+  local out = {area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2}, belts = belts,
+               belts_total = #belts, belts_empty = empty, poles = poles, poles_total = #poles,
+               networks = net_order, tick = game.tick}
+  fit_lists(out, {belts, poles})
+  return out
+end
+
+---------------------------------------------------------------------------- can place
+
+observe.MAX_CAN_PLACE = 200  -- can_place: positions per call
+
+-- Not in the way of a building (the game's manual placement check lets a building stand on or
+-- over them) or not entities a player sees as blocking.
+local PLACE_SKIP = {resource = true, ["item-entity"] = true, corpse = true,
+                    ["character-corpse"] = true, ["entity-ghost"] = true, ["tile-ghost"] = true,
+                    particle = true, projectile = true, explosion = true, fish = true,
+                    ["item-request-proxy"] = true, ["highlight-box"] = true,
+                    ["flying-text"] = true, smoke = true, stream = true, beam = true,
+                    ["deconstructible-tile-proxy"] = true}
+local WORLD_BLOCKERS = {tree = true, ["simple-entity"] = true, cliff = true}
+local EPS_BOX = 1e-6
+
+local function boxes_overlap(a, b)
+  return a.left_top.x < b.right_bottom.x - EPS_BOX and b.left_top.x < a.right_bottom.x - EPS_BOX
+     and a.left_top.y < b.right_bottom.y - EPS_BOX and b.left_top.y < a.right_bottom.y - EPS_BOX
+end
+
+-- Why the game refused `name` at the snapped `pos` (box: its collision box there): the first
+-- thing in the way (a visible entity: collides_with_entity / a tree, rock or cliff:
+-- collides_with_world, with its name and position; one the force can't see is named only as
+-- collides_with_world), water under it (collides_with_world, water), no ore in a drill's mining
+-- area (needs_ore), an offshore pump off the shore (needs_shore), else cannot_place.
+local function refusal(surface, sight, proto, pos, box, radius)
+  for _, e in pairs(surface.find_entities_filtered{area = {box.left_top, box.right_bottom}}) do
+    if e.valid and not PLACE_SKIP[e.type] then
+      local eb = get(function() return e.bounding_box end) or box
+      if boxes_overlap(eb, box) then
+        if not sight.entity(e) then return {reason = "collides_with_world"} end
+        local r = {reason = WORLD_BLOCKERS[e.type] and "collides_with_world" or
+                   "collides_with_entity", with = e.name, at = pos_of(e.position)}
+        return r
+      end
+    end
+  end
+  local tb = {{math.floor(box.left_top.x), math.floor(box.left_top.y)},
+              {math.ceil(box.right_bottom.x), math.ceil(box.right_bottom.y)}}
+  local wet = surface.find_tiles_filtered{area = tb, collision_mask = {"water_tile"}}
+  if proto.type == "offshore-pump" then return {reason = "needs_shore"} end
+  if wet and #wet > 0 then return {reason = "collides_with_world", with = "water"} end
+  if proto.type == "mining-drill" then
+    local area = {{pos.x - radius, pos.y - radius}, {pos.x + radius, pos.y + radius}}
+    local ore = surface.find_entities_filtered{area = area, type = "resource"}
+    if #ore == 0 then return {reason = "needs_ore"} end
+  end
+  return {reason = "cannot_place"}
+end
+
+-- ap_can_place: could `name` facing `direction` (a defines.direction; dir_name its name) stand at
+-- each of `positions` ({x, y} list), by the game's manual placement check (build_check_type
+-- manual: the green / red ghost a player sees while placing; reach and the inventory not
+-- counted)? Reads only; no game time passes.
+-- Each position is snapped as the game snaps it. A position whose ground (the collision box, a
+-- tile around it, a drill's mining area) touches a chunk the force has not charted is
+-- `uncharted` and not checked at all (nothing about unknown land is read). Reply: placeable (the
+-- snapped positions [x, y] that can be placed), refused ([{x, y, reason, with?, at?}], see refusal),
+-- counts {ok, refused, uncharted}.
+function observe.can_place(force, surface, name, direction, dir_name, positions)
+  local proto = prototypes.entity[name]
+  local sight = honesty.sight(force, surface)
+  local radius = 0
+  if proto.type == "mining-drill" then
+    radius = get(function() return proto.mining_drill_radius end) or
+             math.max(proto.tile_width or 1, proto.tile_height or 1) / 2
+  end
+  local ok_list, refused = {}, {}
+  local counts = {ok = 0, refused = 0, uncharted = 0}
+  for _, p in ipairs(positions) do
+    local pos, box = honesty.snap(name, p, direction)
+    local look = {x1 = math.floor(math.min(box.left_top.x, pos.x - radius)) - 1,
+                  y1 = math.floor(math.min(box.left_top.y, pos.y - radius)) - 1,
+                  x2 = math.ceil(math.max(box.right_bottom.x, pos.x + radius)) + 1,
+                  y2 = math.ceil(math.max(box.right_bottom.y, pos.y + radius)) + 1}
+    local hidden = honesty.charted_area(force, surface, look, nil, sight)
+    if hidden.uncharted > 0 then
+      counts.uncharted = counts.uncharted + 1
+      refused[#refused + 1] = {x = pos.x, y = pos.y, reason = "uncharted"}
+    elseif surface.can_place_entity{name = name, position = pos, direction = direction,
+                                     force = force,
+                                     build_check_type = defines.build_check_type.manual} then
+      counts.ok = counts.ok + 1
+      ok_list[#ok_list + 1] = {pos.x, pos.y}
+    else
+      counts.refused = counts.refused + 1
+      local r = refusal(surface, sight, proto, pos, box, radius)
+      refused[#refused + 1] = {x = pos.x, y = pos.y, reason = r.reason, with = r.with,
+                               at = r.at}
+    end
+  end
+  return {name = name, direction = dir_name, placeable = ok_list, refused = refused, counts = counts,
+          tick = game.tick}
+end
+
 return observe

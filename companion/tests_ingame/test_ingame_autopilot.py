@@ -95,7 +95,8 @@ def test_take_over_start_take_back_end(h):
     assert not ticks_advance(h), "Take over must pause the game"
 
     assert h.rcon("ap_start", {"run_id": "other"})["error"] == "no_run"
-    assert h.rcon("ap_start", {"run_id": rid}) == {"ok": True, "paused": True}
+    assert h.rcon("ap_start", {"run_id": rid}) == {"ok": True, "paused": True,
+                                                   "pause_while_thinking": True}
     r = poll(h)
     assert r["state"] == "running" and r["paused"] is True
 

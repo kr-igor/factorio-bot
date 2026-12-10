@@ -62,10 +62,30 @@ def test_start_moves_to_running_and_stays_paused(lua_mod):
     lua_mod.run.request(1, "x")
     rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
     lua_mod.game.tick_paused = False  # whatever happened meanwhile, a started run is paused
-    assert lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}') == {"ok": True, "paused": True}
+    # no run option: pause_while_thinking (the companion always sends it)
+    assert lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}') == {
+        "ok": True, "paused": True, "pause_while_thinking": True}
     assert lua_mod.game.tick_paused is True
     out = lua_mod.invoke("ap_poll", "{}")
     assert out["state"] == "running" and out["run_id"] == rid and out["paused"] is True
+
+
+def test_start_without_pause_while_thinking_runs_the_game(lua_mod):
+    lua_mod.run.request(1, "x")
+    assert lua_mod.game.tick_paused is True  # requested: paused until the companion starts it
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    out = lua_mod.invoke("ap_start", f'{{"run_id":"{rid}","pause_while_thinking":false}}')
+    assert out == {"ok": True, "paused": False, "pause_while_thinking": False}
+    assert lua_mod.game.tick_paused is False and lua_mod.run.pauses_while_thinking() is False
+    assert lua_mod.invoke("ap_poll", "{}")["paused"] is False
+
+
+@pytest.mark.parametrize("bad", ['"no"', "0", "1", "{}"])
+def test_start_refuses_a_pause_option_that_is_not_a_boolean(lua_mod, bad):
+    lua_mod.run.request(1, "x")
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    out = lua_mod.invoke("ap_start", f'{{"run_id":"{rid}","pause_while_thinking":{bad}}}')
+    assert out["error"] == "bad_args" and lua_mod.run.state() == "requested"
 
 
 def test_start_with_no_run_is_no_run(lua_mod):

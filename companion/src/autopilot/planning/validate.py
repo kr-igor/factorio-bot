@@ -12,7 +12,21 @@ warnings_count, stats}; ok: no errors. Lists are capped (at most PER_CODE findin
 ERRORS_CAP / WARNINGS_CAP in all); counts per code are always whole.
 
 The world: entities already there (the force's own and others'), water, resources, trees and
-rocks, cliffs, and the chunks the force has not charted. Uncharted ground is unknown, never free:
+rocks, cliffs, and the chunks the force has not charted. The world's buildings in the area read
+always count as they stand: they collide, their poles' supply areas power the plan's buildings
+and their wires join its poles, their belts and chests are inserters' targets.
+
+World context (plan_check {context: "world"}: `world["context"]`, ap_world_context as
+GameClient.world_context merges it): what the force's own buildings carry and how they are
+powered, read too (poles up to 30 tiles out, beyond the ground's area, join the network for
+their wires). Then a plan inserter taking from a belt in the world sees the items on it now,
+a belt in the world feeding one of the plan's edge belts carries its items into the plan (as an
+input would), a world inserter feeding a plan burner from a world belt is traced the same way,
+and a world network counts as a source only when it has power now (production or stored energy;
+unknown counts, as without context). Errors that remain name what is missing: the nearest pole
+for no_power, the nearest belt of the force carrying a fuel it burns for burner_not_fed. Without
+context (the default) a world belt's items are not known: a plan inserter taking from one finds
+nothing from the plan reaching it. Uncharted ground is unknown, never free:
 an entry there gets `unknown_ground`, and checks needing that ground (water, ore) are not passed
 for it. Without a world only the plan itself is checked (`stats.world` says so).
 
@@ -130,6 +144,24 @@ class _World:
                        if isinstance(c, dict) and "x" in c and "y" in c]
         self.uncharted = {(int(c[0]), int(c[1])) for c in world.get("uncharted") or []
                           if isinstance(c, (list, tuple)) and len(c) >= 2}
+        ctx = world.get("context")
+        self.context = isinstance(ctx, dict)
+        ctx = ctx if isinstance(ctx, dict) else {}
+        belt_items: dict[tuple[float, float], dict] = {}
+        for b in ctx.get("belts") or []:
+            if isinstance(b, dict) and "x" in b and "y" in b:
+                items = b.get("items") if isinstance(b.get("items"), dict) else {}
+                belt_items[(round(float(b["x"]), 2), round(float(b["y"]), 2))] = {
+                    lane: {_item_name(k): n for k, n in (v or {}).items()}
+                    for lane, v in items.items() if isinstance(v, dict)}
+        pole_net: dict[tuple[float, float], Any] = {}
+        for q in ctx.get("poles") or []:
+            if isinstance(q, dict) and "x" in q and "y" in q:
+                pole_net[(round(float(q["x"]), 2), round(float(q["y"]), 2))] = q.get("network")
+        self.net_powered: dict[Any, bool | None] = {}
+        for n in ctx.get("networks") or []:
+            if isinstance(n, dict) and n.get("network") is not None:
+                self.net_powered[n["network"]] = n.get("powered")
         self.parts: list[dict] = []
         self.unknown_names = 0
         for e in world.get("entities") or []:
@@ -148,10 +180,51 @@ class _World:
             if e.get("belt_to_ground_type") in ("input", "output"):
                 p["type"] = e["belt_to_ground_type"]
             p["tiles"] = g.footprint(gd, p)
+            if self.context and not p.get("force"):
+                key = (round(p["x"], 2), round(p["y"], 2))
+                typ = gd.entities[p["name"]].type
+                if typ in BELTS:
+                    lanes = belt_items.get(key, {})
+                    p["items"] = {k for lane in lanes.values() for k, n in lane.items() if n}
+                elif typ == "electric-pole":
+                    p["network"] = pole_net.get(key)
+            self.parts.append(p)
+        # poles of the force the context read beyond the ground's area (a big pole's wires
+        # reach 30 tiles): parts for the network only (far from the plan, they collide with
+        # nothing of it)
+        have = {(round(p["x"], 2), round(p["y"], 2)) for p in self.parts}
+        for q in ctx.get("poles") or []:
+            if not isinstance(q, dict) or q.get("name") not in gd.entities:
+                continue
+            key = (round(float(q["x"]), 2), round(float(q["y"]), 2))
+            if key in have:
+                continue
+            p = {"name": q["name"], "x": float(q["x"]), "y": float(q["y"]),
+                 "direction": "north", "ref": "world", "world": True,
+                 "network": q.get("network")}
+            p["tiles"] = g.footprint(gd, p)
             self.parts.append(p)
 
     def known(self, t: tuple[int, int]) -> bool:
         return self.given and (t[0] // CHUNK, t[1] // CHUNK) not in self.uncharted
+
+
+def _item_name(key: str) -> str:
+    """An item key as the mod lists it ("name" or "name@quality") -> the item's name."""
+    return str(key).split("@", 1)[0]
+
+
+def _box_gap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+             ) -> float:
+    """The distance between two boxes (0 when they touch or overlap)."""
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _where(p: dict) -> str:
+    """A part as a finding names it: its ref, or "in the world"."""
+    return "in the world" if p.get("world") else g._label(p)
 
 
 def _rect_cells(r: Any) -> list[tuple[int, int]]:
@@ -883,6 +956,7 @@ def _power(gd, plan_parts, world, rep, stats) -> None:
                     parent[max(ri, rj)] = min(ri, rj)
     electric, covered = 0, 0
     sources: set[int] = set()
+    covers: list[tuple[dict, list[int]]] = []
     for p in allp:
         proto = gd.entities[p["name"]]
         if not proto.is_electric or proto.type == "electric-pole" or p.get("force"):
@@ -896,23 +970,57 @@ def _power(gd, plan_parts, world, rep, stats) -> None:
         electric += 1
         if net:
             covered += 1
+            covers.append((p, net))
         else:
             what = "can't feed the network" if proto.type == "generator" else "gets no power"
-            rep.error("no_power", p, f"is in no pole's supply area: it {what}.")
+            msg = f"is in no pole's supply area: it {what}."
+            if world.context:
+                msg += " " + _nearest_pole(box, poles, supply)
+            rep.error("no_power", p, msg)
+    # a world pole's network powers the plan; with context only when it has power now (unknown:
+    # counted, as without context)
     world_nets = {find(i) for i, p in enumerate(poles) if p.get("world")}
+    live_nets = {find(i) for i, p in enumerate(poles) if p.get("world") and (
+        not world.context or world.net_powered.get(p.get("network")) is not False)}
     nets = {}
     for i, p in enumerate(poles):
         if not p.get("world"):
             nets.setdefault(find(i), p)
     for root, p in sorted(nets.items()):
-        if root in world_nets or root in sources:
+        if root in live_nets or root in sources:
+            continue
+        if root in world_nets:
+            rep.warn("power_no_source", p, "its poles reach poles of yours in the world whose "
+                     "network has no power now (no production, no stored energy), and no "
+                     "generator.")
             continue
         where = "no pole of yours in the world within wire reach and " if world.given else ""
         rep.warn("power_no_source", p, f"its poles reach {where}no generator: the network "
                  "has no power source.")
+    if world.context:
+        dead = (world_nets - live_nets) - sources - set(nets)
+        for p, net in covers:
+            if set(net) <= dead:
+                rep.warn("world_network_unpowered", p, "its only supply is from poles of yours "
+                         "in the world whose network has no power now (no production, no "
+                         "stored energy).")
     stats["power"] = {"electric": electric, "covered": covered,
                       "poles": sum(1 for p in plan_parts if _type(gd, p) == "electric-pole"),
                       "networks": len(nets)}
+
+
+def _nearest_pole(box: tuple, poles: list[dict], supply: list[tuple]) -> str:
+    """With world context: the pole whose supply area is nearest to `box`, as a fact."""
+    best = None
+    for p, s in zip(poles, supply):
+        d = _box_gap(box, s)
+        if best is None or d < best[0]:
+            best = (d, p)
+    if best is None:
+        return "No pole of yours stands in the area read around the plan."
+    d, p = best
+    return (f"Nearest pole: {p['name']} ({_where(p)}) at ({p['x']}, {p['y']}); its supply "
+            f"area ends {round(d, 2)} tiles from it.")
 
 
 # ------------------------------------------------------------------ fuel
@@ -921,16 +1029,31 @@ def _fuel(gd, plan, plan_parts, ends, rep, stats, world, inputs, lanes_ok) -> No
     """The player's rule: every burner is fed by an inserter from a belt, and that belt carries
     fuel. What a belt carries comes from flow's item tracing (lanes from drills, machines,
     inserters and the plan's named `inputs`); a belt fed from outside the plan with nothing
-    named in inputs is unknown (a warning), a belt known to carry no fuel an error."""
+    named in inputs is unknown (a warning), a belt known to carry no fuel an error. With world
+    context, a belt in the world carries what is on it now (and feeds it into the plan's belts
+    it runs into)."""
     from autopilot.planning import flow  # flow builds on this module's belt rules
     burners = [p for p in plan_parts if gd.entities[p["name"]].is_burner]
     carried: dict[str, set[str]] | None = None
     if lanes_ok:
         try:
-            carried = flow.pickup_items(gd, plan, inputs, world.raw if world.given else None)
+            flow_inputs = _context_inputs(gd, plan_parts, world, inputs) if world.context \
+                else inputs
+            carried = flow.pickup_items(gd, plan, flow_inputs,
+                                        world.raw if world.given else None)
         except (ValueError, KeyError):
             carried = None
-    by_id = {id(q): q for q in plan_parts}
+    inserters = {id(q): q for q in plan_parts + world.parts}
+
+    def items_of(q: dict) -> set[str]:
+        """What the inserter q finds where it picks up."""
+        src = ends.get(id(q), (None, None))[0]
+        if world.context and src is not None and src.get("world") and "items" in src:
+            return set(src["items"])  # a belt of yours in the world: what is on it now
+        if q.get("world"):
+            return {"?"}
+        return carried.get(g._label(q), {"?"}) if carried is not None else {"?"}
+
     fed = fuelled = unknown = 0
     for p in burners:
         feeders = []
@@ -939,19 +1062,28 @@ def _fuel(gd, plan, plan_parts, ends, rep, stats, world, inputs, lanes_ok) -> No
             if src is not None and _type(gd, src) in BELTS:
                 feeders.append(p)
         else:
-            feeders = [by_id.get(k, WORLD) for k, (src, dst) in ends.items()
+            feeders = [inserters.get(k, WORLD) for k, (src, dst) in ends.items()
                        if dst is p and src is not None and _type(gd, src) in BELTS]
-        if not feeders:
-            rep.error("burner_not_fed", p, "no inserter feeds it fuel from a belt (the player's "
-                      "rule: burners are fuelled by inserters from a belt, nothing by hand).")
-            continue
-        fed += 1
         fuels = {n for n, it in gd.items.items() if it.fuel_value_mj and
                  set(it.fuel_categories) & set(gd.entities[p["name"]].fuel_categories)}
+        if not feeders:
+            msg = ("no inserter feeds it fuel from a belt (the player's rule: burners are "
+                   "fuelled by inserters from a belt, nothing by hand).")
+            if world.context:
+                msg += " " + _nearest_fuel_belt(gd, p, world, fuels)
+            rep.error("burner_not_fed", p, msg)
+            continue
+        fed += 1
         items: set[str] = set()
-        for q in feeders:  # a world inserter's belt: unknown
-            items |= carried.get(g._label(q), {"?"}) if carried is not None and q is not WORLD \
-                else {"?"}
+        from_world = foreign = False
+        for q in feeders:
+            if q is WORLD:
+                items |= {"?"}
+                continue
+            items |= items_of(q)
+            src = ends.get(id(q), (None, None))[0]
+            from_world = from_world or bool(src is not None and src.get("world"))
+            foreign = foreign or bool(src is not None and src.get("force"))
         if items & fuels:
             fuelled += 1
         elif "?" in items:
@@ -963,10 +1095,67 @@ def _fuel(gd, plan, plan_parts, ends, rep, stats, world, inputs, lanes_ok) -> No
                      "there in plan_check's inputs to have its fuel checked.")
         else:
             what = ", ".join(sorted(items)) or "nothing"
-            rep.error("burner_no_fuel", p, f"the belt its inserter takes from carries {what}, "
-                      "no fuel it burns (the player's rule: burners are fuelled from a belt).")
+            if world.context and foreign:
+                msg = ("the belt its inserter takes from belongs to another force: what it "
+                       "carries is not read.")
+            elif world.context and from_world:
+                msg = (f"the belt its inserter takes from (yours, in the world) carries {what} "
+                       "now, no fuel it burns.")
+            elif from_world:
+                msg = ("the belt its inserter takes from stands in the world: nothing of the "
+                       "plan reaches it, so it carries nothing known (plan_check with context "
+                       "\"world\" reads what is on it).")
+            else:
+                msg = (f"the belt its inserter takes from carries {what}, no fuel it burns (the "
+                       "player's rule: burners are fuelled from a belt).")
+            rep.error("burner_no_fuel", p, msg)
     stats["burners"] = {"count": len(burners), "fed_from_belt": fed, "fuel_on_belt": fuelled,
                         "fuel_unknown": unknown}
+
+
+def _context_inputs(gd: GameData, plan_parts: list[dict], world: _World, inputs: Any) -> Any:
+    """The plan's inputs plus, for each belt of yours in the world that runs into one of the
+    plan's belts, what is on it now (at a nominal 1 item/s: only which items matter here). A
+    key Claude named itself keeps Claude's entry."""
+    out = dict(inputs) if isinstance(inputs, dict) else {}
+    plan_belt: dict[tuple[int, int], dict] = {}
+    for p in plan_parts:
+        if _type(gd, p) in BELTS:
+            for t in p["tiles"]:
+                plan_belt.setdefault(t, p)
+    for p in world.parts:
+        items = [i for i in sorted(p.get("items") or ()) if i in gd.items]
+        if not items or _type(gd, p) not in BELTS:
+            continue
+        if _type(gd, p) == "underground-belt" and p.get("type") == "input":
+            continue  # its items go under the ground to its output
+        vx, vy = g.VECTORS[p["direction"]]
+        for t in p["tiles"]:
+            n = (t[0] + vx, t[1] + vy)
+            q = plan_belt.get(n)
+            if n in p["tiles"] or q is None or g.VECTORS[q["direction"]] == (-vx, -vy):
+                continue
+            key = f"{n[0] + 0.5},{n[1] + 0.5}"
+            if key not in out:
+                out[key] = {i: 1.0 for i in items}
+    return out or None
+
+
+def _nearest_fuel_belt(gd: GameData, p: dict, world: _World, fuels: set[str]) -> str:
+    """With world context: the nearest belt of yours in the world with a fuel p burns on it."""
+    best = None
+    for q in world.parts:
+        on = sorted(set(q.get("items") or ()) & fuels)
+        if not on:
+            continue
+        d = math.hypot(q["x"] - p["x"], q["y"] - p["y"])
+        if best is None or d < best[0]:
+            best = (d, q, on)
+    if best is None:
+        return "No belt of yours in the area read around the plan carries a fuel it burns now."
+    d, q, on = best
+    return (f"Nearest belt of yours carrying a fuel it burns ({', '.join(on)}): at "
+            f"({q['x']}, {q['y']}), {round(d, 1)} tiles away.")
 
 
 
@@ -1003,6 +1192,12 @@ def validate(gd: GameData, plan: dict, world: dict | None = None, inputs: Any = 
                          "uncharted_chunks": len(w.uncharted), "unknown_ground_tiles": unknown}
         if w.unknown_names:
             head["world"]["unknown_names"] = w.unknown_names
+        if w.context:
+            head["world"]["context"] = {
+                "belts_with_items": sum(1 for p in w.parts if p.get("items")),
+                "poles": sum(1 for p in w.parts if "network" in p),
+                "networks_powered": sum(1 for v in w.net_powered.values() if v is True),
+                "networks_unpowered": sum(1 for v in w.net_powered.values() if v is False)}
     else:
         head["world"] = "not checked (no world given): the plan against itself only"
     return _result(rep, {**head, **stats})

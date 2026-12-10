@@ -5,14 +5,17 @@ read from ~/.local/share/claude-autopilot/rcon-password if that file exists, els
 AUTOPILOT_RCON_QUIET_S (a reply is complete after this long with no further packet; default 0.15).
 Companion: AUTOPILOT_ACTION_CAP_S, AUTOPILOT_POLL_INTERVAL_S, AUTOPILOT_UNREACHABLE_GIVE_UP_S,
 AUTOPILOT_RUNS_DIR,
-AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN, AUTOPILOT_CLAUDE_MODEL (unset: the account's
-default model; set: passed to Claude Code as --model).
+AUTOPILOT_CLAUDE_CONFIG_DIR, AUTOPILOT_CLAUDE_BIN, AUTOPILOT_CLAUDE_MODEL (passed to Claude Code as --model; unset or empty:
+DEFAULT_CLAUDE_MODEL, claude-sonnet-5-5, the player's choice of 2026-12-10).
 Long runs (longrun.py): AUTOPILOT_MAX_WALL_S, AUTOPILOT_MAX_TOOL_CALLS, AUTOPILOT_MAX_GAME_TICKS
 (the run's caps; unset or 0: no cap; copied into the run's setup.json when it starts, raised on
 resume with `python -m autopilot resume <run> --max-...`), AUTOPILOT_CHECKPOINT_GAME_MIN (game
 minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHECKPOINT_TECHS
 (comma-separated technologies whose research finishing saves a checkpoint; default: the green
 science path, CHECKPOINT_TECHS).
+Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
+default: it keeps running between commands, the player's decision of 2026-12-09; sent to the mod
+with ap_start as the run option pause_while_thinking).
 Objective check (judge.py): AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN (game minutes from the end of the
 first 10-minute window to the start of the second; default 20; 0: one window only).
 
@@ -44,6 +47,10 @@ def _read_password_file(path: Path) -> str:
         return ""
 
 
+# The model Claude Code plays with unless AUTOPILOT_CLAUDE_MODEL names another (passed as --model).
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+
+
 # Technologies on the way to green science at scale (the plan's research path through
 # automation-2): finishing one saves a checkpoint.
 CHECKPOINT_TECHS = ("automation", "electric-mining-drill", "logistics", "steel-processing",
@@ -59,6 +66,19 @@ def _positive(env: Mapping[str, str], key: str, kind: type) -> float | int | Non
     if value < 0:
         raise ValueError(f"{key} must be >= 0, got {raw}")
     return value or None
+
+
+def _flag(env: Mapping[str, str], key: str, default: bool) -> bool:
+    """A boolean setting: 1 / true / yes / on or 0 / false / no / off; unset or empty is the
+    default; anything else is an error."""
+    raw = env.get(key, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{key} must be 0 or 1, got {env[key]!r}")
 
 
 def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
@@ -90,7 +110,7 @@ class Settings:
     runs_dir: Path = None  # type: ignore[assignment]  # filled in __post_init__
     claude_config_dir: Path = None  # type: ignore[assignment]
     claude_bin: str | Sequence[str] = "claude"
-    claude_model: str | None = None
+    claude_model: str | None = DEFAULT_CLAUDE_MODEL
     # Long runs: caps (None: off) and checkpoint saves.
     max_wall_s: float | None = None
     max_tool_calls: int | None = None
@@ -99,6 +119,9 @@ class Settings:
     checkpoint_techs: tuple[str, ...] = CHECKPOINT_TECHS
     # The objective check's second window starts this many game minutes after the first (0: off).
     objective_sustain_gap_min: float = 20
+    # The run option sent with ap_start: pause the game whenever no command runs (True), or keep
+    # it running between commands (False: the default, the player's decision of 2026-12-09).
+    pause_while_thinking: bool = False
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -124,13 +147,14 @@ class Settings:
             "action_poll_s": float(env.get("AUTOPILOT_ACTION_POLL_S", "0.02")),
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
-            "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or None,
+            "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),
             "max_tool_calls": _positive(env, "AUTOPILOT_MAX_TOOL_CALLS", int),
             "max_game_ticks": _positive(env, "AUTOPILOT_MAX_GAME_TICKS", int),
             "checkpoint_game_min": float(env.get("AUTOPILOT_CHECKPOINT_GAME_MIN", "30")),
             "objective_sustain_gap_min": _non_negative(env, "AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN",
                                                        20.0),
+            "pause_while_thinking": _flag(env, "AUTOPILOT_PAUSE_WHILE_THINKING", False),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

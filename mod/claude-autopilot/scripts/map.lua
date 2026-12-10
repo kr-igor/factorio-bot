@@ -421,4 +421,93 @@ function map.view(force, surface, from, view)
   return out
 end
 
+---------------------------------------------------------------------------- ore tiles
+
+map.MAX_ORE_SIDE = 256     -- ore_tiles: an area's tiles per side
+map.MAX_ORE_BYTES = 8000   -- ore_tiles: the reply's JSON stays under this (rows cut past it)
+
+-- ap_ore_tiles: the tiles of `resource` inside `area` ({x1, y1, x2, y2}, whole tiles, at most
+-- MAX_ORE_SIDE per side) as the map's ore overlay shows them: only in chunks the force has
+-- charted (honesty.sight); the rest of the area is reported only as uncharted chunks ([cx, cy]:
+-- where the map is black, never what is there). Reads only (find_entities_filtered per charted
+-- chunk); no game time passes.
+--   rows:    [[y, x, w, x, w, ...], ...] per tile row (y) the runs of ore tiles: each from x,
+--            w tiles long; rows sorted by y, runs by x;
+--   tiles, amount {total, min, max, mean}: over every ore tile found in the area (a fluid such
+--            as crude oil: its wells and their yield amounts);
+--   charted_chunks, uncharted_chunks, uncharted.
+-- Past MAX_ORE_BYTES the last rows are left out: truncated = true, rows_listed, and next_y1 (the
+-- first row left out: ask again from there).
+function map.ore_tiles(force, surface, resource, area)
+  local sight = honesty.sight(force, surface)
+  local hidden = honesty.charted_area(force, surface, area, nil, sight)
+  local C = map.CHUNK
+  local rows, seen = {}, {}
+  local tiles, total, lo, hi = 0, 0, nil, nil
+  for _, c in ipairs(hidden.charted) do
+    local x1, y1 = math.max(area.x1, c.x * C), math.max(area.y1, c.y * C)
+    local x2, y2 = math.min(area.x2, c.x * C + C), math.min(area.y2, c.y * C + C)
+    for _, e in pairs(surface.find_entities_filtered{area = {{x1, y1}, {x2, y2}},
+                                                      type = "resource", name = resource}) do
+      if e.valid then
+        local tx, ty = math.floor(e.position.x), math.floor(e.position.y)
+        local key = tx .. "," .. ty
+        if tx >= x1 and tx < x2 and ty >= y1 and ty < y2 and not seen[key] then
+          seen[key] = true
+          local row = rows[ty]
+          if row == nil then row = {}; rows[ty] = row end
+          row[#row + 1] = tx
+          local a = e.amount or 0
+          tiles = tiles + 1
+          total = total + a
+          if lo == nil or a < lo then lo = a end
+          if hi == nil or a > hi then hi = a end
+        end
+      end
+    end
+  end
+  local ys = {}
+  for y in pairs(rows) do ys[#ys + 1] = y end
+  table.sort(ys)
+  local out_rows = {}
+  for _, y in ipairs(ys) do
+    local xs = rows[y]
+    table.sort(xs)
+    local r = {y}
+    local start, prev = nil, nil
+    for _, x in ipairs(xs) do
+      if start ~= nil and x == prev + 1 then
+        prev = x
+      else
+        if start ~= nil then r[#r + 1] = start; r[#r + 1] = prev - start + 1 end
+        start, prev = x, x
+      end
+    end
+    if start ~= nil then r[#r + 1] = start; r[#r + 1] = prev - start + 1 end
+    out_rows[#out_rows + 1] = r
+  end
+  local uncharted = {}
+  for i, c in ipairs(hidden.uncharted_list) do uncharted[i] = {c.x, c.y} end
+  local out = {resource = resource,
+               area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2},
+               rows = out_rows, tiles = tiles,
+               amount = {total = total, min = lo or 0, max = hi or 0,
+                         mean = tiles > 0 and math.floor(total / tiles + 0.5) or 0},
+               charted_chunks = #hidden.charted, uncharted_chunks = hidden.uncharted,
+               uncharted = uncharted, tick = game.tick}
+  local size = #helpers.table_to_json(out)
+  if size > map.MAX_ORE_BYTES then
+    local n_rows = #out_rows
+    while #out_rows > 0 and #helpers.table_to_json(out) > map.MAX_ORE_BYTES do
+      local cut = math.max(1, math.floor(#out_rows / 8))
+      for _ = 1, cut do out_rows[#out_rows] = nil end
+    end
+    out.truncated = true
+    out.rows_listed = #out_rows
+    out.rows_total = n_rows
+    out.next_y1 = ys[#out_rows + 1]
+  end
+  return out
+end
+
 return map

@@ -23,8 +23,8 @@ What each poll leads to:
   checks (then `run_end` "objective_not_met"); incomplete (e.g. the game unreachable) ->
   claude_finished with the check marked incomplete. Take back during the check (either window or
   the gap) ends the run, the check marked incomplete.
-- Claude exits non-zero: the run is suspended. The game stays paused and the mod's run stays
-  `running`; `run_end` with reason "suspended", the session id and exit code; the log says how
+- Claude exits non-zero: the run is suspended. The mod's run stays `running` (the game paused
+  with pause_while_thinking, else running on with the character idle); `run_end` with reason "suspended", the session id and exit code; the log says how
   to resume (stop the companion, then `python -m autopilot resume <run>`). Take back still ends
   it.
 - On the first successful poll after start (not in resume mode), a run the mod reports that no
@@ -46,7 +46,7 @@ Long runs (longrun.py):
 - Caps (setup.json `caps`, from Settings; raised with `resume --max-...`): a tool call past a cap
   returns `cap_reached` without running; on the next poll (and on every poll for the wall-time
   cap) the daemon stops Claude, saves a checkpoint and records `run_end` reason "capped" with
-  the cap and the checkpoint's name. The game stays paused in the run, as after a crash: resume
+  the cap and the checkpoint's name. The run stays in the game, as after a crash: resume
   it with a raised cap (`python -m autopilot resume <run> --max-tool-calls N`), or Take back.
 - Checkpoint saves on a game-time interval and when a technology on the objective's path is
   researched (the tools do these after a call), and at the run's end: before ap_end when Claude
@@ -196,6 +196,12 @@ class ActiveRun:
     @property
     def run_id(self) -> str:
         return self.run.run_id
+
+
+def run_pauses(run: Run) -> bool:
+    """The run's pause_while_thinking, as its ap_start sent it (setup.json); a run from before
+    the option paused."""
+    return bool(run.setup.get("pause_while_thinking", True))
 
 
 def work_dir(settings: Settings, run: Run) -> Path:
@@ -436,7 +442,7 @@ class Daemon:
             raise ResumeError(
                 f"cannot resume {run.dir_name}: the game reports state {state!r} with run "
                 f"{run_id!r}, not the suspended run {run.run_id!r} (the run is resumable only "
-                "while the game is still paused in it)")
+                "while the game still has it)")
         session = point["session_id"]
         log.info("resuming run %s (Claude session %s, after %s)", run.dir_name, session,
                  point["reason"])
@@ -455,7 +461,8 @@ class Daemon:
             log.error("ap_setup failed for run %s: %s; will retry", run_id, e)
             return
         setup = {k: v for k, v in setup.items() if k != "ok"}
-        prompt = launcher.render_system_prompt(objective)
+        pause = self.settings.pause_while_thinking
+        prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause)
         meta = {"model": self.settings.claude_model,
                 "claude_code_version": await self._get_claude_version(),
                 "prompt_tools_sha256": launcher.prompt_tools_sha256(
@@ -463,11 +470,12 @@ class Daemon:
                 "caps": longrun.caps_from_settings(self.settings),
                 "start_tick": setup.get("tick", tick),
                 "checkpoint_game_min": self.settings.checkpoint_game_min,
-                "checkpoint_techs": list(self.settings.checkpoint_techs)}
+                "checkpoint_techs": list(self.settings.checkpoint_techs),
+                "pause_while_thinking": pause}
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
-            await self.game.start(run_id)
+            await self.game.start(run_id, pause_while_thinking=pause)
         except (GameError, RconUnavailable) as e:
             log.error("ap_start failed for run %s: %s", run_id, e)
             run.timeline.record("run_end", reason="start_failed", error=str(e), session_id=None)
@@ -479,7 +487,8 @@ class Daemon:
     async def _launch(self, a: ActiveRun, resume_session: str | None, *, tick: int | None = None,
                       resume_from: dict | None = None) -> None:
         run, s = a.run, self.settings
-        prompt = launcher.render_system_prompt(run.objective)
+        prompt = launcher.render_system_prompt(run.objective,
+                                               pause_while_thinking=run_pauses(run))
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
         prompt_path.write_text(prompt, encoding="utf-8")
         cwd = work_dir(s, run)
@@ -495,7 +504,7 @@ class Daemon:
             return
         a.guard = longrun.RunGuard(run, s, tick=tick)
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
-                                give_up_s=s.unreachable_give_up_s)
+                                give_up_s=s.unreachable_give_up_s, observation_events=True)
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a))
         a.http = McpHttpServer(server)
@@ -616,8 +625,8 @@ class Daemon:
         a.run.timeline.record("run_end", reason="suspended", session_id=session,
                               exit_code=info.code, last_result=info.last_result,
                               checkpoint=cp, **self._usage(a))
-        log.warning("run %s: Claude Code exited with code %d; the run is suspended and the game "
-                    "stays paused. To resume: stop this companion (Ctrl-C), then run "
+        log.warning("run %s: Claude Code exited with code %d; the run is suspended and stays "
+                    "in the game. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
                     a.run.dir_name, info.code, a.run.dir_name)
 
@@ -679,8 +688,8 @@ class Daemon:
                            resume_from={"reason": "objective_check_failed", "check": result})
 
     async def _cap_run(self, a: ActiveRun, exit_info: launcher.ExitInfo | None = None) -> None:
-        """A cap was reached: stop Claude, save, record run_end "capped"; the game stays paused
-        in the run (resumable with a raised cap)."""
+        """A cap was reached: stop Claude, save, record run_end "capped"; the run stays in the
+        game (resumable with a raised cap)."""
         assert a.guard is not None
         cap = a.guard.cap_hit or a.guard.check() or {}
         if exit_info is None and a.claude is not None:
@@ -695,7 +704,7 @@ class Daemon:
                               last_result=exit_info.last_result if exit_info else None,
                               **self._usage(a))
         flag = CAP_FLAGS.get(cap.get("cap"), "--max-tool-calls")
-        log.warning("run %s reached its %s cap (%s of %s); Claude stopped, the game is paused%s. "
+        log.warning("run %s reached its %s cap (%s of %s); Claude stopped, the run stays%s. "
                     "To go on: stop this companion (Ctrl-C), then run `python -m autopilot "
                     "resume %s %s N` with a higher N. Take back in the game ends the run.",
                     a.run.dir_name, cap.get("cap"), cap.get("used"), cap.get("limit"),

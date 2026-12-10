@@ -36,15 +36,26 @@ TILES_SIDE = 64  # ap_tiles: tiles per side of one request (the mod's cap)
 MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 
 
+# The observations that also ask for the game events when a client has observation_events: the
+# game may run between commands (pause_while_thinking off), so an attack while Claude thinks
+# reaches the next result even when that is an observation.
+OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
+                          protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
+                          protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
+                          protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE))
+
+
 class GameClient:
     """`status` asks the mod for its game events (ap_status {game_events: true}: what happened in
     the world since the last such read, cleared on read; the daemon's poll never asks, so it
     doesn't take them) and keeps them until `take_events` (the tools attach them to the next tool
-    result)."""
+    result). With `observation_events` (the tools' client) every observation asks for them too
+    (the mod adds them to any reply asked with game_events: true)."""
 
     def __init__(self, client: protocol.CommandClient, *, poll_interval_s: float = 0.25,
-                 give_up_s: float = 5.0, clock=time.monotonic):
+                 give_up_s: float = 5.0, clock=time.monotonic, observation_events: bool = False):
         self.client = client
+        self.observation_events = observation_events
         self.poll_interval_s = poll_interval_s
         self.give_up_s = give_up_s
         self._clock = clock
@@ -58,12 +69,15 @@ class GameClient:
         self.display_why: str | None = None
 
     async def _call(self, name: str, args: dict) -> dict[str, Any]:
+        events = self.observation_events and name in OBSERVATIONS
+        if events:
+            args = {**args, "game_events": True}
         reply = await protocol.call(self.client, name, args)
         tick = reply.get("tick")
         if isinstance(tick, int) and not isinstance(tick, bool):
             self.last_tick = tick
             self.tick_updates += 1
-        return reply
+        return self._keep_events(reply) if events else reply
 
     def _keep_events(self, reply: dict) -> dict:
         """Move the reply's game_events (and game_events_dropped) into pending_events."""
@@ -105,8 +119,13 @@ class GameClient:
         """ap_goal: the panel's goal line (display only)."""
         return await self._call(protocol.GOAL, {"text": text})
 
-    async def start(self, run_id: str) -> dict:
-        return await self._call(protocol.START, {"run_id": run_id})
+    async def start(self, run_id: str, pause_while_thinking: bool | None = None) -> dict:
+        """ap_start. `pause_while_thinking`: the run option (None: left out, the mod's default,
+        which pauses); False keeps the game running between commands."""
+        args: dict[str, Any] = {"run_id": run_id}
+        if pause_while_thinking is not None:
+            args["pause_while_thinking"] = bool(pause_while_thinking)
+        return await self._call(protocol.START, args)
 
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})
@@ -274,6 +293,48 @@ class GameClient:
         out["uncharted_chunks"] = len(out["uncharted"])
         out["tick"] = self.last_tick
         return out
+
+    async def world_context(self, x1: int, y1: int, x2: int, y2: int) -> dict:
+        """What the force's own belts in [x1, x2) x [y1, y2) carry and its poles' networks
+        (ap_world_context, asked in blocks of at most TILES_SIDE tiles), merged: belts and
+        poles listed once each (by name and position), networks once per id, belts_empty
+        summed; truncated when any block was cut."""
+        out: dict[str, Any] = {"belts": [], "poles": [], "networks": [], "belts_empty": 0}
+        seen: set[tuple] = set()
+        nets: set[Any] = set()
+        cut = False
+        for by in range(y1, y2, TILES_SIDE):
+            for bx in range(x1, x2, TILES_SIDE):
+                r = await self._call(protocol.WORLD_CONTEXT, {
+                    "x1": bx, "y1": by, "x2": min(bx + TILES_SIDE, x2),
+                    "y2": min(by + TILES_SIDE, y2)})
+                cut = cut or bool(r.get("truncated"))
+                out["belts_empty"] += r.get("belts_empty") or 0
+                for key in ("belts", "poles"):
+                    for e in r.get(key) or []:
+                        if not isinstance(e, dict):
+                            continue
+                        k = (key, e.get("name"), e.get("x"), e.get("y"))
+                        if k not in seen:
+                            seen.add(k)
+                            out[key].append(e)
+                for n in r.get("networks") or []:
+                    if isinstance(n, dict) and n.get("network") not in nets:
+                        nets.add(n.get("network"))
+                        out["networks"].append(n)
+        if cut:
+            out["truncated"] = True
+        return out
+
+    async def can_place(self, args: dict) -> dict:
+        """ap_can_place {name, direction?, positions}: the game's manual placement check at
+        each position (placeable, refused, counts)."""
+        return _lists(await self._call(protocol.CAN_PLACE, args), "placeable", "refused")
+
+    async def ore_tiles(self, args: dict) -> dict:
+        """ap_ore_tiles {resource, x1, y1, x2, y2}: that resource's tiles in the charted part of
+        the area as run-length rows, with amounts."""
+        return _lists(await self._call(protocol.ORE_TILES, args), "rows", "uncharted")
 
     async def dump_prototypes(self, *, max_parts: int = 100) -> dict:
         """Every part of ap_dump {what: "prototypes"}, merged: {game_version, counts, parts,

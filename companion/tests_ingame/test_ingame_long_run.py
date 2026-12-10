@@ -1,6 +1,6 @@
 """Long runs against the real game (server-only harness): game speed (dev_speed, recorded by
 ap_setup), the companion daemon with fake_claude crossing a tool-call cap (checkpoint save written,
-the game left paused in the run), resumed with a raised cap to the end (end save before ap_end),
+the game left paused in the run: this test runs with pause_while_thinking), resumed with a raised cap to the end (end save before ap_end),
 and a second server started from the cap's checkpoint (`harness.start(save=...)`, as
 `e2e.py --from-save`): the same game lineage, the tick it was saved at.
 
@@ -90,7 +90,9 @@ def test_daemon_caps_saves_and_resumes_on_the_real_game(h, tmp_path, monkeypatch
     s = Settings(rcon_host="127.0.0.1", rcon_port=h.rcon_port, rcon_password=h._password(),
                  runs_dir=tmp_path / "runs", claude_config_dir=tmp_path / "claude-config",
                  claude_bin=[sys.executable, str(FAKE_CLAUDE)], poll_interval_s=0.05,
-                 max_tool_calls=4, checkpoint_game_min=0)
+                 max_tool_calls=4, checkpoint_game_min=0,
+                 # this test checks the capped run stands still (no tick runs): the paused pacing
+                 pause_while_thinking=True)
     walk = [{"call": "walk_to", "args": {"x": start["x"] + 4 * i, "y": start["y"],
                                          "why": f"leg {i}"}} for i in range(1, 7)]
     steps = [{"call": "notes_write", "args": {"text": "legs east"}}, {"call": "observe_self"},

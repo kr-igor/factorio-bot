@@ -212,7 +212,9 @@ async def _measure(game: GameClient, target: RateTarget, per_craft: float, windo
     crafts = int((after.get("sum") or 0) - (before.get("sum") or 0))
     products = crafts * per_craft
     seconds = (ticks / TICKS_PER_S) if ticks else window_s
-    need = needed(target, window_s, tolerance)
+    # the window's own game time: the game may run on between the samples and the waits (no
+    # pause_while_thinking), so the window can be a few ticks longer than asked
+    need = needed(target, max(seconds, window_s), tolerance)
     m0, m1 = _machines(before), _machines(after)
     statuses: dict[str, int] = {}
     for m in after.get("machines") or []:
@@ -304,8 +306,8 @@ def failure_text(check: dict) -> str:
     secs = check.get("window_s", WINDOW_S)
     windows = check.get("windows") or []
     short = _shortages(check.get("statuses"))
-    tail = (f"Machines on that recipe now: {check.get('machines')} ({check.get('statuses')}). "
-            "The game is paused where the check ended. Find what holds production back "
+    tail = (f"Machines on that recipe at the check's end: {check.get('machines')} ({check.get('statuses')}). "
+            "Find what holds production back "
             "(area_status, power, finished), fix it, and say OBJECTIVE COMPLETE again when the "
             "rate is there.")
     if len(windows) >= 2 and windows[0].get("status") == "passed":

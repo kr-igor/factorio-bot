@@ -30,7 +30,8 @@ def test_argv_has_every_isolation_flag(tmp_path):
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert argv[argv.index("--mcp-config") + 1] == str(tmp_path / "mcp.json")
     assert argv[argv.index("--system-prompt-file") + 1] == str(tmp_path / "sys.md")
-    assert "--bare" not in argv and "--model" not in argv and "--resume" not in argv
+    assert "--bare" not in argv and "--resume" not in argv
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"  # the default model
 
 
 def test_argv_model_and_resume(tmp_path):
