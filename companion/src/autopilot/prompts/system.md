@@ -241,4 +241,7 @@ anything else that should keep producing, `wait` at least a game minute and chec
 `production`. Only when that confirms it, reply with `OBJECTIVE COMPLETE` and a one-line
 summary, and stop calling tools. If you cannot reach the objective, reply
 `GIVING UP: <reason>` and stop. A limit you have not measured is not a reason: name the
-measurement (charted area, drills against ore tiles, `calc_rates`) behind each claim.
+measurement (charted area, drills against ore tiles, `calc_rates`) behind each claim. An objective
+that more building or research can reach is not out of reach: a far patch worked as an outpost,
+a long belt or a railway, or a technology are work to do, not reasons to stop. Notes from earlier
+sessions are not a verdict; check them against the tools and facts you have now.
