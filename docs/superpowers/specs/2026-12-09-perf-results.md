@@ -318,6 +318,25 @@ UPS at speed 4 (target 240), the mod's per-tick cost (ms, average over a 5 s win
 | 50k | 240.0 | 240.3 | 0.0137 | 0.0566 | 9.16 / 97.2 |
 | 200k | 184.9 | 182.1 | 0.0077 | 0.0709 | 29.98 / 363.5 |
 
+### UPS with the game running between commands (after merging master 061b9d0)
+
+Master's pacing keeps the game running while Claude thinks (`pause_while_thinking` false, the
+companion's default). `perf_bench.py ups` now starts its run that way and measures three 8 s
+windows at speed 4: no run, a run live with no command (Claude thinking, game unpaused), and a
+`wait` command running.
+
+| Base | UPS idle | UPS run, thinking | UPS run, command | mod ms/tick idle / thinking / command |
+|---|---|---|---|---|
+| player base (3.7k) | 240.4 | 239.9 | 238.4 | 0.039 / 0.064 / 0.126 |
+| 50k | 240.0 | 239.8 | 239.8 | 0.009 / 0.030 / 0.055 |
+| 200k | 238.5 | 239.9 | 239.9 | 0.004 / 0.029 / 0.028 |
+
+While Claude thinks the mod costs 0.03-0.06 ms per tick (mostly `tick_events`: the run's event
+watch), under the 0.5 ms target at every size. The same synthetic 200k base (200,122 entities, the
+same cells) now reaches 240 UPS where the earlier windows read 182-185. The cause is not pinned
+down; the likeliest is machine load (another lane's test server runs on the same machine), so
+182 UPS is not a fixed limit of the save. The mod's share was ~0.07 ms of a tick either way.
+
 ### Against the targets
 
 - **Zero-tick tools under 1 s at p95 at 200k: met.** The slowest is the whole-map `map` at
@@ -347,3 +366,78 @@ UPS at speed 4 (target 240), the mod's per-tick cost (ms, average over a 5 s win
   happens only when poles change.
 - `companion/tests_ingame/test_ingame_perf.py` (opt-in: `AUTOPILOT_INGAME_PERF=1`, about a minute
   on the test server): the benchmark with the budgets above.
+
+## Token cost per call (measured, cuts not applied)
+
+Source: the four latest long runs in `~/.local/share/claude-autopilot/runs` (2026-12-09/10):
+`system-prompt.md`, the tool definitions as the MCP server lists them (`list_tools`), the
+timeline's `result_bytes`, and from `transcript.jsonl` only the usage numbers, block types,
+tool names and byte sizes (no message text read). A block's cost is its bytes times the API
+calls after it that re-read it, up to the next compaction (a context drop); bytes convert to
+tokens by the measured ratio (history tokens / weighted bytes).
+
+### What the context is made of
+
+The 62M session is run `20261209T232144Z-run-1102703-1`: 506 tool calls but 333 API calls
+(Claude often calls tools in parallel), 62.2M cache-read tokens, 0.61M cache-write, two
+compactions. So a call reads **189k tokens on average, not 80k**: the context starts at 39k and
+grows to 300-365k before Claude Code compacts it.
+
+| Run | API calls | cache read | fixed per call | context p50 / p95 / max | compactions |
+|---|---|---|---|---|---|
+| 1102703 (the 62M one) | 333 | 62.2M | 39.3k | 190k / 339k / 365k | 2 |
+| 1364371 (latest) | 180 | 29.3M | 39.3k | 157k / 280k / 300k | 0 |
+| 281843 | 356 | 53.5M | 31.5k | 114k / 329k / 366k | 1 |
+| 155425 | 306 | 46.0M | 28.6k | 138k / 337k / 366k | 1 |
+
+Share of all tokens read in the 62M run (history weighted by how many later calls re-read it;
+measured 0.33-0.37 tokens per byte):
+
+| Part | share | tokens |
+|---|---|---|
+| Fixed part, every call (39.3k): 52 tool definitions 80 KB ~22-28k, our system prompt 16.8 KB ~5-6k, Claude Code's own rest ~5-12k | 21% | 13.1M |
+| History: tool results | 43% | 27.3M |
+| History: Claude's thinking blocks | 26% | 16.3M |
+| History: tool_use inputs (plans, scripts) | 8% | 5.3M |
+| History: other (text, the first user message) | 1% | 0.9M |
+
+Results that cost most (share of the whole run's tokens):
+
+| Result | 62M run | latest run | 281843 run | calls / p50 / max bytes (4 runs, 934 calls) |
+|---|---|---|---|---|
+| area_status | 11.6% (7.3M) | 15.3% (4.5M) | 5.3% | 99 / 2819 / 7648 |
+| build_plan | 8.6% (5.4M) | 2.5% | 4.3% | 80 / 2652 / 19262 |
+| scan | 2.0% | 9.6% (2.9M) | 5.2% | 48 / 2581 / 6232 |
+| plan_show | 2.5% | - | 2.8% | 23 / 2344 / 8082 |
+| script_run | 2.1% | - | - | 39 / 719 / 6276 |
+| walk_to | 0.8% | 1.2% | 6.1% | 90 / 269 / 755 |
+| craft | - | - | 6.0% | 40 / 361 / 525 |
+| mine_area, can_place, entity, finished, map, service | 1-2% each | | | |
+
+Tool definitions (bytes as listed to Claude: name, description, input schema): 52 tools, 80.0 KB;
+descriptions 35.3 KB, input schemas 41.6 KB of which parameter descriptions 18.5 KB, pydantic
+`title` fields 4.3 KB (241), `anyOf` with null for optional parameters 3.5 KB (122),
+`additionalProperties: false` 2.4 KB. Largest: script_save 4.2 KB, script_run 3.9, plan_check
+3.9, service 3.6, map 3.3, build_plan 3.3, plan_rates 2.9, route 2.8, calc_rates 2.5, plan_tile
+2.3, plan_transform 2.2, place 2.2, wait 2.1, place_line 2.1, craft 2.1 (17 tools over 1.5 KB:
+46.9 KB). Never called in those 934 calls: plan_rates, calc_rates, plan_tile, plan_footprint,
+craft_cancel, calc_research, script_delete, plan_delete (11.7 KB), cancel and continue_command.
+
+### Cuts, with estimated savings (for the 62M run; not applied)
+
+| # | Cut | per call | run tokens saved |
+|---|---|---|---|
+| 1 | Compact earlier (context 300-365k now): a ~150k threshold, or a fresh session from the notes when the context passes it, roughly halves the average context | ~90k | ~25-30M (40-45%) |
+| 2 | area_status: no per-entity repeats (group identical status, counts not lists, drop fields Claude asked nothing about), cap ~1.5 KB | | ~3.5M (6%) |
+| 3 | build_plan result: counts plus failures only (not one line per entry), cap ~1 KB | | ~3.5M (6%) |
+| 4 | scan: group by name with counts and a bounding box instead of positions, cap ~1.5 KB | | 0.6M here, 1.5M (5%) in the latest run |
+| 5 | Trim descriptions of the 17 tools over 1.5 KB by a third (examples and repeated rules belong in the system prompt once) | ~4.2k | 1.4M (2.2%) |
+| 6 | Drop the 8 never-called tools from the default set (calculators behind one `calc` tool or an option) | ~3.3k | 1.1M (1.8%) |
+| 7 | Schemas: drop pydantic `title`s, `additionalProperties`, null `anyOf` (plain optional) | ~2.8k | 0.9M (1.5%) |
+| 8 | plan_show, script_show, plan_list, notes_read, finished: page or summarise above ~2 KB | | ~1.5M (2.5%) |
+| 9 | walk_to / craft / pickup results: no echo of the arguments, ~150 bytes | | 0.3M here, 1.5M (3%) in run 281843 |
+| 10 | System prompt 16.8 KB trimmed by a quarter | ~1.1k | 0.4M (0.6%) |
+
+Thinking blocks (26%) are Claude's own and stay in the history; a lower thinking budget would
+cut them but costs play quality, so it is not listed as a cut. Cuts 2-10 together save about
+13-15M of 62M (~22%); with cut 1 the run would read roughly half of what it read.

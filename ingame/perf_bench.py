@@ -99,8 +99,9 @@ def synth(h, buildings: int) -> dict:
 # ------------------------------------------------------------------ UPS
 
 def ups(h, seconds: float) -> dict:
-    """Ticks per wall second, unpaused at speed SPEED: with no run (the mod idle) and with a
-    `wait` command running; the mod's own per-tick cost (ap_perf) in each window."""
+    """Ticks per wall second, unpaused at speed SPEED: with no run (the mod idle), with a
+    run live and no command (Claude thinking, the game unpaused) and with a `wait` running;
+    the mod's own per-tick cost (ap_perf) in each window."""
     end_any_run(h)
     ok(h.rcon("ap_speed", {"speed": SPEED}), "ap_speed")
     if h.rcon("ap_poll", {}).get("paused"):
@@ -110,6 +111,8 @@ def ups(h, seconds: float) -> dict:
     out = {}
     out["idle"] = _window(h, seconds)
     start_run(h)
+    # the game runs between commands (pause_while_thinking false): no command, Claude thinking
+    out["run_thinking"] = _window(h, seconds)
     ok(h.rcon("ap_act", {"command_id": "perfwait", "kind": "wait",
                          "args": {"ticks": int(seconds * 60 * SPEED * 3)}}), "ap_act wait")
     out["run_live"] = _window(h, seconds)
@@ -138,9 +141,11 @@ def end_any_run(h) -> None:
     h.rcon("dev_clear_crafting", {})
 
 
-def start_run(h) -> str:
+def start_run(h, pause_while_thinking: bool = False) -> str:
+    """A run paced as the companion's default: the game keeps running between commands."""
     r = ok(h.rcon("dev_take_over", {"objective": "perf bench"}), "dev_take_over")
-    ok(h.rcon("ap_start", {"run_id": r["run_id"]}), "ap_start")
+    ok(h.rcon("ap_start", {"run_id": r["run_id"],
+                          "pause_while_thinking": pause_while_thinking}), "ap_start")
     return r["run_id"]
 
 
