@@ -675,7 +675,7 @@ class FactorioServer(MCPServer):
 
     def _wait_kwargs(self) -> dict:
         s = self.app_settings
-        return {"cap_s": s.action_cap_s, "poll_interval_s": s.poll_interval_s,
+        return {"cap_s": s.action_cap_s, "poll_interval_s": s.action_poll_s,
                 "give_up_s": s.unreachable_give_up_s}
 
     @staticmethod

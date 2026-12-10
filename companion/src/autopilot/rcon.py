@@ -4,10 +4,13 @@ Packet: int32 size, int32 id, int32 type, body, two NULs (little endian); auth t
 response type 0. Same framing as spike/probe.py.
 
 End of a reply: Factorio (checked on 2.1.25) does not echo the empty type-0 end-marker packet that
-the usual Source RCON trick relies on, so none is sent. A reply is complete once no further packet
-arrives within `quiet_s` (default 0.15 s) after the first packet carrying the command's id. Every
-ap_* reply is one JSON line and in practice comes in one packet, so each call costs roughly one
-round trip plus `quiet_s`.
+the usual Source RCON trick relies on, so none is sent. Factorio answers every exec with exactly
+one response packet holding all the command printed (an empty one when it printed nothing; a 3 MB
+reply came as one packet: docs/superpowers/specs/2026-12-09-perf-results.md). So by default
+(`quiet_s` 0) the reply is complete with the first packet carrying the command's id: a call costs
+one round trip. With `quiet_s` > 0 the reply instead ends once no further packet arrives within
+`quiet_s` after it (the earlier behaviour, for a server that splits replies; it costs `quiet_s` on
+every call).
 
 One command at a time per connection (an asyncio.Lock serialises callers). After a drop the client
 does not reconnect at once: the next call made at least `backoff_s` later tries once; each failed
@@ -30,7 +33,7 @@ TYPE_AUTH = 3
 
 BACKOFF_START_S = 0.5
 BACKOFF_MAX_S = 8.0
-QUIET_S = 0.15  # a reply is complete after this long with no further packet
+QUIET_S = 0.0  # > 0: a reply is complete after this long with no further packet
 
 
 class RconError(Exception):
@@ -185,17 +188,18 @@ class RconClient:
         """Collect the reply to `cmd_id`, which may span several packets.
 
         The first packet with `cmd_id` is awaited without a limit of its own (the caller's
-        overall timeout applies); after it, the reply ends when no packet starts within
-        `quiet_s`. Factorio does not echo an empty end-marker packet (finding 0 in
-        docs/superpowers/specs/2026-12-08-assumption-check-results.md), so there is no explicit
-        end. Packets with other ids (late packets of an earlier exchange) are skipped.
+        overall timeout applies); with `quiet_s` 0 it is the whole reply (Factorio sends one
+        packet per command), else the reply ends when no packet starts within `quiet_s`.
+        Factorio does not echo an empty end-marker packet (finding 0 in
+        docs/superpowers/specs/2026-12-08-assumption-check-results.md). Packets with other ids
+        (late packets of an earlier exchange) are skipped.
         """
         parts: list[bytes] = []
         while not parts:
             req_id, _ptype, body = await read_packet(self._reader)
             if req_id == cmd_id:
                 parts.append(body)
-        while True:
+        while self.quiet_s > 0:
             try:
                 req_id, _ptype, body = await read_packet(self._reader, self.quiet_s)
             except TimeoutError:

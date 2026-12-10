@@ -77,10 +77,14 @@ class Settings:
     rcon_host: str = "127.0.0.1"
     rcon_port: int = 27015
     rcon_password: str = ""
-    # A reply is complete once no further packet arrives for this long (Factorio has no end marker).
-    rcon_quiet_s: float = 0.15
+    # 0: a reply is its first packet (Factorio sends one per command); > 0: a reply is complete
+    # once no further packet arrives for this long (rcon.py).
+    rcon_quiet_s: float = 0.0
     action_cap_s: float = 120
     poll_interval_s: float = 0.25
+    # A running action's ap_status poll (tools: wait_command). Short: an action's end is seen
+    # within this much wall time; one poll is one RCON round trip (~2 ms) and ~0.1 ms of Lua.
+    action_poll_s: float = 0.02
     # How long a tool call keeps retrying an unreachable game before it reports game_unreachable.
     unreachable_give_up_s: float = 5.0
     runs_dir: Path = None  # type: ignore[assignment]  # filled in __post_init__
@@ -114,9 +118,10 @@ class Settings:
             "rcon_host": env.get("FACTORIO_RCON_HOST", "127.0.0.1"),
             "rcon_port": int(env.get("FACTORIO_RCON_PORT", "27015")),
             "rcon_password": password,
-            "rcon_quiet_s": float(env.get("AUTOPILOT_RCON_QUIET_S", "0.15")),
+            "rcon_quiet_s": float(env.get("AUTOPILOT_RCON_QUIET_S", "0")),
             "action_cap_s": float(env.get("AUTOPILOT_ACTION_CAP_S", "120")),
             "poll_interval_s": float(env.get("AUTOPILOT_POLL_INTERVAL_S", "0.25")),
+            "action_poll_s": float(env.get("AUTOPILOT_ACTION_POLL_S", "0.02")),
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or None,

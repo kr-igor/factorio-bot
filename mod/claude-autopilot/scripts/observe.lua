@@ -1118,6 +1118,11 @@ observe.MAX_FLOW_NAMES = 12     -- power: consumers / producers listed per netwo
 observe.MAX_POLLUTION_RADIUS = 2048
 observe.MAX_FINISHED = 80       -- finished: machines listed
 observe.MAX_TILES_SIDE = 64     -- tiles: tiles per side
+-- tiles: its JSON's cap. ap_tiles is read by the companion's planning tools, never shown to
+-- Claude, and RCON carries a reply of any size in one packet: a dense 64 x 64 block (~2000
+-- buildings) fits, where the 8 KB of MAX_BYTES had the companion split it down to 8 x 8 blocks
+-- (docs/superpowers/specs/2026-12-09-perf-results.md).
+observe.MAX_TILES_BYTES = 1000000
 observe.LACKS_CRAFTS = 2        -- lacks: what two crafts need, minus what is in the input
 observe.BACKED_UP = 0.9         -- a belt lane at >= 90% of its capacity is backed up
 -- A belt lane holds 4 items per tile (one per 0.25 of LuaTransportLine.line_length; 2.1.25, as
@@ -1137,11 +1142,12 @@ local BELT_TYPES = {"transport-belt", "underground-belt"}
 
 -- Drop items from the ends of `lists` (each {list = t, total_key = k}), the longest first, until
 -- the JSON of `out` fits in MAX_BYTES; `out.truncated` = true when anything went.
-local function fit_lists(out, lists)
+local function fit_lists(out, lists, limit)
+  limit = limit or observe.MAX_BYTES
   local size = json_size(out)
-  if size <= observe.MAX_BYTES then return end
+  if size <= limit then return end
   out.truncated = true
-  while size > observe.MAX_BYTES do
+  while size > limit do
     local longest = nil
     for _, l in ipairs(lists) do
       if #l > 0 and (longest == nil or #l > #longest) then longest = l end
@@ -1629,7 +1635,7 @@ local TILES_SKIP = {character = true, corpse = true, ["character-corpse"] = true
 --              what the force sees is listed (honesty.sight): tiles, resources, obstacles, cliffs
 --              and other forces' entities in charted chunks; the force's own buildings anywhere.
 --              An uncharted chunk is unknown ground, not free ground.
--- Over MAX_BYTES: obstacles, then entities are cut from the end and `truncated` = true with
+-- Over MAX_TILES_BYTES: obstacles, then entities are cut from the end and `truncated` = true with
 -- entities_total / obstacles_total; ask for smaller areas (the companion splits them).
 function observe.tiles(force, surface, area)
   local box = {{area.x1, area.y1}, {area.x2, area.y2}}
@@ -1709,11 +1715,11 @@ function observe.tiles(force, surface, area)
   out.uncharted = {}
   for i, c in ipairs(hidden.uncharted_list) do out.uncharted[i] = {c.x, c.y} end
   local size = json_size(out)
-  if size > observe.MAX_BYTES then
+  if size > observe.MAX_TILES_BYTES then
     out.truncated = true
     local lists = {ents}
     for _, l in pairs(obstacles) do lists[#lists + 1] = l end
-    fit_lists(out, lists)
+    fit_lists(out, lists, observe.MAX_TILES_BYTES)
   end
   return out
 end

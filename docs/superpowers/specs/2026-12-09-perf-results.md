@@ -191,3 +191,159 @@ UPS at speed 4 (target 240), the mod's per-tick cost (ms, average over a 5 s win
    200k buildings (~20k poles) ~30 ms in one tick every 10 s of game time.
 7. **The game itself** reaches speed 4 (240 UPS) up to 50k synthetic buildings and 3.0x (182
    UPS) at 200k, with or without a run: at 200k the UPS limit is the game, not the mod.
+
+## Fixes
+
+1. **RCON: a reply is its first packet** (`rcon.py`, `config.py`: `rcon_quiet_s` default 0). The
+   quiet-period mode stays for `quiet_s` > 0 (`AUTOPILOT_RCON_QUIET_S`). A round trip is now
+   ~2-5 ms plus the mod's Lua, and the daemon's poll holds the shared connection for ~2 ms, so
+   the lock contention is gone with it.
+2. **`ap_tiles` cap 1 MB** (`observe.lua`: `MAX_TILES_BYTES`, the companion's planning input;
+   never shown to Claude, so no new knowledge for Claude, and only what the force sees is listed
+   as before). A dense or ore-covered 64 x 64 block now comes in one reply instead of up to 64.
+   Still bounded: over the cap the reply is cut and the companion splits the block as before.
+3. **Actions poll their status every 20 ms** (`action_poll_s`, `AUTOPILOT_ACTION_POLL_S`; the
+   daemon's own poll stays at 0.25 s). One status poll is one round trip (~2 ms) and ~0.1 ms of
+   Lua.
+4. **The pole lookup in `events.lua`** is done again only when a kept pole is gone, a pole was
+   built or died (at most every 600 ticks), or every 18000 ticks; the per-pole pcall is gone.
+   In a factory whose poles don't change there is no per-surface pole scan while a command runs.
+   (The first check of a run still does one: the run-live UPS window below starts a run, so its
+   average includes it.)
+
+Not changed, because within the targets after the fixes above: the whole-map `map` (340 ms of
+Lua at 200k buildings: every charted chunk and every building of the surface), area_status over
+256 x 256 (105 ms), finished / power / pollution (30-60 ms), route's A* (225 ms of companion CPU
+at 200k). Lane A owns `map.lua`; a per-type building count kept from built / mined events would
+take `map` down further if it ever matters.
+
+## After
+
+Wall seconds per call, p50 / p95:
+
+| Tool | player base (3.7k) | 10k | 50k | 200k |
+|---|---|---|---|---|
+| area_status#1 | 0.032 / 0.033 | 0.012 / 0.013 | 0.007 / 0.008 | 0.005 / 0.007 |
+| area_status#2 | 0.059 / 0.064 | 0.11 / 0.11 | 0.11 / 0.11 | 0.11 / 0.11 |
+| build_plan | 0.59 / 1.02 | 0.59 / 0.81 | 0.53 / 0.71 | 0.65 / 0.83 |
+| calc_rates | 0.004 / 0.005 | 0.002 / 0.004 | 0.006 / 0.009 | 0.005 / 0.007 |
+| finished | 0.009 / 0.009 | 0.006 / 0.008 | 0.019 / 0.024 | 0.057 / 0.073 |
+| map#1 | 0.030 / 0.036 | 0.021 / 0.028 | 0.092 / 0.098 | 0.35 / 0.39 |
+| map#2 | 0.025 / 0.027 | 0.025 / 0.030 | 0.051 / 0.058 | 0.070 / 0.077 |
+| observe_self | 0.002 / 0.003 | 0.002 / 0.003 | 0.002 / 0.003 | 0.002 / 0.003 |
+| pickup_many | 3.08 / 3.76 | 0.48 / 1.66 | 0.49 / 1.88 | 0.66 / 2.06 |
+| plan_check#1 | 0.011 / 0.013 | 0.012 / 0.012 | 0.011 / 0.013 | 0.009 / 0.012 |
+| plan_check#2 | 0.061 / 0.079 | 0.025 / 0.025 | 0.022 / 0.023 | 0.022 / 0.023 |
+| plan_save#1 | 0.11 / 0.19 | 0.021 / 0.099 | 0.022 / 0.11 | 0.011 / 0.10 |
+| plan_save#2 | 0.088 / 0.10 | 0.017 / 0.033 | 0.020 / 0.040 | 0.018 / 0.034 |
+| plan_transform | 0.030 / 0.030 | 0.038 / 0.041 | 0.041 / 0.042 | 0.036 / 0.040 |
+| pollution | 0.024 / 0.024 | 0.008 / 0.012 | 0.014 / 0.020 | 0.033 / 0.046 |
+| power | 0.008 / 0.011 | 0.005 / 0.006 | 0.010 / 0.012 | 0.033 / 0.034 |
+| production | 0.003 / 0.006 | 0.001 / 0.007 | 0.002 / 0.003 | 0.005 / 0.009 |
+| research | 0.004 / 0.005 | 0.003 / 0.004 | 0.002 / 0.004 | 0.004 / 0.005 |
+| route#1 | 0.071 / 0.071 | 0.042 / 0.042 | 0.035 / 0.044 | 0.26 / 0.31 |
+| route#2 | 0.013 / 0.029 | 0.008 / 0.011 | 0.012 / 0.013 | 0.015 / 0.015 |
+| scan | 0.008 / 0.014 | 0.006 / 0.008 | 0.008 / 0.008 | 0.003 / 0.006 |
+| script_run | 0.052 / 0.090 | 0.054 / 0.090 | 0.053 / 0.088 | 0.053 / 0.087 |
+| service | 2.69 / 3.93 | 0.007 / 1.68 | 0.012 / 1.92 | 0.011 / 1.81 |
+| wait | 0.51 / 0.52 | 0.52 / 0.52 | 0.52 / 0.52 | 0.67 / 0.67 |
+| walk_to | 0.61 / 0.61 | 0.62 / 0.93 | 0.63 / 1.04 | 0.85 / 1.21 |
+
+Where the time went, p50 ms (player's base):
+
+| Tool | ms | cpu | rcon | lock | lua | rest | tick_wait | rt | speed |
+|---|---|---|---|---|---|---|---|---|---|
+| area_status#1 | 31.7 | 0.5 | 29.4 | 0 | 27 | 0 | - | 1 | - |
+| area_status#2 | 59.3 | 0.6 | 59 | 0 | 57.6 | 0 | - | 1 | - |
+| build_plan | 587 | 41.6 | 165.1 | 0.3 | 69.5 | 384.2 | 470.3 | 28 | 3.93 |
+| calc_rates | 3.8 | 0.5 | 3.4 | 0 | 0.7 | 0 | - | 1 | - |
+| finished | 8.9 | 0.3 | 8.7 | 0 | 5.1 | 0 | - | 1 | - |
+| map#1 | 30.3 | 0.5 | 30.1 | 0 | 26.2 | 0 | - | 1 | - |
+| map#2 | 25.1 | 0.3 | 24.9 | 0 | 21.4 | 0 | - | 1 | - |
+| observe_self | 1.7 | 0.3 | 1.6 | 0 | 0.1 | 0 | - | 1 | - |
+| pickup_many | 3077.8 | 84.6 | 475.9 | 3.9 | 74.9 | 2514.7 | 3037.7 | 121 | 4.02 |
+| plan_check#1 | 11.2 | 4.8 | 6.7 | 0 | 1.1 | 0 | - | 2 | - |
+| plan_check#2 | 61.1 | 37.4 | 22.4 | 0 | 12.7 | 0.1 | - | 4 | - |
+| plan_save#1 | 106.6 | 51.4 | 55.3 | 0 | 43.6 | 0.4 | - | 3 | - |
+| plan_save#2 | 88.5 | 55.4 | 30.6 | 1 | 19 | 0.1 | - | 3 | - |
+| plan_transform | 30 | 13.8 | 16.1 | 0 | 8.1 | 0 | - | 3 | - |
+| pollution | 23.8 | 0.3 | 23.6 | 0 | 19.5 | 0 | - | 1 | - |
+| power | 7.7 | 0.2 | 7.6 | 0 | 5.2 | 0 | - | 1 | - |
+| production | 3.3 | 0.2 | 3.2 | 0 | 0.1 | 0 | - | 1 | - |
+| research | 4.2 | 0.2 | 4.1 | 0 | 0.8 | 0 | - | 1 | - |
+| route#1 | 71.2 | 15.8 | 56.3 | 0 | 31.8 | 0 | - | 7 | - |
+| route#2 | 13.5 | 4.1 | 9.6 | 0 | 1.8 | 0 | - | 2 | - |
+| scan | 7.9 | 0.5 | 7.7 | 0 | 4 | 0 | - | 1 | - |
+| script_run | 51.6 | 10.7 | 6.3 | 0 | 1.3 | 34.3 | - | 2 | - |
+| service | 2686.6 | 71.1 | 396.6 | 2.7 | 44.1 | 2218 | 2682.9 | 107 | 3.96 |
+| wait | 511.9 | 14.2 | 76.8 | 0.2 | 3.1 | 420.5 | 507.8 | 22 | 3.94 |
+| walk_to | 606 | 13.1 | 84.7 | 1.5 | 3.4 | 494.9 | 604.5 | 26 | 3.86 |
+
+Where the time went, p50 ms (200k):
+
+| Tool | ms | cpu | rcon | lock | lua | rest | tick_wait | rt | speed |
+|---|---|---|---|---|---|---|---|---|---|
+| area_status#1 | 5.5 | 0.2 | 5.4 | 0 | 1.8 | 0 | - | 1 | - |
+| area_status#2 | 106.7 | 0.5 | 106.4 | 0 | 104.7 | 0 | - | 1 | - |
+| build_plan | 654.8 | 10.4 | 216.1 | 22.5 | 6 | 415 | 624.7 | 28 | 2.98 |
+| calc_rates | 5 | 0.6 | 4.6 | 0 | 0.7 | 0 | - | 1 | - |
+| finished | 57.3 | 0.4 | 57.1 | 0 | 55.5 | 0 | - | 1 | - |
+| map#1 | 346.2 | 0.8 | 342.5 | 2.4 | 339.1 | 0 | - | 1 | - |
+| map#2 | 70.4 | 0.4 | 67.4 | 2.4 | 63.6 | 0 | - | 1 | - |
+| observe_self | 1.9 | 0.2 | 1.8 | 0 | 0.1 | 0 | - | 1 | - |
+| pickup_many | 660.6 | 8.5 | 214.1 | 22.3 | 7.4 | 427.8 | 650.8 | 23 | 2.93 |
+| plan_check#1 | 9.3 | 5 | 4.7 | 0 | 1.4 | 0 | - | 2 | - |
+| plan_check#2 | 22.4 | 7.4 | 15.9 | 0 | 3.7 | 0 | - | 4 | - |
+| plan_save#1 | 10.9 | 1.9 | 9.2 | 0 | 1.8 | 0 | - | 2 | - |
+| plan_save#2 | 18.3 | 6.2 | 7.4 | 2.2 | 1.2 | 0 | - | 2 | - |
+| plan_transform | 36 | 18.1 | 17.9 | 0 | 13.3 | 0 | - | 2 | - |
+| pollution | 32.8 | 0.3 | 32.7 | 0 | 29.6 | 0 | - | 1 | - |
+| power | 32.6 | 0.3 | 32.5 | 0 | 28.4 | 0 | - | 1 | - |
+| production | 4.8 | 0.2 | 4.7 | 0 | 0.1 | 0 | - | 1 | - |
+| research | 4.1 | 0.2 | 4 | 0 | 0.6 | 0 | - | 1 | - |
+| route#1 | 257.8 | 225.2 | 30.4 | 0 | 11.1 | 4.3 | - | 7 | - |
+| route#2 | 15 | 3.3 | 8.4 | 2.4 | 2.1 | 0 | - | 2 | - |
+| scan | 3.4 | 0.3 | 3.3 | 0 | 0.5 | 0 | - | 1 | - |
+| script_run | 53 | 10.7 | 6.9 | 0 | 1.9 | 35.5 | - | 2 | - |
+| service | 10.9 | 0.6 | 10.7 | 0 | 0.3 | 0 | 5.7 | 2 | 3.0 |
+| wait | 671.9 | 8.6 | 204.8 | 13.8 | 1.3 | 435.4 | 666.7 | 23 | 3.0 |
+| walk_to | 850.7 | 10.8 | 270.5 | 28.3 | 1.9 | 552 | 845.4 | 29 | 2.97 |
+
+UPS at speed 4 (target 240), the mod's per-tick cost (ms, average over a 5 s window) and the daemon-like poll (ms per poll):
+
+| Base | UPS idle | UPS run live | mod ms/tick idle | mod ms/tick run live | daemon poll avg / max ms |
+|---|---|---|---|---|---|
+| player base (3.7k) | 239.7 | 240.2 | 0.0122 | 0.0976 | 5.16 / 58.2 |
+| 10k | 239.9 | 240.0 | 0.0252 | 0.1065 | 4.3 / 21.9 |
+| 50k | 240.0 | 240.3 | 0.0137 | 0.0566 | 9.16 / 97.2 |
+| 200k | 184.9 | 182.1 | 0.0077 | 0.0709 | 29.98 / 363.5 |
+
+### Against the targets
+
+- **Zero-tick tools under 1 s at p95 at 200k: met.** The slowest is the whole-map `map` at
+  0.39 s (its Lua); every planning tool is under 0.31 s (route across the base, A* in Python),
+  most under 0.05 s. On the player's base: plan_save 16 s -> 0.1 s, plan_transform 4.6 s -> 0.03
+  s, route 22.8 s -> 0.07 s, plan_check 10.6 s -> 0.06 s, observations 0.15-0.39 s -> 0.002-0.06 s.
+- **Actions at most ticks / speed + 0.3 s: met where the game reaches speed 4.** `wait` 120 ticks:
+  0.51 s (0.5 s of game time at speed 4); walk_to, service, pickup_many, build_plan now run at
+  3.9-4.0x effective speed on the player's base (`speed` column; was 2.6-3.8x), `ms - tick_wait`
+  is 2-120 ms (build_plan by name reads the plan's ground before and after). At 200k buildings
+  the game itself reaches only 3.0x (182 UPS, with or without the mod's run): actions there take
+  ticks / 3 / 60 s, as fast as the game runs; the mod's part of a tick is ~0.07 ms of the
+  game's ~5.5 ms.
+- **The mod's per-tick overhead under 0.5 ms at 200k: met** (0.008 ms idle, 0.07 ms with a command
+  running, averages; the run-live window includes the run's one pole lookup).
+- **The daemon's poll**: ~5 ms on average (was ~220 ms); its longest waits are behind a tool's
+  long command on the shared connection (the whole-map `map` at 200k: 0.36 s).
+
+### Regression tests
+
+- `companion/tests/test_perf_budget.py` (normal suite, fake game, <1 s): 100 round trips under
+  1 s (no quiet period), a tool call's `perf` field, plan_check and route in a dense world within
+  CPU budgets and without block splitting.
+- `companion/tests/test_perf.py`: the perf field's bookkeeping, the mod's `_lua` field, ap_perf's
+  reply, the percentiles call_report prints.
+- `tests_lua`: `ap_tiles` returns a dense block whole and is cut over its cap; the pole lookup
+  happens only when poles change.
+- `companion/tests_ingame/test_ingame_perf.py` (opt-in: `AUTOPILOT_INGAME_PERF=1`, about a minute
+  on the test server): the benchmark with the budgets above.
