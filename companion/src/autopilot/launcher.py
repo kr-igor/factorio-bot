@@ -125,6 +125,8 @@ def resume_prompt(reason: str | None = None, cap: dict | None = None,
     crash."""
     if reason == "give_up_review":
         return text or GIVE_UP_REVIEW
+    if reason == "continue":
+        return text or CONTINUE_TEXT
     if reason == "objective_check_failed":
         from autopilot.judge import failure_text
         return failure_text(check or {})
@@ -167,6 +169,15 @@ def give_up_reason(text: str | None) -> str:
 def is_honest_blocker(reason: str) -> bool:
     low = reason.lower()
     return any(k in low for k in HONEST_BLOCKERS)
+
+
+CONTINUE_TEXT = ("You ended your turn without OBJECTIVE COMPLETE or GIVING UP, so the run goes on: "
+                 "the objective is not verified yet. Continue with the next step toward it.")
+
+
+def continue_text(objective: str) -> str:
+    """The message that sends Claude back to work after an exit without a verdict."""
+    return f"Your objective is: {objective.strip()}\n{CONTINUE_TEXT}"
 
 
 def give_up_review_text(objective: str, reason: str, decision: dict | None = None) -> str:

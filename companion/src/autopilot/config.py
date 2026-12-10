@@ -128,6 +128,9 @@ class Settings:
     # How many times a "GIVING UP" reply is sent back to Claude's session with a review message
     # (daemon.py) before the give-up is accepted (0: accepted at once).
     give_up_reviews: int = 2
+    # Code-0 exits with neither OBJECTIVE COMPLETE nor GIVING UP resumed with CONTINUE_TEXT
+    # (AUTOPILOT_CONTINUES; the daemon's environment default is 20, 0 here keeps tests plain).
+    continues: int = 0
 
     def __post_init__(self) -> None:
         if self.runs_dir is None:
@@ -163,6 +166,7 @@ class Settings:
                                                        20.0),
             "pause_while_thinking": _flag(env, "AUTOPILOT_PAUSE_WHILE_THINKING", False),
             "give_up_reviews": int(_non_negative(env, "AUTOPILOT_GIVE_UP_REVIEWS", 2)),
+            "continues": int(_non_negative(env, "AUTOPILOT_CONTINUES", 20)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

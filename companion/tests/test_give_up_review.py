@@ -124,3 +124,38 @@ async def test_notes_write_refuses_to_shrink_without_replace(tools, run):
     assert (await tools.call("notes_write", {"text": big[:400]}))["status"] == "ok"  # 67%: fine
     ok = await tools.call("notes_write", {"text": "small", "replace": True})
     assert ok["status"] == "ok" and run.notes_read() == "small"
+
+
+async def test_an_exit_without_a_verdict_is_sent_back_to_work(daemon, fake_game, fake_claude,
+                                                              dsettings):
+    dsettings.continues = 2
+    fake_claude.set(steps=[], results_seq=["Boiler 2 works; still far from the target.",
+                                           "Built more. OBJECTIVE COMPLETE"])
+    fake_game.press_take_over(OBJ)
+    await finish(daemon, fake_game)
+    run = Run.open(dsettings.runs_dir, "run-1")
+    launches = fake_claude.launches()
+    assert len(launches) == 2
+    argv = launches[1]["argv"]
+    assert argv[argv.index("--resume") + 1] == "sess-1"
+    prompt = argv[argv.index("-p") + 1]
+    assert OBJ in prompt and "without OBJECTIVE COMPLETE or GIVING UP" in prompt
+    c = kinds(run, "continue")
+    assert [e["n"] for e in c] == [1] and "Boiler 2" in c[0]["last_result"]
+    assert [r["after"] for r in kinds(run, "run_resume")] == ["continue"]
+
+
+async def test_continues_run_out_and_the_run_ends(daemon, fake_game, fake_claude, dsettings):
+    dsettings.continues = 2
+    fake_claude.set(steps=[], result="Status: building.")
+    fake_game.press_take_over(OBJ)
+    await finish(daemon, fake_game)
+    run = Run.open(dsettings.runs_dir, "run-1")
+    assert len(fake_claude.launches()) == 3
+    assert [e["n"] for e in kinds(run, "continue")] == [1, 2]
+    assert kinds(run, "run_end")[0]["reason"] == "claude_finished"
+
+
+def test_the_daemon_environment_continues_by_default():
+    from autopilot.config import Settings
+    assert Settings.from_env({}).continues == 20

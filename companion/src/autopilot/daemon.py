@@ -190,6 +190,7 @@ class ActiveRun:
     check: asyncio.Task | None = None
     check_exit: launcher.ExitInfo | None = None
     checks_failed: int = 0
+    continues: int = 0  # exits without a verdict sent back to work so far
     give_up_reviews: int = 0  # "GIVING UP" replies sent back for review so far
     # the panel's progress target (judge.panel_rate) went with a poll this session
     rate_sent: bool = False
@@ -620,6 +621,8 @@ class Daemon:
                 return
             if await self._review_give_up(a, info):
                 return
+            if await self._continue_unfinished(a, info):
+                return
             await self._end_run(a, "claude_finished", exit_info=info)
             return
         await self._stop_http(a)
@@ -658,6 +661,27 @@ class Daemon:
         a.isolation, a.init_seen = None, asyncio.Event()
         await self._launch(a, resume_session=session, resume_from={"reason": "give_up_review",
                                                                     "text": review})
+        return True
+
+    async def _continue_unfinished(self, a: ActiveRun, info: launcher.ExitInfo) -> bool:
+        """Claude ended its turn with neither OBJECTIVE COMPLETE nor GIVING UP (a status report):
+        resume its session with launcher.continue_text, up to settings.continues times per run,
+        and record `continue`. True when Claude was resumed."""
+        v = launcher.verdict(info.last_result or "")
+        session = info.session_id or a.session_id
+        if v["objective_complete"] or v["gave_up"] or not session \
+                or a.continues >= self.settings.continues:
+            return False
+        a.continues += 1
+        a.run.timeline.record("continue", n=a.continues, session_id=session,
+                              last_result=(info.last_result or "")[:500])
+        log.info("run %s: Claude stopped without a verdict; continue %d of %d", a.run.dir_name,
+                 a.continues, self.settings.continues)
+        await self._stop_http(a)
+        a.isolation, a.init_seen = None, asyncio.Event()
+        await self._launch(a, resume_session=session,
+                           resume_from={"reason": "continue",
+                                        "text": launcher.continue_text(a.run.objective)})
         return True
 
     # -------------------------------------------------------------- the objective check
