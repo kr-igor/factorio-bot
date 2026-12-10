@@ -137,6 +137,9 @@ async def main(argv: list[str]) -> int:
     if scenario.get("results_seq"):  # the n-th launch says the n-th reply (the last one repeats)
         n = sum(1 for r in _records() if "argv" in r) - 1
         result = scenario["results_seq"][min(n, len(scenario["results_seq"]) - 1)]
+    if scenario.get("exit_codes_seq"):  # the n-th launch exits with the n-th code (last repeats)
+        n = sum(1 for r in _records() if "argv" in r) - 1
+        code = int(scenario["exit_codes_seq"][min(n, len(scenario["exit_codes_seq"]) - 1)])
     emit({"type": "assistant", "session_id": session,
           "message": {"content": [{"type": "text", "text": result}]}})
     emit({"type": "result", "subtype": "success" if code == 0 else "error",

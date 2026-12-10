@@ -133,6 +133,8 @@ class Settings:
     # Code-0 exits with neither OBJECTIVE COMPLETE nor GIVING UP resumed with CONTINUE_TEXT
     # (AUTOPILOT_CONTINUES; the daemon's environment default is 20, 0 here keeps tests plain).
     continues: int = 0
+    # New sessions after the API flags a session (AUTOPILOT_FRESH_SESSIONS, default 3 per run).
+    fresh_sessions: int = 3
     # The repo rules and lessons file (lessons.py), read only. None: the main working tree's lessons/LESSONS.md.
     lessons_file: Path | None = None
 
@@ -173,6 +175,7 @@ class Settings:
             if env.get("AUTOPILOT_LESSONS_FILE") else None,
             "give_up_reviews": int(_non_negative(env, "AUTOPILOT_GIVE_UP_REVIEWS", 2)),
             "continues": int(_non_negative(env, "AUTOPILOT_CONTINUES", 20)),
+            "fresh_sessions": int(_non_negative(env, "AUTOPILOT_FRESH_SESSIONS", 3)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

@@ -159,3 +159,32 @@ async def test_continues_run_out_and_the_run_ends(daemon, fake_game, fake_claude
 def test_the_daemon_environment_continues_by_default():
     from autopilot.config import Settings
     assert Settings.from_env({}).continues == 20
+
+
+FLAGGED = "API Error: Sonnet 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup)."
+
+
+async def test_a_flagged_session_is_replaced_by_a_new_one(daemon, fake_game, fake_claude,
+                                                          dsettings):
+    fake_claude.set(steps=[], results_seq=[FLAGGED, "Done. OBJECTIVE COMPLETE"],
+                    exit_codes_seq=[1, 0])
+    fake_game.press_take_over(OBJ)
+    await finish(daemon, fake_game)
+    run = Run.open(dsettings.runs_dir, "run-1")
+    launches = fake_claude.launches()
+    assert len(launches) == 2 and "--resume" not in launches[1]["argv"]  # a new session
+    fresh = kinds(run, "fresh_session")
+    assert [e["n"] for e in fresh] == [1] and fresh[0]["exit_code"] == 1
+    assert kinds(run, "run_end")[0]["reason"] == "claude_finished"
+
+
+async def test_flagged_sessions_run_out_and_the_run_is_suspended(daemon, fake_game, fake_claude,
+                                                                 dsettings):
+    dsettings.fresh_sessions = 1
+    fake_claude.set(steps=[], result=FLAGGED, exit_code=1)
+    fake_game.press_take_over(OBJ)
+    await step_until(daemon, lambda: len(fake_claude.launches()) == 2
+                     and kinds(Run.open(dsettings.runs_dir, "run-1"), "run_end"))
+    run = Run.open(dsettings.runs_dir, "run-1")
+    assert [e["n"] for e in kinds(run, "fresh_session")] == [1]
+    assert kinds(run, "run_end")[0]["reason"] == "suspended"

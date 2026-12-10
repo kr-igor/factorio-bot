@@ -171,6 +171,9 @@ def is_honest_blocker(reason: str) -> bool:
     return any(k in low for k in HONEST_BLOCKERS)
 
 
+# Claude Code's message when the API's safeguards refuse a session's context.
+SAFEGUARD_FLAG = "safeguards flagged"
+
 CONTINUE_TEXT = ("You ended your turn without OBJECTIVE COMPLETE or GIVING UP, so the run goes on: "
                  "the objective is not verified yet. Continue with the next step toward it.")
 

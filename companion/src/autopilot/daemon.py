@@ -190,6 +190,7 @@ class ActiveRun:
     check: asyncio.Task | None = None
     check_exit: launcher.ExitInfo | None = None
     checks_failed: int = 0
+    fresh_sessions: int = 0  # new sessions started after a flagged API error
     continues: int = 0  # exits without a verdict sent back to work so far
     give_up_reviews: int = 0  # "GIVING UP" replies sent back for review so far
     # the panel's progress target (judge.panel_rate) went with a poll this session
@@ -627,6 +628,20 @@ class Daemon:
             if await self._continue_unfinished(a, info):
                 return
             await self._end_run(a, "claude_finished", exit_info=info)
+            return
+        if (launcher.SAFEGUARD_FLAG in (info.last_result or "")
+                and a.fresh_sessions < self.settings.fresh_sessions):
+            # The API refused the session's context; resuming it is refused again, so a new
+            # session starts (the notebook carries the game's state).
+            a.fresh_sessions += 1
+            a.run.timeline.record("fresh_session", n=a.fresh_sessions, session_id=session,
+                                  exit_code=info.code,
+                                  last_result=(info.last_result or "")[:300])
+            log.warning("run %s: the API flagged the session; new session %d of %d",
+                        a.run.dir_name, a.fresh_sessions, self.settings.fresh_sessions)
+            await self._stop_http(a)
+            a.isolation, a.init_seen, a.session_id = None, asyncio.Event(), None
+            await self._launch(a, resume_session=None)
             return
         await self._stop_http(a)
         a.claude, a.suspended, a.session_id = None, True, session
