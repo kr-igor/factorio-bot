@@ -8,6 +8,14 @@
 --   * turns bridge.fail(code, detail) into {"ok":false,"error":code,"detail":detail};
 --   * turns any other Lua error into error "lua_error" (and log()s it with a traceback), so a bug
 --     answers the companion instead of breaking the game.
+--   * times the command (decode, handler, JSON) with the game's profiler and appends it to the
+--     reply as "_lua":"Duration: <ms>ms" (its last field; the companion's RCON client strips it:
+--     autopilot/perf.py). A handler may return LuaProfilers in a `__profilers` table ({key =
+--     profiler}): they are added the same way, "<key>":"Duration: ...". Such a reply is printed
+--     as a localised string (a profiler prints only as one); without a profiler (the Lua tests'
+--     fake helpers) it is the plain JSON line.
+
+local perf = require("scripts.perf")
 
 local bridge = {}
 
@@ -79,7 +87,33 @@ function bridge.register(name, handler)
       end
       return
     end
-    rcon.print(to_json(run_handler(name, handler, event.parameter)))
+    local timer = perf.timer()
+    local reply = run_handler(name, handler, event.parameter)
+    local profilers = reply.__profilers
+    reply.__profilers = nil
+    local text = to_json(reply)
+    if timer == nil then
+      rcon.print(text)
+      return
+    end
+    timer.stop()
+    -- {"", head, ...}: a localised string concatenating its parameters; grouped so no level
+    -- holds more than the game's 20 parameters.
+    local parts = {"", text:sub(1, -2)}
+    for key, p in pairs(profilers or {}) do
+      parts[#parts + 1] = {"", ',"' .. key .. '":"', p, '"'}
+    end
+    parts[#parts + 1] = {"", ',"_lua":"', timer, '"}'}
+    while #parts > 20 do
+      local grouped = {""}
+      for i = 2, #parts, 19 do
+        local g = {""}
+        for j = i, math.min(i + 18, #parts) do g[#g + 1] = parts[j] end
+        grouped[#grouped + 1] = g
+      end
+      parts = grouped
+    end
+    rcon.print(parts)
   end)
 end
 

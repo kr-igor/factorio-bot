@@ -74,6 +74,7 @@ import contextlib
 import json
 import logging
 import socket
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,7 +82,7 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import judge, launcher, longrun, protocol
+from autopilot import judge, launcher, longrun, perf, protocol
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -97,6 +98,7 @@ SYSTEM_PROMPT_FILE = "system-prompt.md"
 TRANSCRIPT_FILE = "transcript.jsonl"
 STDERR_FILE = "claude-stderr.log"
 SERVER_STOP_TIMEOUT_S = 3.0
+PERF_EVERY_S = 60.0  # a timeline `perf` entry (the mod's tick cost, the poll's cost) this often
 INIT_WAIT_S = 30.0  # a tool call waits this long for the init event's isolation verdict
 RESUMABLE_ENDS = ("suspended", "capped")
 # run_end reasons that save a checkpoint first (the game is still ours to save)
@@ -258,6 +260,9 @@ class Daemon:
         self._claude_version: str | None = None
         self._claude_version_known = False
         self._tool_defs: list[dict] | None = None
+        # the poll's own cost, and when the last timeline `perf` entry was written (_perf_due)
+        self._poll_stats = perf.Stats()
+        self._perf_at: float | None = None
 
     def _apply_caps(self, run: Run, new: dict) -> None:
         """Raise (or set, or clear with 0) the run's caps for its resume; refuse a resume that
@@ -300,7 +305,9 @@ class Daemon:
             await self._claude_exited()
         rate = self._objective_rate(a)
         try:
+            t_poll = time.perf_counter()
             reply = await self.game.poll(thinking_s=self._thinking(a), objective_rate=rate)
+            self._poll_stats.add((time.perf_counter() - t_poll) * 1000)
             if rate is not None:
                 a.rate_sent = True
         except RconUnavailable as e:
@@ -316,6 +323,7 @@ class Daemon:
         if self._unreachable:
             log.info("game reachable again")
             self._unreachable = False
+        await self._perf_due(a)
         if self._pending_end and not await self._retry_pending_end(reply):
             return
         state, run_id = reply.get("state"), reply.get("run_id")
@@ -327,6 +335,29 @@ class Daemon:
             if await self._end_stale(state, run_id):
                 return
         await self._handle(state, run_id, reply)
+
+    async def _perf_due(self, a: ActiveRun | None) -> None:
+        """Every PERF_EVERY_S of wall time while a run is live: a timeline `perf` entry with the
+        mod's own per-tick and event-handler cost since the last one (ap_perf, reset on read)
+        and the daemon's poll cost (count, average and longest ms). The first call only resets
+        the mod's counters. Never fails the poll."""
+        now = time.monotonic()
+        if a is None or a.suspended:
+            self._perf_at = None
+            return
+        if self._perf_at is not None and now - self._perf_at < PERF_EVERY_S:
+            return
+        first = self._perf_at is None
+        self._perf_at = now
+        try:
+            reply = await protocol.call(self.rcon, "perf", {"reset": True})
+        except (GameError, RconUnavailable) as e:
+            log.debug("ap_perf failed: %s", e)
+            return
+        if first:
+            self._poll_stats.take()
+            return
+        a.run.timeline.record("perf", mod=perf.mod_perf(reply), poll=self._poll_stats.take())
 
     @staticmethod
     def _thinking(a: ActiveRun | None) -> int | None:

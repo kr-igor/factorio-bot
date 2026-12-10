@@ -21,6 +21,8 @@ import itertools
 import struct
 import time
 
+from autopilot import perf
+
 TYPE_RESPONSE = 0
 TYPE_EXEC = 2
 TYPE_AUTH_RESPONSE = 2
@@ -93,29 +95,43 @@ class RconClient:
             await self._connect_locked()
 
     async def command(self, cmd: str) -> str:
-        """Run one command line (e.g. '/ap_poll {}') and return the reply text."""
+        """Run one command line (e.g. '/ap_poll {}') and return the reply text.
+
+        The mod's "_lua" timing field is taken off the reply; with a tool call's perf.CallPerf
+        set (perf.current), the exchange is added to it."""
+        t_ask = time.perf_counter()
         async with self._lock:
-            if self._writer is None:
-                now = self._clock()
-                if now < self._next_attempt_at:
-                    raise RconUnavailable(
-                        f"game unreachable ({self._last_cause}); next reconnect attempt in "
-                        f"{self._next_attempt_at - now:.1f}s")
-                await self._connect_locked()
-            try:
-                return await asyncio.wait_for(self._exchange(cmd), self.timeout_s)
-            except asyncio.TimeoutError:
-                self._drop(f"timed out after {self.timeout_s:g}s waiting for the reply")
-            except (asyncio.IncompleteReadError, ConnectionError, OSError):
-                self._drop("connection closed by the game")
-            except RconUnavailable as e:
-                self._drop(str(e))
-            except asyncio.CancelledError:
-                # The caller gave up mid-reply; the stream may be mid-packet. Close it and let
-                # the next call reconnect at once (this is not the game's fault).
-                self._close_writer_nowait()
-                raise
-            raise RconUnavailable(f"game unreachable ({self._last_cause})")
+            t_got = time.perf_counter()
+            reply = await self._command_locked(cmd)
+            t_done = time.perf_counter()
+        reply, lua_ms = perf.strip_lua(reply)
+        p = perf.current()
+        if p is not None:
+            p.note_rcon(cmd, len(reply), t_got, t_done, (t_got - t_ask) * 1000, lua_ms)
+        return reply
+
+    async def _command_locked(self, cmd: str) -> str:
+        if self._writer is None:
+            now = self._clock()
+            if now < self._next_attempt_at:
+                raise RconUnavailable(
+                    f"game unreachable ({self._last_cause}); next reconnect attempt in "
+                    f"{self._next_attempt_at - now:.1f}s")
+            await self._connect_locked()
+        try:
+            return await asyncio.wait_for(self._exchange(cmd), self.timeout_s)
+        except asyncio.TimeoutError:
+            self._drop(f"timed out after {self.timeout_s:g}s waiting for the reply")
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            self._drop("connection closed by the game")
+        except RconUnavailable as e:
+            self._drop(str(e))
+        except asyncio.CancelledError:
+            # The caller gave up mid-reply; the stream may be mid-packet. Close it and let
+            # the next call reconnect at once (this is not the game's fault).
+            self._close_writer_nowait()
+            raise
+        raise RconUnavailable(f"game unreachable ({self._last_cause})")
 
     async def close(self) -> None:
         async with self._lock:
