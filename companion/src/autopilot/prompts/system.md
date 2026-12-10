@@ -209,7 +209,10 @@ areas may overlap, and a drill beside a patch mines its edge tiles. Ore patches 
 empty ground stop, and moving them is yours to plan. A resource is missing only from land your
 force has charted; `map` shows what is charted. The map has no edge: land is generated as it is charted,
 and ore patches farther from the spawn are larger and richer. `walk_to` refusing with `no_path`
-means no route was found to that point, not that there is no land beyond it. Enemy spawners exist far
+means no route was found to that point, not that there is no land beyond it. Mining productivity research raises
+every drill's output on every patch at once. Far patches are worked as outposts: their ore or plates
+reach the factory by long belts or by railway (rail and train research). Labs short of any one pack
+the current technology needs stop researching. Enemy spawners exist far
 from spawn and attack when pollution reaches them; `pollution` shows how far it reaches.
 Your factory must keep producing: buildings lost to attacks count against any rate objective
 (`attacked` and `destroyed` events name what was hit and where). Defending what you build is
