@@ -186,3 +186,18 @@ def test_the_companion_default_runs_the_game_between_calls(h, tmp_path, monkeypa
     assert len(looks) == 2, looks
     t1, t2 = looks[0]["result"]["tick"], looks[1]["result"]["tick"]
     assert t2 - t1 >= 10, (t1, t2)
+
+
+def test_panel_model_shows_the_live_run_with_the_game_running(h):
+    """pause_while_thinking off: the window model is the live run's (Thinking chip, Take back,
+    goal and now lines), and Take back / the end return it to idle."""
+    m = h.rcon("dev_panel", {})
+    assert m["ok"] and m["model"]["status"]["key"] == "idle", m
+    run_id = start_running(h)
+    m = h.rcon("dev_panel", {})["model"]
+    assert m["status"]["key"] == "thinking" and m["status"]["caption"].startswith("Thinking"), m
+    assert m["action"]["caption"] == "Take back" and m["action"]["enabled"] is True, m
+    assert m["goal"] and m["now"], m
+    h.rcon("ap_end", {"run_id": run_id, "reason": "claude_finished"})
+    m = h.rcon("dev_panel", {})["model"]
+    assert m["status"]["key"] == "idle" and m["action"]["caption"] == "Take over", m

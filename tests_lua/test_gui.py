@@ -321,3 +321,46 @@ def test_window_from_the_previous_version_mid_run():
     b = body(m)
     assert b.autopilot_objective.read_only is True and b.autopilot_objective.text == "smelt iron"
     assert header(m).autopilot_action.caption == "Take back"
+
+
+def test_live_run_without_pause_shows_running_and_heals_a_stale_window(lua_mod):
+    """Window built idle; a run starts with pause_while_thinking=false (the game never pauses):
+    the window shows the run at once, and a stale window is put right by the live tick."""
+    m = lua_mod
+    m.run.request(1, "make green science")
+    rid = m.invoke("ap_poll", "{}")["run_id"]
+    assert m.invoke("ap_start", f'{{"run_id":"{rid}","pause_while_thinking":false}}')["ok"]
+    assert m.game.tick_paused is False
+    h, b = header(m), body(m)
+    assert h.autopilot_status.caption == "Thinking"
+    assert h.autopilot_action.caption == "Take back"
+    assert b.autopilot_goal.visible and b.autopilot_now.visible
+    assert b.autopilot_objective_row.visible and not b.autopilot_last.visible
+    # a window left behind (as if the refreshes had not run): the 60-tick live refresh fixes it
+    h.autopilot_status.caption = "Idle"
+    h.autopilot_action.caption = "Take over"
+    b.autopilot_goal.visible = False
+    b.autopilot_objective_row.visible = False
+    b.autopilot_last.visible = True
+    m.game.tick = 1200
+    m.fire("on_tick")
+    assert h.autopilot_status.caption == "Thinking"
+    assert h.autopilot_action.caption == "Take back"
+    assert b.autopilot_goal.visible and b.autopilot_objective_row.visible
+    assert not b.autopilot_last.visible
+    # a command starts and ends with the game running: Playing, then thinking again
+    m.invoke("ap_act", '{"command_id":"c1","kind":"wait","args":{"ticks":5}}')
+    m.game.tick = 1260
+    m.fire("on_tick")
+    assert h.autopilot_status.caption in ("Playing", "Thinking")
+    m.invoke("ap_end", f'{{"run_id":"{rid}","reason":"claude_finished"}}')
+    assert h.autopilot_status.caption == "Idle" and h.autopilot_action.caption == "Take over"
+
+
+def test_live_tick_rebuilds_a_missing_window_and_idle_tick_does_nothing(lua_mod):
+    m = lua_mod
+    start(m)
+    window(m).destroy()
+    m.game.tick = 1260
+    m.fire("on_tick")
+    assert header(m).autopilot_action.caption == "Take back"

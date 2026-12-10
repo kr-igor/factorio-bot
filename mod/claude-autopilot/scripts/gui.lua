@@ -369,12 +369,18 @@ function gui.refresh_all()
   for _, player in pairs(game.players) do refresh(player) end
 end
 
--- Every RATE_EVERY ticks while a run with a rate target is live: the progress row again (the
--- game runs; while it is paused nothing changes).
+-- While a run is live (requested / running / take_back), every LIVE_EVERY ticks: the whole window
+-- again, so it can never stay behind the run (run state, pause or not, thinking, progress). It
+-- is cheap: the model is recomputed and only fields that differ are written (see `set`). A
+-- player whose window is missing gets it rebuilt. Idle: nothing (the state changes call
+-- refresh_all themselves; the game paused: no ticks).
+gui.LIVE_EVERY = 60
 function gui.on_tick()
-  if game.tick % panel.RATE_EVERY ~= 0 then return end
-  local r = run.current()
-  if r.state == "running" and panel.rate_target(r.run_id) ~= nil then gui.refresh_all() end
+  if game.tick % gui.LIVE_EVERY ~= 0 then return end
+  if run.state() == "idle" then return end
+  for _, player in pairs(game.players) do
+    if window_of(player) == nil then gui.ensure(player) else refresh(player) end
+  end
 end
 
 local function action(player)
