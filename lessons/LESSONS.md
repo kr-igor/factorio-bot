@@ -12,3 +12,8 @@ evidence, never about one map. The newest 8 KB are sent.
   keep using (belts, inserters, poles, pipes, machines, ammunition) are worth automating early,
   so assemblers make them and you only pick them up. Hand-craft only to bootstrap, or for an item
   you need once.
+
+- **Keep the character battle ready.** As soon as they are available, the character wears the best
+  armor you have, carries the best gun and a supply of its best ammunition, and gets better
+  equipment as research unlocks it. Upgrade them as soon as research unlocks something better,
+  and keep spare ammunition on you.
