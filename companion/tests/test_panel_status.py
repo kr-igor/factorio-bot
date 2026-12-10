@@ -167,3 +167,17 @@ async def test_poll_carries_the_rate(game, fake_game):
     fake_game.press_take_over("x")
     await game.poll(objective_rate={"item": "iron-plate", "per_s": 1.0, "unit": "s"})
     assert fake_game.objective_rates == [{"item": "iron-plate", "per_s": 1.0, "unit": "s"}]
+
+
+async def test_actions_remind_of_an_unset_goal_every_tenth_call(tools, fake_game, run):
+    from autopilot.tools import GOAL_NUDGE_EVERY
+    marks = []
+    for _ in range(2 * GOAL_NUDGE_EVERY):
+        r = await tools.call("walk_to", {"x": 3, "y": 4, "why": "walk to the iron patch"})
+        marks.append("goal_unset" in r)
+    assert marks.count(True) == 2 and marks[GOAL_NUDGE_EVERY - 1] and marks[-1]
+    assert "goal_unset" not in await tools.call("scan", {"radius": 5})  # observations: never
+    await tools.call("goal", {"text": "Smelt iron for the first drills"})
+    for _ in range(2 * GOAL_NUDGE_EVERY):
+        r = await tools.call("walk_to", {"x": 3, "y": 4, "why": "walk to the iron patch"})
+        assert "goal_unset" not in r

@@ -61,6 +61,9 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place")
+# Every this many action calls while no goal is set, a result carries `goal_unset`.
+GOAL_NUDGE_EVERY = 10
+
 NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide")
 NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
@@ -650,6 +653,13 @@ class FactorioServer(MCPServer):
         events = self.game.take_events()
         if events is not None:
             result["game_events"] = events
+        if name in ACTION_TOOLS:
+            self._actions_without_goal = getattr(self, "_actions_without_goal", 0) + 1
+            if self.run_record.goal_read():
+                self._actions_without_goal = 0
+            elif self._actions_without_goal % GOAL_NUDGE_EVERY == 0:
+                result["goal_unset"] = ("the player's goal line is empty: set your current "
+                                        "short-term goal with `goal`")
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
         size = len(dumps(result))
