@@ -46,6 +46,9 @@ def brief_area_status(r: dict) -> dict:
     r.pop("area", None)
     problems = r.get("problems")
     if isinstance(problems, list):
+        short = shortages(problems)
+        if short:
+            r["short"] = short
         total = r.get("problems_total", len(problems))
         groups: dict[str, dict] = {}
         for p in problems[:AREA_PROBLEMS_LISTED]:
@@ -69,6 +72,27 @@ def brief_area_status(r: dict) -> dict:
     if r.get("truncated") is False:
         r.pop("truncated")
     return r
+
+
+STARVED = ("item_ingredient_shortage", "no_ingredients", "fluid_ingredient_shortage")
+
+
+def shortages(problems: list) -> dict:
+    """From all problem machines (before the list is capped): for each item that starved machines
+    lack, how many lack it, most first, and `from_outside`, the lacked items that no machine in the
+    area makes (so they must come in: plates, ore, fluids)."""
+    count: dict[str, int] = {}
+    made = {p.get("recipe") for p in problems if isinstance(p, dict)}
+    for p in problems:
+        if not isinstance(p, dict) or p.get("status") not in STARVED:
+            continue
+        for item in (p.get("lacks") or {}):
+            count[item] = count.get(item, 0) + 1
+    if not count:
+        return {}
+    ranked = dict(sorted(count.items(), key=lambda kv: (-kv[1], kv[0])))
+    outside = [i for i in ranked if i not in made]
+    return {"machines_lacking": ranked, **({"from_outside": outside} if outside else {})}
 
 
 def brief_build_report(report: dict) -> dict:

@@ -84,3 +84,22 @@ async def test_since_through_the_server(tools, fake_game):
     assert r2["unchanged"] is True and len(str(r2)) < 150
     r3 = await tools.call("area_status", {**a, "since": "nope"})
     assert r3["full"] is True
+
+
+def test_area_status_names_the_items_starved_machines_lack():
+    from autopilot.shaping import brief_area_status
+    r = brief_area_status({"problems": [
+        {"name": "assembling-machine-2", "status": "item_ingredient_shortage",
+         "recipe": "iron-gear-wheel", "lacks": {"iron-plate": 3}, "unit_number": 1},
+        {"name": "assembling-machine-2", "status": "item_ingredient_shortage",
+         "recipe": "automation-science-pack", "lacks": {"iron-gear-wheel": 2, "copper-plate": 1},
+         "unit_number": 2},
+        {"name": "assembling-machine-1", "status": "item_ingredient_shortage",
+         "recipe": "iron-gear-wheel", "lacks": {"iron-plate": 3}, "unit_number": 3},
+        {"name": "assembling-machine-1", "status": "full_output", "recipe": "copper-cable",
+         "lacks": {"copper-plate": 2}, "unit_number": 4}]})
+    assert r["short"] == {"machines_lacking": {"iron-plate": 2, "copper-plate": 1,
+                                               "iron-gear-wheel": 1},
+                          "from_outside": ["iron-plate", "copper-plate"]}
+    assert "short" not in brief_area_status({"problems": [
+        {"name": "lab", "status": "full_output", "recipe": None, "unit_number": 9}]})

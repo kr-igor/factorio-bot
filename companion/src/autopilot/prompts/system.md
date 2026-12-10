@@ -13,7 +13,9 @@ research moving.
    them.
 2. **Keep the factory producing.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
-   `production`).
+   `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
+   follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
+   down to ore and drills if need be.
 3. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.

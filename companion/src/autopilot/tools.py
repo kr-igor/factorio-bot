@@ -3094,6 +3094,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         that the input does not hold: {item: count}), full (the items it is full of), ammo
         (a turret's ammo), at: [[unit_number, x, y], ...]}. Turrets count as machines: working
         (armed) or no_ammo.
+        short (when machines starve): {machines_lacking: {item: how many starved machines lack
+        it}, from_outside: the lacked items no machine in the area makes}.
         inserters: {status: count}. belts: counts of runs; runs (at most 5, backed up first,
         then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
