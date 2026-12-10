@@ -12,6 +12,9 @@
 --   enemies_charted        newly charted chunks hold spawners or worms not seen before:
 --                          {count, spawners, worms, nearest = {name, position, distance_to_building?
 --                          (to the force's nearest building), building?}}.
+--   supply_short          >= 5 machines have been starved on the same item for 3 minutes or more
+--                          (supply.lua's tracker): {item, machines, produced_per_s, demand_per_s};
+--                          at most once per item per 10 minutes.
 --   pollution_near_spawners the pollution cloud reached, or came within NEAR_CHUNKS chunks of, a
 --                          known spawner: {distance_chunks (cloud edge to the nearest such
 --                          spawner's chunk; 0 = reached), touching (spawners the cloud is on),
@@ -31,6 +34,7 @@ local run = require("scripts.run")
 local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
 local events = require("scripts.events")
+local supply = require("scripts.supply")
 
 local watch = {}
 
@@ -439,6 +443,8 @@ function watch.on_tick()
     if next(d.pending_patches) ~= nil then report_resources(d, force, surface) end
     if #d.pending_enemies > 0 then report_enemies(d, force, surface) end
   end
+  d.supply = d.supply or supply.new_state()
+  supply.tick(d.supply, force, surface, events.push)
   if d.pass then
     step_pass(d, force, surface)
   elseif t % watch.POLLUTION_TICKS == 0 then

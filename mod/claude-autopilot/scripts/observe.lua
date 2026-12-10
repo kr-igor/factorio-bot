@@ -1221,7 +1221,7 @@ end
 -- tile, belts in it, items per lane (left / right as the belt moves), and state: backed_up when
 -- both lanes hold >= BACKED_UP of their capacity (4 items per lane per tile of transport line),
 -- empty when nothing is on it, else moving.
-local function belt_runs(belts)
+local function belt_runs(belts, keep_names)
   local in_set, has_prev, nexts = {}, {}, {}
   for _, b in ipairs(belts) do in_set[b.unit_number] = b end
   for _, b in ipairs(belts) do
@@ -1236,9 +1236,16 @@ local function belt_runs(belts)
     local run = {belts = 0, lanes = {left = {}, right = {}}, cap = {left = 0, right = 0},
                  count = {left = 0, right = 0}}
     local b, last = head, head
+    local slow, slow_speed = nil, nil
     while b and not seen[b.unit_number] do
       seen[b.unit_number] = true
       run.belts = run.belts + 1
+      if keep_names then
+        local sp = get(function() return b.prototype.belt_speed end)
+        if slow == nil or (sp ~= nil and (slow_speed == nil or sp < slow_speed)) then
+          slow, slow_speed = b.name, sp
+        end
+      end
       local n = get(function() return b.get_max_transport_line_index() end) or 0
       for i = 1, n do
         local line = get(function() return b.get_transport_line(i) end)
@@ -1269,6 +1276,7 @@ local function belt_runs(belts)
                        direction = direction_name(get(function() return last.direction end)),  -- audit: R
                        belts = run.belts, fill = fill,
                        items = {left = run.lanes.left, right = run.lanes.right}}
+    if keep_names then runs[#runs].name = slow end
   end
   -- heads first (in a fixed order), then what is left: loops
   local order = {}
@@ -1287,6 +1295,11 @@ local function belt_runs(belts)
 end
 
 local STATE_ORDER = {backed_up = 1, empty = 2, moving = 3}
+
+-- For supply.lua (the same reads, shared).
+observe._h = {get = get, r2 = r2, json_size = json_size, belt_runs = belt_runs,
+              recipe_name_of = recipe_name_of, lacks_of = lacks_of, name_of = name_of,
+              pos_of = pos_of}
 
 -- ap_area_status: the force's buildings in `area` ({x1, y1, x2, y2}) as alt-mode shows them.
 --   machines:  {name = {status = count}} for crafting machines, drills, labs, boilers, engines ...

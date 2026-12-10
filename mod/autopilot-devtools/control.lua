@@ -1422,6 +1422,11 @@ end
 --               engine, a small pole and 3 assembling machines 1 on iron-gear-wheel with 200
 --               plates each;
 --   furnace:    a stone furnace with 20 coal and 50 iron ore, smelting;
+--   starved_line: a stone furnace smelting iron plates (infinity chest of ore, inserter) onto a
+--               belt along three gear assemblers (assembling machine 1, an inserter in and one out into a chest each): the
+--               plates are far fewer than the assemblers take;
+--   belt_dense: a belt full of iron plates (infinity chest, loader, blocked end) and a powered
+--               gear assembler with none;
 --   route_belt: a belt fed iron plates, an empty trunk belt across the slot and a burner
 --               inserter into a chest: the ends of a belt route to build (start, goal).
 -- Returns the slot's area and the entities that matter, by role.
@@ -1499,9 +1504,47 @@ handlers.dev_scene = function(args)
     f.insert{name = "coal", count = 20}
     f.insert{name = "iron-ore", count = 50}
     out.furnace = brief_of(f)
+  elseif kind == "starved_line" then
+    scene = new_scene(kind)
+    local W, S = defines.direction.west, defines.direction.south
+    put(scene, "substation", 4, 5)
+    put(scene, "substation", 14, 5)
+    local eei = put(scene, "electric-energy-interface", 4, 2)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local src = put(scene, "infinity-chest", 0.5, 10.5)
+    src.set_infinity_container_filter(1, {name = "iron-ore", count = 100, mode = "exactly"})
+    put(scene, "inserter", 1.5, 10.5, {direction = W})
+    local f = put(scene, "stone-furnace", 3, 10)
+    f.insert{name = "coal", count = 20}
+    put(scene, "inserter", 4.5, 10.5, {direction = W})
+    for x = 5, 17 do put(scene, "transport-belt", x + 0.5, 10.5, {direction = E}) end
+    out.assemblers, out.inserters = {}, {}
+    for _, x in ipairs({7.5, 11.5, 15.5}) do
+      local am = put(scene, "assembling-machine-1", x, 7.5)
+      am.set_recipe("iron-gear-wheel")
+      out.assemblers[#out.assemblers + 1] = brief_of(am)
+      out.inserters[#out.inserters + 1] = brief_of(put(scene, "inserter", x, 9.5, {direction = S}))
+      put(scene, "inserter", x, 5.5, {direction = S})     -- gears out into a chest
+      put(scene, "wooden-chest", x, 4.5)
+    end
+    out.furnace = brief_of(f)
+  elseif kind == "belt_dense" then
+    scene = new_scene(kind)
+    put(scene, "substation", 4, 8)
+    local eei = put(scene, "electric-energy-interface", 4, 11)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local src = put(scene, "infinity-chest", 2.5, 4.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 3.5, 4.5, {direction = E, type = "output"})
+    for x = 4, 11 do put(scene, "transport-belt", x + 0.5, 4.5, {direction = E}) end
+    local am = put(scene, "assembling-machine-1", 8.5, 10.5)
+    am.set_recipe("iron-gear-wheel")
+    out.assembler = brief_of(am)
   else
     return {ok = false, error = "bad_args",
-            detail = "kind must be no_gears, full_chest, power, route_belt or furnace"}
+            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line or belt_dense"}
   end
   out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
   return out

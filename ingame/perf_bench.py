@@ -176,6 +176,9 @@ def calls(cx: float, cy: float, fx: float, fy: float, rep: int) -> list[tuple[st
         ("scan", {"radius": 32}),
         ("area_status", {"x1": cx - 32, "y1": cy - 32, "x2": cx + 32, "y2": cy + 32}),
         ("area_status", {"x1": cx - 128, "y1": cy - 128, "x2": cx + 128, "y2": cy + 128}),
+        ("supply", {}),
+        ("supply", {"x1": cx - 128, "y1": cy - 128, "x2": cx + 128, "y2": cy + 128}),
+        ("bottlenecks", {"x1": cx - 128, "y1": cy - 128, "x2": cx + 128, "y2": cy + 128}),
         ("map", {}),
         ("map", {"types": ["buildings"], "radius": 256}),
         ("production", {"items": ["iron-plate", "iron-gear-wheel"]}),
@@ -289,7 +292,7 @@ async def bench(h, label: str, reps: int, ctx: dict) -> dict:
     # area_status / map / plan_check / route twice per round: tell them apart by their order
     labelled, seen = [], {}
     for tool, p in tool_calls:
-        if tool in ("area_status", "map", "plan_check", "route", "plan_save"):
+        if tool in ("area_status", "map", "plan_check", "route", "plan_save", "supply"):
             k = seen.get(tool, 0)
             seen[tool] = k + 1
             tool = f"{tool}#{k % 2 + 1}"

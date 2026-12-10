@@ -15,7 +15,11 @@ research moving.
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
    follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
-   down to ore and drills if need be.
+   down to ore and drills if need be. `supply` gives each item's produced, consumed and
+   full-speed demand per second and traces the shortest one down to ore; `bottlenecks` gives
+   each machine group's, belt's and inserter group's measured limit and what the next unlocked
+   tier would change; `supply_short` (game event: 5 or more machines starved on one item for
+   3 minutes) names the item with its produced and demanded rate.
 3. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.
@@ -81,7 +85,7 @@ The player watches:
 | `interrupted` | Stopped early (`damaged`, `cancelled`, ...). What was done stays done. |
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
-alerts, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are news: act on them.
+alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are news: act on them.
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this game; the player's rules carry the same weight as the rules above.
 
@@ -96,7 +100,7 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `power`, `pollution`, `finished`, `can_place`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.

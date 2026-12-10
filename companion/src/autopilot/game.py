@@ -42,6 +42,7 @@ MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
                           protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
+                          protocol.SUPPLY, protocol.BOTTLENECKS,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE))
 
 
@@ -215,6 +216,20 @@ class GameClient:
             if isinstance(net, dict) and isinstance(net.get("minute"), dict):
                 _lists(net["minute"], "consumers", "producers")
         return reply
+
+    async def supply(self, args: dict) -> dict:
+        """{items?, x1, y1, x2, y2?}: produced / consumed / demanded per second per item and the
+        shortest supply traced upstream."""
+        reply = _lists(await self._call(protocol.SUPPLY, args), "items")
+        trace = reply.get("trace")
+        if isinstance(trace, dict):
+            _lists(trace, "steps")
+        return reply
+
+    async def bottlenecks(self, area: dict) -> dict:
+        """{x1, y1, x2, y2}: the measured limit of each machine group, belt run and inserter
+        group there, and what the next unlocked tier would change."""
+        return _lists(await self._call(protocol.BOTTLENECKS, area), "entries")
 
     async def pollution(self, radius: int | None = None) -> dict:
         args = {} if radius is None else {"radius": radius}
