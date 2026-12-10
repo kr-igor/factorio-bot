@@ -162,7 +162,8 @@ def test_the_companion_default_runs_the_game_between_calls(h, tmp_path, monkeypa
                            "AUTOPILOT_RUNS_DIR": str(tmp_path / "runs"),
                            "AUTOPILOT_CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
                            "AUTOPILOT_CHECKPOINT_GAME_MIN": "0",
-                           "AUTOPILOT_POLL_INTERVAL_S": "0.05"})
+                           "AUTOPILOT_POLL_INTERVAL_S": "0.05",
+                           "AUTOPILOT_GIVE_UP_REVIEWS": "0"})  # one session: no review resume
     s.claude_bin = [sys.executable, str(FAKE_CLAUDE)]
     assert s.pause_while_thinking is False and s.rcon_port != 27015
     fake.set(session_id="ingame-running", steps=[{"call": "observe_self"}, {"sleep": 0.5},
