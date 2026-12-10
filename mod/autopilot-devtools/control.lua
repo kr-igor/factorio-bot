@@ -660,6 +660,33 @@ handlers.dev_give = function(args)
   return {inventory = inv_counts(c)}
 end
 
+-- {clear? = false, set? = {armor = name, guns = {name,..}, ammo = {{name, count},..}}}: set up the
+-- test character's armor, gun and ammo slots (set-up only); returns what the slots hold.
+handlers.dev_slots = function(args)
+  local c = need_test_character()
+  local ids = {armor = defines.inventory.character_armor, guns = defines.inventory.character_guns,
+               ammo = defines.inventory.character_ammo}
+  if args.clear then
+    for _, id in pairs(ids) do c.get_inventory(id).clear() end
+  end
+  local set = args.set or {}
+  if set.armor then c.get_inventory(ids.armor).insert{name = set.armor, count = 1} end
+  for i, g in ipairs(set.guns or {}) do c.get_inventory(ids.guns)[i].set_stack{name = g, count = 1} end
+  for i, a in ipairs(set.ammo or {}) do
+    c.get_inventory(ids.ammo)[i].set_stack{name = a[1], count = a[2]}
+  end
+  local out = {}
+  for k, id in pairs(ids) do
+    local inv, list = c.get_inventory(id), {}
+    for i = 1, #inv do
+      local st = inv[i]
+      if st.valid_for_read then list[#list + 1] = {i, st.name, st.count} end
+    end
+    out[k] = list
+  end
+  return {slots = out}
+end
+
 -- {name, x, y, direction?, item?, player?}: the PLAYER path, for comparison with dev_try_place.
 -- Moves the item's stack from the player's inventory into the cursor (remembering what the
 -- cursor held), checks can_build_from_cursor, calls build_from_cursor, reports what was built,

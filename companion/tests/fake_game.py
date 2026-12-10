@@ -58,7 +58,7 @@ TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
-         "service", "craft_cancel")
+         "service", "craft_cancel", "equip", "unequip")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -539,6 +539,7 @@ class FakeGame:
         return {"position": dict(self.position), "health": self.health, "alive": self.alive,
                 "inventory": {k: v for k, v in self.inventory.items() if v},
                 "cursor": None, "crafting_queue": [],
+                "equipment": {"armor": None, "guns": []},
                 "reach": {"build": 10, "mine": 2.7, "resource": 2.7}, "tick": self.tick}
 
     def _cmd_scan(self, args: dict) -> dict:

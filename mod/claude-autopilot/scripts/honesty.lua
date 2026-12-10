@@ -156,6 +156,19 @@
 --     checks (the character's force and surface, inventories), its stance grouping (box
 --     distances, reach_entity) and its look at what a building holds (upto, nothing to take)
 --     only read.
+-- 21. actions/equip.lua (equip / unequip): the moves of the inventory screen between the
+--     character's main inventory and its armor, gun and ammo slots, all at once in the command's
+--     start (instant, as a click is; they work while paused). Armor moves whole with the game's
+--     stack calls (`transfer_stack` into an empty slot, `swap_stack` with an occupied one,
+--     `transfer_stack` out into an empty main stack), so it keeps its equipment grid; a gun and
+--     ammunition move by count: `inventory.remove` from main and `set_stack` on the slot (the
+--     stack calls move a whole stack only; a main stack holds several guns), a gun or ammo item
+--     taken off goes back by `inventory.insert` and `clear`, the old ammunition of that slot first
+--     `inventory.insert`ed into main (everything put back when it does not fit). Only the
+--     character's own inventories, only items it holds, only slots of that kind (an ammo slot
+--     whose gun fires the ammunition's category). The sums of main + slots are equal before and
+--     after (tests). Nothing goes on the ground. scripts/equipment.lua only reads. Armor slots
+--     were not reachable before: item counts cover the main inventory only (item_count).
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

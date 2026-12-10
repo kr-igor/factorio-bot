@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
-                "pickup", "pickup_many", "insert", "take", "service",
+                "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
@@ -137,6 +137,7 @@ MINE_AREA_KINDS = ("trees", "rocks")
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
 MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
+EQUIP_SLOTS = ("armor", "gun", "ammo")
 MAX_SERVICE_ITEMS = 20  # service: insert / take / keep entries
 SERVICE_REMAINING_LISTED = 100  # service: report.remaining unit_numbers listed
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
@@ -570,6 +571,7 @@ class FactorioServer(MCPServer):
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take, "service": self._service,
+            "equip": self._equip, "unequip": self._unequip,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -985,6 +987,28 @@ class FactorioServer(MCPServer):
                      "count": _transfer_count(args, required=True)}
         return self._action_result(await self.game.run_command(
             protocol.INSERT, game_args, **self._wait_kwargs()))
+
+    async def _equip(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"item": _item(args, "item", required=True)}
+        count = _transfer_count(args, required=False)
+        if count is not None:
+            game_args["count"] = count
+        return self._action_result(await self.game.run_command(
+            protocol.EQUIP, game_args, **self._wait_kwargs()))
+
+    async def _unequip(self, args: dict) -> dict:
+        slot = args.get("slot")
+        if slot not in EQUIP_SLOTS:
+            raise ArgError("bad_args", f"slot must be one of {', '.join(EQUIP_SLOTS)}, "
+                           f"got {slot!r}")
+        game_args: dict[str, Any] = {"slot": slot}
+        if _given(args, "index"):
+            index = args["index"]
+            if not _is_int(index) or not 1 <= index <= 3:
+                raise ArgError("bad_args", f"index must be an integer from 1 to 3, got {index!r}")
+            game_args["index"] = index
+        return self._action_result(await self.game.run_command(
+            protocol.UNEQUIP, game_args, **self._wait_kwargs()))
 
     async def _take(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -2978,6 +3002,31 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("insert", {"unit_number": unit_number, "item": item,
                                                       "count": count, "why": why}))
 
+    async def equip(
+        item: Annotated[str, Field(description="Armor, a gun or ammunition you hold in your "
+                                               "inventory, e.g. heavy-armor, "
+                                               "submachine-gun, firearm-magazine.")],
+        why: Why,
+        count: Annotated[int | None, Field(
+            description="Ammunition only: how many (default: one stack).")] = None,
+    ) -> str:
+        """Put armor, a gun or ammunition on, as a click in your inventory screen: instant. Armor goes in the armor slot, a gun in a free gun slot, ammunition in the ammo slot of a gun that fires it. What was in the slot comes back to your inventory. finished: report.equipped {slot, index, item, count}, report.returned (what came back). blocked (nothing changed): no_item, not_equippable, no_gun_for_ammo (equip the gun first), slots_full (unequip a gun first), inventory_full."""
+        args = {"item": item, "count": count, "why": why}
+        return dumps(await server.dispatch("equip", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
+    async def unequip(
+        slot: Annotated[str, Field(description="armor, gun or ammo.")],
+        why: Why,
+        index: Annotated[int | None, Field(
+            description="Which gun or ammo slot, 1 to 3 (default: the first one that holds "
+                        "something).")] = None,
+    ) -> str:
+        """Take armor, a gun or ammunition off, back to your inventory: instant. finished: report.returned {item, count}. blocked (nothing changed): empty_slot, inventory_full."""
+        args = {"slot": slot, "index": index, "why": why}
+        return dumps(await server.dispatch("unequip", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
     async def take(
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
@@ -3744,7 +3793,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, pickup, pickup_many,
-            insert, take, service,
+            insert, take, service, equip, unequip,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 

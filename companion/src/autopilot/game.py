@@ -142,7 +142,14 @@ class GameClient:
                                 else {"lineage_id": lineage_id})
 
     async def observe_self(self) -> dict:
-        return _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")
+        reply = _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")
+        eq = reply.get("equipment")
+        if isinstance(eq, dict):  # armor / ammo are null when empty (Lua drops nil keys)
+            _lists(eq, "guns", "spare_ammo")
+            eq.setdefault("armor", None)
+            for gun in eq["guns"]:
+                gun.setdefault("ammo", None)
+        return reply
 
     async def scan(self, radius: int, types: list[str] | None = None) -> dict:
         args: dict[str, Any] = {"radius": radius}

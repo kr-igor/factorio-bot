@@ -981,7 +981,7 @@ DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
 
 
 def audit_items(text=None):
-    """The audit list in honesty.lua: {key: text} for items 1-20, P and R."""
+    """The audit list in honesty.lua: {key: text} for items 1-21, P and R."""
     text = HONESTY.read_text() if text is None else text
     block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
     items, key = {}, None
@@ -1039,7 +1039,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 21)} | {"P", "R"}
+    assert set(items) == {str(i) for i in range(1, 22)} | {"P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():
