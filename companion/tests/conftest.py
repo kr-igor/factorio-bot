@@ -19,6 +19,7 @@ def _isolated_env(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     for name in ("FACTORIO_RCON_HOST", "FACTORIO_RCON_PORT", "FACTORIO_RCON_PASSWORD",
                  "AUTOPILOT_ACTION_CAP_S", "AUTOPILOT_POLL_INTERVAL_S", "AUTOPILOT_RCON_QUIET_S",
+                 "AUTOPILOT_ACTION_POLL_S",
                  "AUTOPILOT_UNREACHABLE_GIVE_UP_S", "AUTOPILOT_RUNS_DIR",
                  "AUTOPILOT_CLAUDE_CONFIG_DIR", "AUTOPILOT_CLAUDE_BIN",
                  "AUTOPILOT_CLAUDE_MODEL", "ANTHROPIC_API_KEY"):

@@ -9,6 +9,7 @@ local honesty = require("scripts.honesty")
 local events = require("scripts.events")
 local crafting = require("scripts.crafting")
 local panel = require("scripts.panel")
+local perf = require("scripts.perf")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -93,37 +94,42 @@ end
 
 ------------------------------------------------------------------------------ the action runner
 
+-- Each part timed into its perf.lua bucket (ap_perf reads them; measurement only).
+local tick_take_back = perf.wrap("tick_take_back", run.check_take_back_timeout)
+local tick_runner = perf.wrap("tick_runner", runner.on_tick)
+local tick_events = perf.wrap("tick_events", events.on_tick)
+local tick_gui = perf.wrap("tick_gui", gui.on_tick)
 script.on_event(defines.events.on_tick, function()
-  run.check_take_back_timeout()
-  runner.on_tick()
-  events.on_tick()
-  gui.on_tick()
+  tick_take_back()
+  tick_runner()
+  tick_events()
+  tick_gui()
 end)
 
-script.on_event(defines.events.on_script_path_request_finished, runner.on_path)
+script.on_event(defines.events.on_script_path_request_finished, perf.wrap("ev_path", runner.on_path))
 
 -- Unfiltered (an event filter can't name a force): the run's character being hit interrupts the
 -- command that asks for it (runner), an enemy hitting the force's buildings or character is a
 -- game event (events.lua: attacked). Both return at once for anything else.
-script.on_event(defines.events.on_entity_damaged, function(ev)
+script.on_event(defines.events.on_entity_damaged, perf.wrap("ev_damaged", function(ev)
   runner.on_damaged(ev)
   events.on_entity_damaged(ev)
-end)
+end))
 -- Unfiltered: the run's character dying interrupts the command (runner), the force's buildings
 -- dying are game events (events.lua). One handler per event, so both are called from here.
-script.on_event(defines.events.on_entity_died, function(ev)
+script.on_event(defines.events.on_entity_died, perf.wrap("ev_died", function(ev)
   runner.on_died(ev)
   events.on_entity_died(ev)
-end)
+end))
 script.on_event(defines.events.on_player_died, runner.on_died)
 -- A chunk charted (again) for a force: map.lua's cached view of it is read again when stale.
-script.on_event(defines.events.on_chunk_charted, map.on_chunk_charted)
+script.on_event(defines.events.on_chunk_charted, perf.wrap("ev_charted", map.on_chunk_charted))
 
 ------------------------------------------------------------------------------ game events
 
 script.on_event(defines.events.on_research_finished, events.on_research_finished)
 script.on_event({defines.events.on_built_entity, defines.events.script_raised_built},
-                events.on_built)
+                perf.wrap("ev_built", events.on_built))
 
 ------------------------------------------------------------------------------ RCON commands
 
@@ -642,6 +648,16 @@ end)
 -- {speed}: the controller's game speed (checkpoint.set_speed: 0.25..4; never a Claude tool).
 bridge.register("ap_speed", function(args)
   return checkpoint.set_speed(args.speed)
+end)
+
+-- {reset? = false}: the mod's own per-tick and event-handler cost since the last reset
+-- (perf.lua): ticks, calls per bucket, and per bucket <name>_total / <name>_per_tick as profiler
+-- text. Measurement only (the companion's timeline `perf` entries; never a Claude tool).
+bridge.register("ap_perf", function(args)
+  local out, profilers = perf.read(args.reset == true)
+  out.tick, out.speed, out.paused = game.tick, game.speed, game.tick_paused
+  out.__profilers = profilers
+  return out
 end)
 
 local function args_table(args)

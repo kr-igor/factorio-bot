@@ -116,8 +116,11 @@ def test_service_interrupted_keeps_what_moved(h):
     assert inventory(h) == {"coal": 400 - moved}
     fuelled = {u: contents(h, u).get("coal", 0) for u in drills + furnaces}
     assert sum(fuelled.values()) == moved  # what moved stays moved
+    # a remaining target holds only what the report says moved to it: untouched if not reached;
+    # the take-back can land between its transfer and its done mark (a fast RCON client does)
+    moved_to = {e[0]: (e[2] or {}).get("coal", 0) for e in r["per_target"]}
     for u in r["remaining"]:
-        assert fuelled[u] == 0, (u, fuelled[u])  # not reached: untouched
+        assert fuelled[u] == moved_to.get(u, 0), (u, fuelled[u], moved_to.get(u))
 
 
 def test_service_of_a_far_building_walks_and_ends_within_reach(h):

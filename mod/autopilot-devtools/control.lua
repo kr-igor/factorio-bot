@@ -3089,6 +3089,135 @@ handlers.dev_iron_check = function(args)
           furnaces = #s.find_entities_filtered{name = "stone-furnace", force = force}}
 end
 
+------------------------------------------------------------------------------ perf benchmarks
+-- Test tooling only (the perf plan): a synthetic late-game base on the test server, built in
+-- batches. The world is laid out in cells of PERF_CELL x PERF_CELL tiles, nx across, from (x0, y0);
+-- cell k (0-based) is at column k % nx, row k // nx. Each cell holds a realistic mix: a row of six
+-- assembling machines (iron-gear-wheel) fed from chests by inserters, with output inserters into
+-- chests and a belt, and a row of three electric mining drills and three steel furnaces likewise;
+-- medium poles reaching the neighbouring cells (so the whole base is one electric network), and
+-- every POWER_EVERY-th cell an electric-energy-interface. Free corridors between the rows let
+-- the character walk. Trees, rocks and cliffs in a cell are removed and water filled first.
+
+local PERF_CELL = 32
+local PERF_POWER_EVERY = 25
+
+local function perf_cell(surface, force, ox, oy, k, empty)
+  local area = {{ox, oy}, {ox + PERF_CELL, oy + PERF_CELL}}
+  for _, e in pairs(surface.find_entities_filtered{area = area,
+                                                    type = {"tree", "simple-entity", "cliff", "fish"}}) do
+    e.destroy()
+  end
+  local water = surface.find_tiles_filtered{area = area, collision_mask = {"water_tile"}}
+  if #water > 0 then
+    local tiles = {}
+    for _, t in pairs(water) do tiles[#tiles + 1] = {name = "landfill", position = t.position} end
+    surface.set_tiles(tiles)
+  end
+  if empty then return 0 end
+  local n = 0
+  local function put(name, x, y, dir, extra)
+    local spec = {name = name, position = {ox + x, oy + y}, force = force,
+                  direction = dir or defines.direction.north}
+    for key, v in pairs(extra or {}) do spec[key] = v end
+    local e = surface.create_entity(spec)
+    if e then n = n + 1 end
+    return e
+  end
+  local north, east, south = defines.direction.north, defines.direction.east,
+                             defines.direction.south
+  for row = 0, 1 do
+    local top = 4 + row * 14          -- the machines' top tile row
+    for x = 0, 29 do put("transport-belt", x + 0.5, top - 2.5, east) end
+    for i = 0, 5 do
+      local cx = 2.5 + 5 * i
+      local chest = put("iron-chest", cx, top - 1.5)
+      if chest and row == 0 then chest.insert{name = "iron-plate", count = 200} end
+      put("inserter", cx, top - 0.5, north)
+      if row == 0 then
+        put("assembling-machine-2", cx, top + 1.5, nil, {recipe = "iron-gear-wheel"})
+      elseif i % 2 == 0 then
+        put("electric-mining-drill", cx, top + 1.5, south)
+      else
+        put("steel-furnace", cx - 0.5, top + 1)
+      end
+      put("inserter", cx, top + 3.5, north)
+      put("wooden-chest", cx, top + 4.5)
+      put("medium-electric-pole", cx + 3, top + 1.5)
+    end
+    put("medium-electric-pole", 30.5, top + 8.5 + row * 2)
+  end
+  if k % PERF_POWER_EVERY == 0 then
+    local eei = put("electric-energy-interface", 31, 11)
+    if eei then
+      eei.electric_buffer_size = 1e10
+      eei.power_production = 1e8
+      eei.power_usage = 0
+    end
+  end
+  return n
+end
+
+-- {x0, y0, nx, first, last, empty?}: build cells first..last (0-based); the cells listed in
+-- `empty` are only cleared (an open plaza). Returns {built, cells}.
+handlers.dev_perf_base = function(args)
+  local surface, force = game.surfaces["nauvis"], game.forces["player"]
+  local x0, y0, nx = tonumber(args.x0), tonumber(args.y0), tonumber(args.nx)
+  local first, last = tonumber(args.first), tonumber(args.last)
+  if not (x0 and y0 and nx and first and last) or nx < 1 or last < first then
+    return {ok = false, error = "bad_args", detail = "x0, y0, nx, first <= last"}
+  end
+  local empty = {}
+  for _, k in pairs(args.empty or {}) do empty[k] = true end
+  local built = 0
+  for k = first, last do
+    local cx, cy = k % nx, math.floor(k / nx)
+    local ox, oy = x0 + cx * PERF_CELL, y0 + cy * PERF_CELL
+    local cx1, cy1 = math.floor(ox / CHUNK), math.floor(oy / CHUNK)
+    for gx = cx1, math.floor((ox + PERF_CELL - 1) / CHUNK) do
+      for gy = cy1, math.floor((oy + PERF_CELL - 1) / CHUNK) do
+        if not surface.is_chunk_generated({gx, gy}) then
+          surface.request_to_generate_chunks({gx * CHUNK + 16, gy * CHUNK + 16}, 0)
+          surface.force_generate_chunk_requests()
+        end
+      end
+    end
+    built = built + perf_cell(surface, force, ox, oy, k, empty[k])
+  end
+  return {built = built, cells = last - first + 1}
+end
+
+-- {}: the player force's entities on nauvis by type, their total, and the chunks generated and
+-- charted (the game's charting) there.
+handlers.dev_perf_info = function(args)
+  local s, f = game.surfaces["nauvis"], game.forces["player"]
+  local by_type, total = {}, 0
+  local xs, ys = {}, {}
+  for _, e in pairs(s.find_entities_filtered{force = f}) do
+    if e.type ~= "character" then
+      by_type[e.type] = (by_type[e.type] or 0) + 1
+      total = total + 1
+      xs[#xs + 1], ys[#ys + 1] = e.position.x, e.position.y
+    end
+  end
+  table.sort(xs)
+  table.sort(ys)
+  local median = nil
+  if total > 0 then
+    local m = math.floor(total / 2) + 1
+    median = {x = xs[m], y = ys[m]}
+  end
+  local chunks, charted = 0, 0
+  for c in s.get_chunks() do
+    chunks = chunks + 1
+    if f.is_chunk_charted(s, c) then charted = charted + 1 end
+  end
+  return {total = total, by_type = by_type, chunks = chunks, charted = charted, tick = game.tick,
+          median = median, bbox = total > 0 and {x1 = xs[1], y1 = ys[1], x2 = xs[total],
+                                                 y2 = ys[total]} or nil,
+          speed = game.speed, paused = game.tick_paused}
+end
+
 handlers.dev_log = function(args)
   log("[dev_log] " .. tostring(args.msg))
   return {}

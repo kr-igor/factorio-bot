@@ -15,8 +15,10 @@ itself is in the store and in the script_save tool_call's args). Long runs
 ends `isolation_refused`), `objective_check` (judge.py: stage start with the target at Claude's
 claim, stage end with the measured result), `goal` (Claude's short-term goal for the player's
 panel, from the `goal` tool). A tool_call also carries `result_bytes` (its result's JSON size
-before any trimming). Values JSON can't encode are written with str() rather than failing the
-run.
+before any trimming) and `perf` (where its time went: perf.py). `perf` entries (daemon.py, every
+PERF_EVERY_S of wall time while a run is live): the mod's own per-tick and event-handler cost
+(ap_perf) and the daemon's poll cost since the last one. Values JSON can't encode are written
+with str() rather than failing the run.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from typing import Any
 
 KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "run_resume",
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
-         "isolation", "objective_check", "script_saved", "script_deleted", "goal")
+         "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf")
 
 
 def utc_now_iso() -> str:

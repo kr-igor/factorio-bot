@@ -768,14 +768,28 @@ def test_tiles_lists_an_assemblers_recipe(srt):
         {"name": "assembling-machine-1", "type": "assembling-machine", "x": 8.5, "y": 4.5}]
 
 
-def test_tiles_in_a_forest_are_cut_to_8_kb_and_say_so(srt):
-    rt = srt
+def _forest(rt):
     for x in range(64):
         for y in range(0, 64, 2):
             rt.add_tree(x + 0.5, y + 0.5, name=f"tree-0{(x + y) % 9 + 1}")
     for i in range(200):
         rt.add_entity(name="wooden-chest", type="container", x=i % 64 + 0.5, y=i // 64 * 2 + 1.5,
                       unit_number=5000 + i)
+
+
+def test_tiles_of_a_dense_block_come_whole(srt):
+    """ap_tiles is the companion's (never Claude's): a whole 64 x 64 forest with 200 chests
+    fits its cap, so the companion need not split the block."""
+    _forest(srt)
+    r = srt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 64, "y2": 64})
+    assert "truncated" not in r and jsize(r) > 8192
+    assert len(r["entities"]) == 200 and sum(len(v) for v in r["obstacles"].values()) == 2048
+
+
+def test_tiles_over_their_cap_are_cut_and_say_so(srt):
+    rt = srt
+    _forest(rt)
+    rt.lua.execute('require("scripts.observe").MAX_TILES_BYTES = 8000')
     r = rt.invoke("ap_tiles", {"x1": 0, "y1": 0, "x2": 64, "y2": 64})
     assert r["truncated"] is True and jsize(r) <= 8192
     assert r["obstacles_total"] == 2048 and r["entities_total"] == 200

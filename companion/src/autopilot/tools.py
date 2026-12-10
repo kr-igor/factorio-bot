@@ -43,7 +43,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import protocol
+from autopilot import perf, protocol
 from autopilot.config import Settings
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
@@ -585,6 +585,7 @@ class FactorioServer(MCPServer):
     async def dispatch(self, name: str, arguments: Any) -> dict:
         """Validate, run, and record one tool call; returns the result dict."""
         t0 = time.monotonic()
+        call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
         args = arguments if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
@@ -630,6 +631,7 @@ class FactorioServer(MCPServer):
         if events is not None:
             result["game_events"] = events
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
+        perf.end(perf_token)
         size = len(dumps(result))
         limit = PLAN_RESULT_LIMIT if name in PLAN_RESULT_TOOLS else RESULT_LIMIT
         if size > limit:
@@ -637,7 +639,10 @@ class FactorioServer(MCPServer):
         self.run_record.timeline.record(
             "tool_call", tool=name, args=arguments, why=why, result=result,
             tick_before=tick_before, tick_after=tick_after,
-            duration_s=round(time.monotonic() - t0, 3), result_bytes=size)
+            duration_s=round(time.monotonic() - t0, 3), result_bytes=size,
+            perf=call_perf.summary(tick_after - tick_before
+                                   if tick_after is not None and tick_before is not None
+                                   else None))
         if self.guard is not None:
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
@@ -676,7 +681,7 @@ class FactorioServer(MCPServer):
 
     def _wait_kwargs(self) -> dict:
         s = self.app_settings
-        return {"cap_s": s.action_cap_s, "poll_interval_s": s.poll_interval_s,
+        return {"cap_s": s.action_cap_s, "poll_interval_s": s.action_poll_s,
                 "give_up_s": s.unreachable_give_up_s}
 
     @staticmethod

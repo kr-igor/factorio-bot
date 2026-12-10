@@ -22,7 +22,13 @@ uv run python ../ingame/harness.py logs server|client [-n 60]
 uv run python ../ingame/harness.py screenshot [name] # needs the test client
 uv run python ../ingame/harness.py stop
 AUTOPILOT_INGAME=1 uv run pytest tests_ingame        # in-game tests, harness must be running
+AUTOPILOT_INGAME=1 AUTOPILOT_INGAME_PERF=1 uv run pytest tests_ingame/test_ingame_perf.py  # opt-in
+uv run python ../ingame/perf_bench.py synth --buildings 200000  # a synthetic base (fresh map)
+uv run python ../ingame/perf_bench.py run --label NAME [--reps 3] [--json out.json]
+uv run python ../ingame/call_report.py <run_dir>    # includes time per tool by phase (perf)
 ```
+
+The perf benchmark and its numbers: `docs/superpowers/specs/2026-12-09-perf-results.md`.
 
 Pacing in tests: a run started with a raw `ap_start {run_id}` (most in-game tests) pauses the game
 whenever no command runs, the mod's default when the option is left out, so tick counts stay exact.

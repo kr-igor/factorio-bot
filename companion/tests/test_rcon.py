@@ -1,6 +1,7 @@
 """RCON client against the fake game, which frames replies as Factorio 2.1.25 does: no answer to
 an empty type-0 end-marker packet, the whole reply in one packet (finding 0 in
-docs/superpowers/specs/2026-12-08-assumption-check-results.md). A reply ends on a quiet period."""
+docs/superpowers/specs/2026-12-08-assumption-check-results.md). A reply is its first packet, or
+ends on a quiet period when quiet_s is set."""
 import asyncio
 import json
 import time
@@ -17,18 +18,30 @@ async def test_command_roundtrip(fake_game, client):
     assert json.loads(await client.command('/ap_poll {}'))["state"] == "idle"
 
 
-async def test_reply_ends_on_quiet_period_without_echo(fake_game):
-    """Default quiet period, a game that never echoes an end marker: the call returns promptly
-    instead of waiting for the overall timeout, and no end marker is sent."""
+async def test_default_reply_is_its_first_packet(fake_game):
+    """By default (quiet_s 0) a reply is the first packet with the command's id, as Factorio
+    sends one packet per command: no quiet period is waited for, no end marker is sent."""
     c = RconClient("127.0.0.1", fake_game.port, PASSWORD, timeout_s=5)
-    assert c.quiet_s == QUIET_S
+    assert c.quiet_s == QUIET_S == 0
+    await c.connect()
+    try:
+        t0 = time.monotonic()
+        for _ in range(10):
+            assert json.loads(await c.command('/ap_poll {}'))["state"] == "idle"
+        assert time.monotonic() - t0 < 0.5
+        assert fake_game.type0_packets_received == 0
+    finally:
+        await c.close()
+
+
+async def test_reply_ends_on_quiet_period_when_set(fake_game):
+    """quiet_s > 0: the call returns after the quiet period, not the overall timeout."""
+    c = RconClient("127.0.0.1", fake_game.port, PASSWORD, timeout_s=5, quiet_s=0.15)
     await c.connect()
     try:
         t0 = time.monotonic()
         assert json.loads(await c.command('/ap_poll {}'))["state"] == "idle"
-        elapsed = time.monotonic() - t0
-        assert QUIET_S <= elapsed < 0.5
-        assert fake_game.type0_packets_received == 0
+        assert 0.15 <= time.monotonic() - t0 < 0.5
     finally:
         await c.close()
 

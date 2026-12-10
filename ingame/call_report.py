@@ -51,6 +51,9 @@ after the previous one's, then the calls after the last one):
   counted in the window where it happens.
 - scripts: written (`script_save` ok), runs (`script_run`), re-runs with other params (a run of a
   saved script whose params differ from every earlier run of it), errors by reason.
+- time (`perf_report`): per tool, p50 / p95 of each phase of the calls' `perf` fields (the
+  companion's compute, RCON, waiting for the connection, the mod's Lua, waiting for ticks: see
+  autopilot/perf.py), and the mod's per-tick cost and the daemon's poll from `perf` entries.
 
 A thought (see `thoughts`) is attributed to a timeline call by time: the tool_use after it is
 matched to the first `tool_call` entry written at or after the tool_use's timestamp (a tool_call
@@ -72,6 +75,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from autopilot import perf
 from autopilot.tools import ACTION_TOOLS, PLANNING_TOOLS, SCRIPT_TOOLS
 
 STATUS_TOOLS = ("power", "area_status", "production", "entity", "finished", "observe_self")
@@ -609,7 +613,43 @@ def report(run_dir: Path, live_ok: bool = False) -> dict:
     copies = _copies(calls, saves, call_tokens)
     return {"run": name, "live": _live(entries), **stats(0, len(tools), True),
             "measures": measures, "segments": segments, "copies": copies,
-            "per_copy": _copy_summary(copies), "scripts": _scripts(calls)}
+            "per_copy": _copy_summary(copies), "scripts": _scripts(calls),
+            "perf": perf_report(entries)}
+
+
+def perf_report(entries: list[dict]) -> dict:
+    """Where the time went: per tool, p50 / p95 of each phase of the calls' `perf` fields
+    (autopilot/perf.py: ms, cpu, rcon, lock, lua, rest, tick_wait; rt round trips; speed). A call
+    with no `perf` (an older timeline) counts its duration_s as `ms` only. `mod`: from the
+    `perf` entries, the mod's per-tick cost (p50 / max of their `all`, ms) and the daemon's
+    poll (calls, average and longest ms)."""
+    calls = []
+    per_tick, poll_avg, poll_max, polls = [], [], [], 0
+    for e in entries:
+        if e.get("kind") == "tool_call":
+            p = e.get("perf")
+            if not isinstance(p, dict) and isinstance(e.get("duration_s"), (int, float)):
+                p = {"ms": round(e["duration_s"] * 1000, 1)}
+            calls.append((_tool(e), p))
+        elif e.get("kind") == "perf":
+            mod = e.get("mod") if isinstance(e.get("mod"), dict) else {}
+            v = (mod.get("per_tick_ms") or {}).get("all")
+            if isinstance(v, (int, float)):
+                per_tick.append(v)
+            poll = e.get("poll") if isinstance(e.get("poll"), dict) else {}
+            if isinstance(poll.get("n"), int):
+                polls += poll["n"]
+            if isinstance(poll.get("avg_ms"), (int, float)):
+                poll_avg.append(poll["avg_ms"])
+            if isinstance(poll.get("max_ms"), (int, float)):
+                poll_max.append(poll["max_ms"])
+    mod = None
+    if per_tick or polls:
+        mod = {"entries": len(per_tick), "tick_ms_p50": perf.percentile(per_tick, 50),
+               "tick_ms_max": max(per_tick) if per_tick else None, "polls": polls,
+               "poll_ms_avg": perf.percentile(poll_avg, 50),
+               "poll_ms_max": max(poll_max) if poll_max else None}
+    return {"by_tool": perf.by_tool(calls), "mod": mod}
 
 
 def _line(stats: dict) -> str:
@@ -662,6 +702,15 @@ def format_text(rep: dict) -> str:
     sc = rep["scripts"]
     lines.append(f"  scripts: written {sc['written']}, runs {sc['runs']}, re-runs with other "
                  f"params {sc['reruns_other_params']}, errors {sc['errors'] or 0}")
+    pr = rep.get("perf") or {}
+    if pr.get("by_tool"):
+        lines.append("  time per tool (ms, p50/p95):")
+        lines.extend("    " + line for line in perf.format_by_tool(pr["by_tool"]))
+    if pr.get("mod"):
+        m = pr["mod"]
+        lines.append(f"  mod per tick: p50 {m['tick_ms_p50']} ms, max {m['tick_ms_max']} ms "
+                     f"({m['entries']} samples); daemon poll: {m['polls']} polls, avg "
+                     f"{m['poll_ms_avg']} ms, max {m['poll_ms_max']} ms")
     return "\n".join(lines)
 
 

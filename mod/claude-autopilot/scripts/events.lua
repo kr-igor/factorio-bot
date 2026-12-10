@@ -45,7 +45,10 @@ events.MAX = 50
 events.ATTACK_THROTTLE = 600     -- ticks: one attacked event per entity per 10 s
 events.POWER_CHECK_TICKS = 60
 events.POWER_LOW_TICKS = 300     -- satisfaction below 1 this long: power_low
-events.POLE_REFRESH_TICKS = 600  -- the networks' poles are looked up again this often
+events.POLE_REFRESH_TICKS = 600  -- after a pole was built or died: the networks' poles are
+                                 -- looked up again, at most this often
+events.POLE_FULL_REFRESH_TICKS = 18000  -- and at least this often (a pole mined, a robot's
+                                        -- build: no event here says so)
 events.SPAWNER_CHECK_TICKS = 600
 
 local NOT_BUILDINGS = {tree = true, ["simple-entity"] = true, resource = true, character = true,
@@ -127,6 +130,10 @@ end
 
 -- on_built_entity (player_index set) and script_raised_built.
 function events.on_built(ev)
+  local built = ev.entity
+  if built ~= nil and built.valid and built.type == "electric-pole" then
+    data().poles_dirty = true
+  end
   if muted > 0 then return end
   local force = run_force()
   local e = ev.entity
@@ -139,6 +146,7 @@ end
 function events.on_entity_died(ev)
   local force = run_force()
   local e = ev.entity
+  if e ~= nil and e.valid and e.type == "electric-pole" then data().poles_dirty = true end
   if force == nil or e == nil or not e.valid or NOT_BUILDINGS[e.type] then return end
   if not same_force(e.force, force) then return end
   local cause = nil
@@ -201,11 +209,15 @@ function events.attack_counts()
   return {hits = a.hits, attacked = a.attacked, lost = a.lost}
 end
 
--- One pole per electric network of the force (looked up every POLE_REFRESH_TICKS).
+-- One pole per electric network of the force. Looking them up reads every pole of the surface
+-- (tens of milliseconds in one tick at 200k buildings: docs/superpowers/specs/
+-- 2026-12-09-perf-results.md), so it is done again only when a kept pole is gone, a pole was
+-- built or died since (at most every POLE_REFRESH_TICKS), or POLE_FULL_REFRESH_TICKS passed.
 local function network_poles(character)
   local d = data()
-  local stale = d.poles == nil or d.poles_tick == nil or
-                game.tick - d.poles_tick >= events.POLE_REFRESH_TICKS
+  local age = d.poles_tick and game.tick - d.poles_tick or nil
+  local stale = d.poles == nil or age == nil or age >= events.POLE_FULL_REFRESH_TICKS or
+                (d.poles_dirty and age >= events.POLE_REFRESH_TICKS)
   if not stale then
     for _, p in pairs(d.poles) do
       if not p.valid then stale = true break end
@@ -218,10 +230,10 @@ local function network_poles(character)
                                                       force = character.force}
     end)
     for _, p in pairs(ok and found or {}) do
-      local okid, id = pcall(function() return p.electric_network_id end)
-      if okid and id ~= nil and by_id[id] == nil then by_id[id] = p end
+      local id = p.electric_network_id
+      if id ~= nil and by_id[id] == nil then by_id[id] = p end
     end
-    d.poles, d.poles_tick = by_id, game.tick
+    d.poles, d.poles_tick, d.poles_dirty = by_id, game.tick, nil
   end
   return d.poles
 end
