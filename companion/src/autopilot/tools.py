@@ -29,6 +29,7 @@ which the daemon's poll sends as ap_poll's thinking_s at most once per THINKING_
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -43,8 +44,8 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import lessons, perf, protocol, shaping
-from autopilot.config import Settings
+from autopilot import lessons, perf, protocol, shaping, wiki
+from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
 from autopilot.planning import script as plan_script
@@ -69,6 +70,8 @@ GOAL_NUDGE_EVERY = 10
 GOAL_STALE_EVERY = 60
 
 NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide", "lesson")
+WIKI_TOOLS = ("wiki_search", "wiki")  # the official Factorio wiki (wiki.py); no game time
+WIKI_COUNT_FILE = "wiki_lookups.txt"  # in the run directory: lookups made so far in this run
 NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
 DECIDE_TEXT_MAX = 500
@@ -575,6 +578,7 @@ class FactorioServer(MCPServer):
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "goal": self._goal, "decide": self._decide, "lesson": self._lesson,
+            "wiki_search": self._wiki_search, "wiki": self._wiki,
             "calc_rates": self._calc_rates, "calc_research": self._calc_research,
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
@@ -589,6 +593,9 @@ class FactorioServer(MCPServer):
         self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self) + _script_declarations(self):
+            if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
+                self._handlers.pop(fn.__name__, None)  # AUTOPILOT_WIKI_LOOKUPS=0: tools off
+                continue
             tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
                                       structured_output=False)
             tool.parameters = slim_schema(tool.parameters)
@@ -2441,6 +2448,60 @@ class FactorioServer(MCPServer):
         self.run_record.timeline.record("lesson", lesson_kind=entry["kind"], **{k: v for k, v in entry.items() if k != "kind"})
         return {"status": "ok", "recorded": True}
 
+    def _wiki_cache_dir(self):
+        return self.app_settings.wiki_cache_dir or (data_dir() / "wiki-cache")
+
+    def _wiki_count(self, add: int = 0) -> int:
+        path = self.run_record.dir / WIKI_COUNT_FILE
+        try:
+            n = int(path.read_text().strip() or 0)
+        except (OSError, ValueError):
+            n = 0
+        if add:
+            n += add
+            path.write_text(str(n))
+        return n
+
+    async def _wiki_lookup(self, tool: str, what: dict, call: Callable[[], Any]) -> dict:
+        """One counted wiki lookup (wiki.py) off the event loop; recorded as a `wiki` entry."""
+        cap = self.app_settings.wiki_lookups
+        if self._wiki_count() >= cap:
+            raise ArgError("wiki_cap_reached", f"this run has used its {cap} wiki lookups "
+                           "(wiki_search and wiki together); work from `data` and what you know")
+        self._wiki_count(1)
+        error = None
+        try:
+            result, cached = await asyncio.to_thread(call)
+        except wiki.WikiError as e:
+            result, cached, error = None, False, e
+        size = len(dumps(result).encode()) if result is not None else 0
+        self.run_record.timeline.record("wiki", tool=tool, **what, bytes=size, cached=cached,
+                                        **({"error": error.code} if error else {}))
+        if error:
+            raise ArgError(error.code, error.detail)
+        return result
+
+    async def _wiki_search(self, args: dict) -> dict:
+        try:
+            q = wiki.check_query(args.get("query"))
+        except wiki.WikiError as e:
+            raise ArgError(e.code, e.detail) from None
+        return await self._wiki_lookup("wiki_search", {"query": q},
+                                       lambda: wiki.search(q, self._wiki_cache_dir()))
+
+    async def _wiki(self, args: dict) -> dict:
+        try:
+            page = wiki.check_title(args.get("page"))
+        except wiki.WikiError as e:
+            raise ArgError(e.code, e.detail) from None
+        section = args.get("section")
+        if section is not None and (not isinstance(section, str) or len(section) > 100):
+            raise ArgError("bad_args", "section must be a heading text or its number, as a string")
+        start = self._whole(args, "from_char", 0, 10**7, 0) if args.get("from_char") is not None else 0
+        what = {"page": page, **({"section": section} if section else {})}
+        return await self._wiki_lookup("wiki", what, lambda: wiki.read_page(
+            page, section, start, self._wiki_cache_dir()))
+
     async def _decide(self, args: dict) -> dict:
         options = args.get("options")
         if (not isinstance(options, list) or not 1 <= len(options) <= DECIDE_OPTIONS_MAX
@@ -3372,6 +3433,35 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         No game time. An exact duplicate is refused; at most 200 entries."""
         return dumps(await server.dispatch("lesson", {"text": text, "evidence": evidence}))
 
+    async def wiki_search(query: Annotated[str, Field(
+            description="Plain words, e.g. \"pollution\" or \"spitter\" (one or two words "
+                        "match best).")]) -> str:
+        """Search the official Factorio wiki (wiki.factorio.com, the only site you can read):
+        up to 8 page titles with a short snippet. Counts against a per-run cap shared with
+        `wiki` (cached results count too); once it is used up both refuse. No game time. The
+        wiki may describe a different game version than the one running (2.1.25): prefer `data`
+        for exact numbers."""
+        return dumps(await server.dispatch("wiki_search", {"query": query}))
+
+    async def wiki(
+        page: Annotated[str, Field(
+            description="A page name, e.g. \"Pollution\" (a name, not a URL).")],
+        section: Annotated[str | None, Field(
+            description="A section heading or its number from the page's section list "
+                        "(omit for the section list and the opening text).")] = None,
+        from_char: Annotated[int | None, Field(
+            description="Continue a long section or opening text from this character (the "
+                        "`more` hint says where).")] = None) -> str:
+        """Read a page of the official Factorio wiki (wiki.factorio.com only) as plain text:
+        without `section` the page's section list and opening text (about 3000 characters); with
+        `section` that section (about 4000 characters, `more` says how to read on). Tables come
+        as rows `a | b | c`. Counts against the per-run cap shared with `wiki_search` (cached
+        pages count too). No game time. The wiki may describe a different game version than the
+        one running (2.1.25): prefer `data` for exact numbers."""
+        args = {"page": page, "section": section, "from_char": from_char}
+        return dumps(await server.dispatch("wiki", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
     async def goal(text: Annotated[str, Field(
             description=f"One sentence, at most {GOAL_MAX} characters.")]) -> str:
         """Set your current short-term goal, shown to the player on their Autopilot panel
@@ -3651,7 +3741,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             place_line, build_plan, pickup, pickup_many,
             insert, take, service,
             configure, set_research, wait, continue_command, cancel,
-            notes_read, notes_write, goal, decide, lesson]
+            notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 
 def _script_limits() -> str:

@@ -205,7 +205,9 @@ Don't repeat the same call; change something first.
 ## Facts to build on
 
 The numbers below were measured in this game version. `data` gives any recipe, item, entity or
-technology, and is better than memory.
+technology, and is better than memory. `wiki_search` and `wiki` read the official Factorio wiki
+(mechanics, recipes, enemies, planets) with a capped number of lookups; `data` is exact for this game
+version, the wiki may describe another.
 
 **Materials and fuel.**
 - Raw materials come from the ground and your hands: wood from trees (fuel until you have coal),
