@@ -26,7 +26,7 @@ AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_e
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power",
                "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
                "ap_goal", "ap_world_context", "ap_can_place", "ap_ore_tiles",
-               "ap_perf"}
+               "ap_perf", "ap_supply", "ap_bottlenecks"}
 
 
 @pytest.fixture

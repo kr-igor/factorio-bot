@@ -28,6 +28,8 @@ POWER = "power"
 POLLUTION = "pollution"
 TILES = "tiles"
 FINISHED = "finished"
+SUPPLY = "supply"
+BOTTLENECKS = "bottlenecks"
 SAVE = "save"
 DUMP = "dump"
 MAP = "map"
@@ -37,6 +39,7 @@ CAN_PLACE = "can_place"  # the game's manual placement check at many positions
 ORE_TILES = "ore_tiles"  # one resource's tiles in an area, as run-length rows
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
+            SUPPLY, BOTTLENECKS,
             SAVE, DUMP, MAP, GOAL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"

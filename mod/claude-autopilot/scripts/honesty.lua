@@ -201,6 +201,14 @@
 --     stands in chunks the run's force has charted (honesty.sight / visible / charted_area
 --     below, "what the map shows") and counts the rest only as uncharted chunks; the force's own
 --     buildings are always visible (area_status, power, finished read only those).
+--     supply.lua (ap_supply, ap_bottlenecks, and watch.lua's supply_short tracker) reads the
+--     force's own machines, inserters and belts (status, recipe, crafting speed, inventories,
+--     mining target, an inserter's pickup / drop targets, belt transport lines), recipe and entity
+--     prototypes (energy, amounts, crafting / mining / belt / rotation speeds), the force's
+--     recipes' `enabled` flags and its 1-minute item production statistics (get_flow_count); it
+--     builds plain reply tables and writes only the tracker's own mod storage (storage.watch.supply:
+--     per machine, since when it has been starved on which item). Every figure is one a player
+--     reads from the machine's tooltip, the production window or Factoriopedia.
 --     test_chart_mark below writes mod storage only (the test interface's charted marks).
 --     map.lua (ap_map, the map view) reads the charted chunks' resources, enemy spawners and
 --     worms (find_entities_filtered per chunk, only chunks the force has charted: sight below)

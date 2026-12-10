@@ -60,7 +60,8 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "pickup", "pickup_many", "insert", "take", "service",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
-                     "area_status", "power", "pollution", "finished", "map", "can_place")
+                     "area_status", "power", "pollution", "finished", "map", "can_place",
+                     "supply", "bottlenecks")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 
@@ -118,6 +119,7 @@ BUILT_LISTED = 30  # build_plan by name: built entries listed per call
 MAX_WORLD_BLOCKS = 100  # build_plan / plan_bill by name: ap_tiles blocks read around a plan
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
+SUPPLY_ITEMS = 10  # supply: items asked for (the mod's cap)
 MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
 MAX_MAP_PAGE = 10000
@@ -565,6 +567,7 @@ class FactorioServer(MCPServer):
             "entity": self._entity, "data": self._data, "production": self._production,
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
+            "supply": self._supply, "bottlenecks": self._bottlenecks,
             "can_place": self._can_place,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
@@ -1117,6 +1120,39 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
         return shaping.brief_area_status(self._ok(await self.game.area_status(area)))
+
+    async def _supply(self, args: dict) -> dict:
+        game_args: dict = {}
+        if _given(args, "items"):
+            items = args["items"]
+            if (not isinstance(items, list) or not items or len(items) > SUPPLY_ITEMS
+                    or not all(isinstance(n, str) and n for n in items)):
+                raise ArgError("bad_args", f"items must be a list of 1 to {SUPPLY_ITEMS} item "
+                               "names")
+            game_args["items"] = items
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if corners:
+            if len(corners) != 4:
+                raise ArgError("bad_args", "give all of x1, y1, x2, y2, or none (the whole "
+                               "force)")
+            area = {k: _number(args, k) for k in corners}
+            if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+                raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1")
+            if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
+                raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per "
+                               "side: split it")
+            game_args.update(area)
+        return self._ok(await self.game.supply(game_args))
+
+    async def _bottlenecks(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
+                           "split it")
+        return self._ok(await self.game.bottlenecks(area))
 
     async def _power(self, args: dict) -> dict:
         unit = None
@@ -3120,6 +3156,59 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                 if v is not None}
         return dumps(await server.dispatch("power", args))
 
+    async def supply(
+        items: Annotated[list[str] | None, Field(
+            description="Item names, at most 10 (default: every item the machines in the area "
+                        "consume, the most short first).")] = None,
+        x1: Annotated[float | None, Field(description="An area: its left edge (with y1, x2, y2; "
+                                          "at most 256 tiles per side). Default: all your "
+                                          "machines.")] = None,
+        y1: Annotated[float | None, Field(description="The area's top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Its right edge.")] = None,
+        y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
+    ) -> str:
+        """What your machines consume against what is made, per item; no game time passes.
+        items: {item, produced_s, consumed_s (your force's production statistics, last minute,
+        items per second), demand_s (what the consumer machines in the area would take at full
+        speed: ingredient amount x crafting speed / recipe time, summed), ratio (produced_s /
+        demand_s), starved (consumer machines short of it), consumers}, the starved and lowest
+        ratio first. trace: the shortest-supplied item followed upstream, step by step through
+        what its producers lack: {item, actual_s, producers, possible_s (at full speed), working,
+        starved, full_output, lacking {item: machines}}, ending at drills {drills, ore_s,
+        working, full_output, depleted_drills (drills with no resource under them in the
+        area)}. Numbers, not advice: produced and consumed count the whole force; demand, the
+        counts and possible_s count the machines in the area."""
+        args = {"items": items, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        return dumps(await server.dispatch("supply", {k: v for k, v in args.items()
+                                                      if v is not None}))
+
+    async def bottlenecks(
+        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
+        y1: Annotated[float, Field(description="Its top edge.")],
+        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 256 "
+                                               "tiles from x1.")],
+        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
+                                               "tiles from y1.")],
+    ) -> str:
+        """The measured limit of each machine group, belt run and inserter group in an area, and
+        what the next unlocked tier would change; no game time passes. entries (at most 12, the
+        largest gap_s first; entries_total counts all), each with kind:
+        machine {name, recipe, count, limit: speed (working with input buffered: it runs flat
+        out) / input (starved: an upgrade does nothing) / output (full_output) / depleted /
+        other, affected, counts, lacks, next {name, crafting_speed, from_speed, item, now_s,
+        after_s, input_short [{item, produced_s, demand_after_s}: the ingredient the force does
+        not make that fast]} only when the next tier is unlocked and the limit is speed};
+        belt {name, from, to, belts, fill, capacity_s, limit: belt_capacity (a lane at least 90%
+        full while machines in the area are starved of its item: starved_downstream) or full
+        (a dense lane and nothing starved of its item), next
+        {name, capacity_s, supply_short {item, produced_s}}}; inserter {feeds, side, inserter,
+        inserters, have_s, need_s (items per second, estimated from rotation speed x stack size),
+        next {name, have_s, resulting_s}} where the inserters feeding or emptying a machine
+        carry less than it needs. gap_s is the items per second the limit costs or the next tier
+        would add."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        return dumps(await server.dispatch("bottlenecks", args))
+
     async def pollution(
         radius: Annotated[int | None, Field(
             description="Tiles around your spawn, 1 to 2048 (default 512).")] = None,
@@ -3543,7 +3632,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
+            supply, bottlenecks, pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, craft_cancel,
             place,

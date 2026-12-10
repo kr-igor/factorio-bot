@@ -151,6 +151,10 @@ class FakeGame:
         # Observations at scale: canned replies (as the mod sends them: empty lists as {}), and
         # ap_tiles from a function of the area (tests set it). ap_finished reads `entities`
         # (recipe, products_finished, entity_status).
+        # ap_supply / ap_bottlenecks: canned replies (tests set them), supply_calls the args
+        self.supply_reply: dict = {"items": []}
+        self.bottlenecks_reply: dict = {"entries": []}
+        self.supply_calls: list[dict] = []
         self.area_status_reply: dict = {
             "machines": {}, "problems": {}, "problems_total": 0, "inserters": {},
             "belts": {"runs_total": 0, "backed_up": 0, "empty": 0, "moving": 0}, "runs": {}}
@@ -1016,6 +1020,16 @@ class FakeGame:
         self._require_run()
         area = self._area(args, 256)
         return {"area": area, **json.loads(json.dumps(self.area_status_reply)), "tick": self.tick}
+
+    def _cmd_supply(self, args: dict) -> dict:
+        self._require_run()
+        self.supply_calls.append(dict(args))
+        return {**json.loads(json.dumps(self.supply_reply)), "tick": self.tick}
+
+    def _cmd_bottlenecks(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 256)
+        return {"area": area, **json.loads(json.dumps(self.bottlenecks_reply)), "tick": self.tick}
 
     def _cmd_power(self, args: dict) -> dict:
         self._require_run()

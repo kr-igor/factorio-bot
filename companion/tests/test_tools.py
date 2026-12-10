@@ -18,6 +18,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "insert", "take", "service", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
+             "supply", "bottlenecks",
              "continue_command", "cancel",
              "notes_read", "notes_write", "goal", "decide", "lesson", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
@@ -1292,6 +1293,7 @@ VALID = {
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
+    "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
@@ -1730,3 +1732,24 @@ async def test_observe_self_while_dead(tools, fake_game):
                       "corpses": []}
     r = await tools.call("observe_self", {})
     assert r["status"] == "ok" and r["alive"] is False and r["dead"]["ticks_to_respawn"] == 120
+
+
+async def test_supply_and_bottlenecks_pass_arguments_and_lists_stay_lists(tools, fake_game):
+    fake_game.supply_reply = {"items": {}}      # Factorio writes an empty list as {}
+    r = await tools.call("supply", {})
+    assert r["status"] == "ok" and r["items"] == [] and fake_game.supply_calls[-1] == {}
+    r = await tools.call("supply", {"items": ["iron-plate"], "x1": 0, "y1": 0, "x2": 40, "y2": 40})
+    assert fake_game.supply_calls[-1] == {"items": ["iron-plate"], "x1": 0, "y1": 0, "x2": 40,
+                                          "y2": 40}
+    for bad in ({"items": []}, {"items": "iron-plate"}, {"items": [1]}, {"x1": 0},
+                {"x1": 5, "y1": 0, "x2": 1, "y2": 9}, {"x1": 0, "y1": 0, "x2": 300, "y2": 9}):
+        received = len(fake_game.received)
+        r = await tools.call("supply", bad)
+        assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
+    fake_game.bottlenecks_reply = {"entries": {}}
+    r = await tools.call("bottlenecks", {"x1": 0, "y1": 0, "x2": 32, "y2": 32})
+    assert r["status"] == "ok" and r["entries"] == []
+    r = await tools.call("bottlenecks", {"x1": 0, "y1": 0, "x2": 300, "y2": 32})
+    assert r["reason"] == "bad_args"
+    r = await tools.call("bottlenecks", {})
+    assert r["reason"] == "bad_args"

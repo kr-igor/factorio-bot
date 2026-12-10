@@ -11,6 +11,7 @@ local crafting = require("scripts.crafting")
 local panel = require("scripts.panel")
 local perf = require("scripts.perf")
 local watch = require("scripts.watch")
+local supply = require("scripts.supply")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -484,6 +485,37 @@ bridge.register("ap_area_status", function(args)
   local area = area_arg(args, observe.MAX_AREA_SIDE, false)
   local _, force, surface = observer()
   return observe.area_status(force, surface, area)
+end)
+
+-- {items?, x1, y1, x2, y2?}: per item produced / consumed / demanded per second and the shortest
+-- supply traced upstream (supply.supply); the area is optional (default: the force's machines).
+bridge.register("ap_supply", function(args)
+  local area = nil
+  if args.x1 ~= nil or args.y1 ~= nil or args.x2 ~= nil or args.y2 ~= nil then
+    area = area_arg(args, observe.MAX_AREA_SIDE, false)
+  end
+  local items = args.items
+  if items ~= nil then
+    if type(items) ~= "table" or #items > supply.MAX_ITEMS then
+      bridge.fail("bad_args", "items must be a list of at most " .. supply.MAX_ITEMS .. " names")
+    end
+    for _, n in ipairs(items) do
+      local ok, p = pcall(function() return prototypes.item[n] end)
+      if type(n) ~= "string" or not ok or p == nil then
+        bridge.fail("bad_args", "unknown item " .. tostring(n))
+      end
+    end
+  end
+  local _, force, surface = observer()
+  return supply.supply(force, surface, area, items)
+end)
+
+-- {x1, y1, x2, y2}: the measured limit of each machine group, belt run and inserter group in the
+-- area, and what the next unlocked tier would change (supply.bottlenecks).
+bridge.register("ap_bottlenecks", function(args)
+  local area = area_arg(args, observe.MAX_AREA_SIDE, false)
+  local _, force, surface = observer()
+  return supply.bottlenecks(force, surface, area)
 end)
 
 -- {unit_number?}: that pole's electric network, else every network with a pole of the force
