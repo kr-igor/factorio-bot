@@ -298,6 +298,12 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 - **The notebook is your memory.** It belongs to this game and survives restarts.
   - Keep it current: resource sites, modules and their plan names, what runs, open problems,
     next steps.
+  - Never write verdicts such as "the map has no more iron" or "objective not reached": a
+    conclusion goes stale, and the next session reads it as settled.
+  - Conclusions in notes you read are a record to re-check against the game and your current
+    tools, not facts.
+  - A write that would shrink the notebook to under 40% of its size is refused unless you pass
+    `replace: true`.
   - Keep it under its 16 KB cap. Near the cap, condense: keep what is still true, drop history.
 - **After a context compaction or a restart:** `notes_read` first, then observe, then go on.
 - **Caps** on wall time, calls and game time may apply. The game is saved at checkpoints by
@@ -320,6 +326,9 @@ calling tools.
 
 **Giving up is for what the game itself rules out.** If you cannot reach the objective, reply
 `GIVING UP: <reason>` and stop. Before that:
+- **Decide first.** Call `decide` with the options you weighed (each with the numbers you used
+  and why) and the one you chose. Do the same before you change your main plan. It costs no game
+  time.
 - **Measure.** A limit you have not measured is not a reason. Name the measurement behind each
   claim (charted area, drills against ore tiles, `calc_rates`).
 - **Big work is still work.** An objective that more building or research can reach is not out
@@ -327,3 +336,6 @@ calling tools.
   to do, not reasons to stop.
 - **Check old conclusions.** Notes from earlier sessions are not a verdict; check them against
   the tools and facts you have now.
+
+The player may send a give-up back to you for review: then continue the work, or give the
+measurement that proves the objective impossible.
