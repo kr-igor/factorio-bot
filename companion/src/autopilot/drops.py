@@ -1,5 +1,6 @@
 """Production drops (the rule "keep the factory producing"): the companion compares the last
-minute's output of the science packs with the last ten minutes', once per game minute, and puts a
+minute's output of the science packs with the last ten minutes' and the last hour's (the
+higher of the two, so a pack that has been down for a while stays reported), once per game minute, and puts a
 `production_drop` notice at the top of tool results while one has fallen. Facts only: which pack,
 its rate now and before; the tools that show why are named, not a fix."""
 from __future__ import annotations
@@ -17,10 +18,12 @@ NOTICE = ("production has fallen: find why before building more (area_status `sh
           "supply, efficiency show what is missing and where)")
 
 
-def drops(last_min: dict, last_ten: dict) -> list[dict]:
+def drops(last_min: dict, last_ten: dict, last_hour: dict | None = None) -> list[dict]:
     out = []
-    for name, ten in (last_ten or {}).items():
-        before = (ten or {}).get("produced_per_min") or 0
+    names = set(last_ten or {}) | set(last_hour or {})
+    for name in names:
+        before = max(((last_ten or {}).get(name) or {}).get("produced_per_min") or 0,
+                     ((last_hour or {}).get(name) or {}).get("produced_per_min") or 0)
         now = ((last_min or {}).get(name) or {}).get("produced_per_min") or 0
         if before >= MIN_BEFORE and now < DROP_RATIO * before:
             out.append({"item": name, "now_per_min": round(now, 1),
@@ -36,9 +39,10 @@ class DropWatch:
     def due(self, tick: int | None) -> bool:
         return tick is not None and (self.next_tick is None or tick >= self.next_tick)
 
-    def update(self, tick: int, last_min: dict, last_ten: dict) -> None:
+    def update(self, tick: int, last_min: dict, last_ten: dict,
+               last_hour: dict | None = None) -> None:
         self.next_tick = tick + CHECK_TICKS
-        self.current = drops(last_min, last_ten)
+        self.current = drops(last_min, last_ten, last_hour)
 
     def notice(self) -> dict | None:
         if not self.current:

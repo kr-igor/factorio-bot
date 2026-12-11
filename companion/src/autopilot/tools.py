@@ -1158,7 +1158,9 @@ class FactorioServer(MCPServer):
             try:
                 one = await self.game.production({"items": drops.PACKS, "seconds": 60})
                 ten = await self.game.production({"items": drops.PACKS, "seconds": 600})
-                self._drops.update(tick, one.get("items") or {}, ten.get("items") or {})
+                hour = await self.game.production({"items": drops.PACKS, "seconds": 3600})
+                self._drops.update(tick, one.get("items") or {}, ten.get("items") or {},
+                                   hour.get("items") or {})
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS

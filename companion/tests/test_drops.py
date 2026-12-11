@@ -34,3 +34,9 @@ async def test_tool_results_open_with_the_drop_until_it_recovers(tools, fake_gam
     srv.game.production = ok
     fake_game.tick += CHECK_TICKS
     assert "production_drop" not in await tools.call("observe_self")
+
+
+def test_a_pack_down_for_a_while_stays_reported_against_the_hour():
+    d = drops({"logistic-science-pack": rate(0)}, {"logistic-science-pack": rate(2)},
+              {"logistic-science-pack": rate(30)})
+    assert d == [{"item": "logistic-science-pack", "now_per_min": 0, "before_per_min": 30}]
