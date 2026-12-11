@@ -30,6 +30,7 @@ TILES = "tiles"
 FINISHED = "finished"
 SUPPLY = "supply"
 BOTTLENECKS = "bottlenecks"
+EFFICIENCY = "efficiency"
 SAVE = "save"
 SPEED = "speed"  # the game speed the companion sets at a run start (never a Claude tool)
 DUMP = "dump"

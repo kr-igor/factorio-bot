@@ -238,6 +238,19 @@ class GameClient:
         group there, and what the next unlocked tier would change."""
         return _lists(await self._call(protocol.BOTTLENECKS, area), "entries")
 
+    async def efficiency(self, args: dict) -> dict:
+        """{x1, y1, x2, y2, seconds?}: per machine group the share of time in each state over the
+        last seconds, its full-speed flows, and the belts crossing the area's edge."""
+        reply = _lists(await self._call(protocol.EFFICIENCY, args), "groups", "belts")
+        for k in ("imports", "exports"):
+            if not isinstance(reply.get(k), dict):
+                reply[k] = {}
+        for g in reply["groups"]:
+            for k in ("states", "full_in", "full_out"):
+                if not isinstance(g.get(k), dict):
+                    g[k] = {}
+        return reply
+
     async def pollution(self, radius: int | None = None) -> dict:
         args = {} if radius is None else {"radius": radius}
         return await self._call(protocol.POLLUTION, args)

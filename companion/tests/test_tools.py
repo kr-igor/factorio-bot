@@ -18,7 +18,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "insert", "take", "service", "equip", "unequip", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
-             "supply", "bottlenecks",
+             "supply", "bottlenecks", "efficiency",
              "continue_command", "cancel",
              "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
@@ -1295,6 +1295,7 @@ VALID = {
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
     "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
+    "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
     "walk_to": {"x": 1, "y": 1}, "mine": {"x": 6, "y": 2, "name": "tree-01"},
@@ -1821,3 +1822,24 @@ async def test_observe_self_equipment_empty_tables_become_lists_and_nulls():
     g._call = call2.__get__(g)
     r = await g.observe_self()
     assert r["equipment"]["guns"] == [{"index": 1, "name": "pistol", "ammo": None}]
+
+
+async def test_efficiency_runs_the_balance_on_the_mod_reply_and_checks_arguments(tools, fake_game):
+    fake_game.efficiency_reply = {
+        "window_s": 30, "utilisation": 0.5, "belts": {}, "imports": {}, "exports": {},
+        "groups": [
+            {"name": "assembling-machine-2", "recipe": "iron-gear-wheel", "count": 1,
+             "utilisation": 1, "states": {}, "full_in": {"iron-plate": 1.5},
+             "full_out": {"iron-gear-wheel": 0.75}},
+            {"name": "assembling-machine-2", "recipe": "transport-belt", "count": 2,
+             "utilisation": 0.3, "states": {"working": 0.3, "no_ingredients": 0.7},
+             "full_in": {"iron-gear-wheel": 3.0}, "full_out": {"transport-belt": 6.0}}]}
+    r = await tools.call("efficiency", {"x1": 0, "y1": 0, "x2": 32, "y2": 32, "seconds": 30})
+    assert r["status"] == "ok" and r["utilisation"] == 0.5
+    gear = r["items"][0]
+    assert gear["item"] == "iron-gear-wheel" and gear["fix"]["add"]["machines"] == 3
+    for bad in ({}, {"x1": 5, "y1": 0, "x2": 1, "y2": 9}, {"x1": 0, "y1": 0, "x2": 300, "y2": 9},
+                {"x1": 0, "y1": 0, "x2": 9, "y2": 9, "seconds": 0}):
+        received = len(fake_game.received)
+        r = await tools.call("efficiency", bad)
+        assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad

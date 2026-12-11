@@ -47,6 +47,7 @@ from pydantic import Field
 from autopilot import attacks, lessons, perf, protocol, rebuild, shaping, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
+from autopilot.planning import efficiency as plan_efficiency
 from autopilot.planning import flow, geometry, plans, rates, route, validate
 from autopilot.planning import script as plan_script
 from autopilot.planning.gamedata import GameData
@@ -62,7 +63,7 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks")
+                     "supply", "bottlenecks", "efficiency")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -579,6 +580,7 @@ class FactorioServer(MCPServer):
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "supply": self._supply, "bottlenecks": self._bottlenecks,
+            "efficiency": self._efficiency,
             "can_place": self._can_place,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
@@ -1210,6 +1212,23 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
         return self._ok(await self.game.bottlenecks(area))
+
+    async def _efficiency(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
+                           "split it")
+        game_args = dict(area)
+        if args.get("seconds") is not None:
+            game_args["seconds"] = _number(args, "seconds")
+            if game_args["seconds"] < 1:
+                raise ArgError("bad_args", "seconds must be at least 1")
+        reply = await self.game.efficiency(game_args)
+        return self._ok({"area": reply.get("area", area), "tick": reply.get("tick"),
+                         **plan_efficiency.analyse(reply)})
 
     async def _power(self, args: dict) -> dict:
         unit = None
@@ -3425,6 +3444,37 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
         return dumps(await server.dispatch("bottlenecks", args))
 
+    async def efficiency(
+        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
+        y1: Annotated[float, Field(description="Its top edge.")],
+        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 256 "
+                                               "tiles from x1.")],
+        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
+                                               "tiles from y1.")],
+        seconds: Annotated[float | None, Field(
+            description="The window to average over, game seconds, at most 600 (default 60).")
+                           ] = None,
+    ) -> str:
+        """How much of the time each machine group in an area works, and where supply and demand
+        differ, with the ratio change that closes it; no game time passes. The mod samples the
+        machines' status icons every half second in the areas asked about (the first call starts
+        it: window_s says how many seconds were sampled, so ask again later for an average).
+        groups (the lowest utilisation first): {group (machine:recipe), count, utilisation (share
+        of time working), states (share per working / no_ingredients / output_full / no_power),
+        limited_by, max_s and actual_s (items per second at full speed and measured)}. items
+        (the worst first), per item the area consumes: demand_s (consumers at 100%), supply_s
+        (producers in the area at 100%), imported_s (measured on belts entering the area),
+        actual_s, status short (gap_s, gap_machines; fix add {group, machines}, or raise_input_s
+        when nothing in the area makes it, input_belt_full {belt, fill, upgrade_to}; already_idle
+        names upstream groups with spare capacity, inputs_short the starved group's missing
+        inputs) / not_arriving (supply covers the demand but the consumers wait: belts or
+        inserters between) / over (excess_s; fix remove {group, machines}). belts crossing the
+        edge: {kind in / out, belt, fill, lane_fill, capacity_s, saturated, next}; a full lane may
+        be backed up, so its flow is an upper bound. Fluids are balanced by recipe amounts only."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "seconds": seconds}
+        return dumps(await server.dispatch("efficiency", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
     async def pollution(
         radius: Annotated[int | None, Field(
             description="Tiles around your spawn, 1 to 2048 (default 512).")] = None,
@@ -3909,7 +3959,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            supply, bottlenecks, pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
+            supply, bottlenecks, efficiency, pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,

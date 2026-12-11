@@ -13,6 +13,7 @@ local notes = require("scripts.notes")
 local perf = require("scripts.perf")
 local watch = require("scripts.watch")
 local supply = require("scripts.supply")
+local efficiency = require("scripts.efficiency")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -107,6 +108,7 @@ local tick_events = perf.wrap("tick_events", events.on_tick)
 local tick_watch = perf.wrap("tick_watch", watch.on_tick)
 local tick_watch = perf.wrap("tick_watch", watch.on_tick)
 local tick_gui = perf.wrap("tick_gui", gui.on_tick)
+local tick_efficiency   -- set below, once observer() exists
 script.on_event(defines.events.on_tick, function()
   tick_take_back()
   tick_runner()
@@ -114,6 +116,9 @@ script.on_event(defines.events.on_tick, function()
   tick_watch()
   tick_watch()
   tick_gui()
+  if tick_efficiency and storage.efficiency and game.tick % efficiency.SAMPLE_TICKS == 0 then
+    tick_efficiency()
+  end
 end)
 
 script.on_event(defines.events.on_script_path_request_finished, perf.wrap("ev_path", runner.on_path))
@@ -530,6 +535,25 @@ bridge.register("ap_supply", function(args)
   end
   local _, force, surface = observer()
   return supply.supply(force, surface, area, items)
+end)
+
+-- {x1, y1, x2, y2, seconds?}: the area is watched from now on; per machine group the share of
+-- time in each state over the last seconds, its full-speed flows, and the belts crossing the
+-- area's edge (efficiency.read).
+tick_efficiency = perf.wrap("tick_efficiency", function()
+  -- observer() fails outside a run: the areas keep being sampled for the player force on nauvis
+  local ok, _, force, surface = pcall(observer)
+  if not ok then force, surface = game.forces["player"], game.surfaces["nauvis"] end
+  if force and surface then efficiency.on_tick(force, surface) end
+end)
+bridge.register("ap_efficiency", function(args)
+  local area = area_arg(args, observe.MAX_AREA_SIDE, false)
+  local seconds = args.seconds
+  if seconds ~= nil and (type(seconds) ~= "number" or seconds < 1) then
+    bridge.fail("bad_args", "seconds must be a number of at least 1")
+  end
+  local _, force, surface = observer()
+  return efficiency.read(force, surface, area, seconds)
 end)
 
 -- {x1, y1, x2, y2}: the measured limit of each machine group, belt run and inserter group in the
