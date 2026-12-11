@@ -83,11 +83,25 @@ def _belt_entries(belts: list[dict]) -> list[dict]:
     return out
 
 
+def _d_list(x: Any) -> list:
+    return x if isinstance(x, list) else []
+
+
+def _d(x: Any) -> dict:
+    """Factorio writes an empty table as a list."""
+    return x if isinstance(x, dict) else {}
+
+
 def analyse(reply: dict) -> dict[str, Any]:
-    groups = [g for g in reply.get("groups", []) if g.get("count")]
-    imports = reply.get("imports") or {}
-    exports = reply.get("exports") or {}
-    belts = _belt_entries(reply.get("belts") or [])
+    groups = []
+    for g in reply.get("groups") or []:
+        if isinstance(g, dict) and g.get("count"):
+            groups.append({**g, "states": _d(g.get("states")), "full_in": _d(g.get("full_in")),
+                           "full_out": _d(g.get("full_out"))})
+    imports = _d(reply.get("imports"))
+    exports = _d(reply.get("exports"))
+    belts = _belt_entries([{**b, "lane_fill": _d(b.get("lane_fill"))}
+                           for b in _d_list(reply.get("belts"))])
     items: dict[str, dict] = {}
     for g in groups:
         for it, v in (g.get("full_in") or {}).items():

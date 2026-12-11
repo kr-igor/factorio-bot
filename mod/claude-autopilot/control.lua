@@ -541,7 +541,9 @@ end)
 -- time in each state over the last seconds, its full-speed flows, and the belts crossing the
 -- area's edge (efficiency.read).
 tick_efficiency = perf.wrap("tick_efficiency", function()
-  local _, force, surface = observer()
+  -- observer() fails outside a run: the areas keep being sampled for the player force on nauvis
+  local ok, _, force, surface = pcall(observer)
+  if not ok then force, surface = game.forces["player"], game.surfaces["nauvis"] end
   if force and surface then efficiency.on_tick(force, surface) end
 end)
 bridge.register("ap_efficiency", function(args)
