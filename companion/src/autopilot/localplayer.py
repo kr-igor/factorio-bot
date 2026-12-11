@@ -40,7 +40,15 @@ AUTOPILOT_LOCAL_MODEL (default), AUTOPILOT_LOCAL_CONTEXT (60000), AUTOPILOT_LOCA
 (4096, the cap on output per turn), AUTOPILOT_LOCAL_TIMEOUT_S (900 per request),
 AUTOPILOT_LOCAL_RETRIES (4 retries after the first try), AUTOPILOT_LOCAL_RETRY_S (1.0: first
 backoff, doubling), AUTOPILOT_LOCAL_TEMPERATURE (unset: the server's), AUTOPILOT_LOCAL_API_KEY
-(unset). Message text is never logged: stderr gets only status lines.
+(unset), AUTOPILOT_LOCAL_TOOLS (all: every tool the server lists; core: CORE_TOOLS; or a comma
+list, where the word core adds CORE_TOOLS, e.g. "core,trains,network"). Message text is never
+logged: stderr gets only status lines.
+
+Repeat breaker (RepeatGuard): weaker models repeat a call that keeps failing, or the same call
+over and over. When a tool fails for the same reason REPEAT_LIMIT times within the last
+REPEAT_WINDOW calls, or the same call with the same arguments (why aside) comes REPEAT_LIMIT
+times within that window, the tool result gets a factual note saying so. The call itself still
+runs and its result is unchanged.
 """
 from __future__ import annotations
 
@@ -63,6 +71,18 @@ DEFAULT_CPT = 3.5         # characters per token before the first usage report
 PLACEHOLDER = "[older tool result removed to save context: {n} characters]"
 SESSION_DIR = "localplayer"
 DEFAULT_BASE_URL = "http://127.0.0.1:8090/v1"
+REPEAT_WINDOW = 10        # calls looked back over by RepeatGuard
+REPEAT_LIMIT = 3          # the same failure / the same call this often in the window -> a note
+# AUTOPILOT_LOCAL_TOOLS=core: the tools of walking, mining, crafting, building, research and
+# reading the factory; the rest (scripts, plan geometry, trains, robots, building settings,
+# equipment, wiki) are added by name.
+CORE_TOOLS = (
+    "observe_self", "where", "scan", "map", "goal", "data", "research", "set_research",
+    "production", "supply", "bottlenecks", "power", "area_status", "entity", "can_place",
+    "finished", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
+    "build_plan", "insert", "take", "configure", "pickup", "pickup_many", "service", "wait",
+    "continue_command", "cancel", "calc_rates", "plan_check", "plan_save", "plan_show",
+    "plan_list", "route", "notes_read", "notes_write", "decide", "lesson")
 
 
 class ModelServerError(Exception):
@@ -98,6 +118,7 @@ class Config:
         temp = env.get("AUTOPILOT_LOCAL_TEMPERATURE")
         self.temperature = float(temp) if temp else None
         self.api_key = env.get("AUTOPILOT_LOCAL_API_KEY") or None
+        self.tools = (env.get("AUTOPILOT_LOCAL_TOOLS") or "all").strip()
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -110,6 +131,68 @@ def openai_tools(mcp_tools: list[Any]) -> list[dict]:
         out.append({"type": "function", "function": {
             "name": t.name, "description": t.description or "", "parameters": schema}})
     return out
+
+
+def tool_names(spec: str, available: set[str]) -> set[str]:
+    """The tools offered to the model: AUTOPILOT_LOCAL_TOOLS (all / core / a comma list where
+    core expands to CORE_TOOLS), kept to what the server lists."""
+    words = [w.strip() for w in (spec or "all").split(",") if w.strip()]
+    if not words or "all" in words:
+        return set(available)
+    out: set[str] = set()
+    for w in words:
+        out |= set(CORE_TOOLS) if w == "core" else {w}
+    return out & available
+
+
+def tools_note(offered: set[str], available: set[str]) -> str:
+    """Appended to the system prompt when only some tools are offered."""
+    if offered == available:
+        return ""
+    return ("\n\n## Tools in this session\n\nThis session offers only these tools: "
+            + ", ".join(sorted(offered))
+            + ". Other tools this prompt names are not available here.\n")
+
+
+def failure_key(text: str, is_error: bool) -> str | None:
+    """What a failed call failed on (status and reason or error), or None for a success."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        status = data.get("status")
+        if status in ("error", "blocked") or data.get("ok") is False:
+            why = data.get("reason") or data.get("error") or data.get("detail") or ""
+            return f"{status or 'error'}: {str(why)[:100]}"
+        return None
+    return f"error: {text[:100]}" if is_error else None
+
+
+class RepeatGuard:
+    """Notes repeated failures and repeated identical calls (module docstring)."""
+
+    def __init__(self, window: int = REPEAT_WINDOW, limit: int = REPEAT_LIMIT):
+        self.window, self.limit = window, limit
+        self.recent: list[tuple[str, str, str | None]] = []   # (tool, call key, failure key)
+
+    def note(self, name: str, args: dict | None, text: str, is_error: bool) -> str | None:
+        call = json.dumps({k: v for k, v in (args or {}).items() if k != "why"}, sort_keys=True,
+                          default=str)
+        fail = failure_key(text, is_error)
+        self.recent = (self.recent + [(name, call, fail)])[-self.window:]
+        if fail is not None:
+            n = sum(1 for t, _, f in self.recent if t == name and f == fail)
+            if n >= self.limit:
+                return (f"[repeat] `{name}` has failed {n} times in your last {len(self.recent)} "
+                        f"calls with the same result ({fail}). The same call fails the same way: "
+                        "read the error, change the arguments, or take another step.")
+        n = sum(1 for t, c, _ in self.recent if t == name and c == call)
+        if n >= self.limit:
+            return (f"[repeat] You made this same `{name}` call, with the same arguments, {n} "
+                    f"times in your last {len(self.recent)} calls. Check `goal` and whether "
+                    "repeating it moves you toward the objective.")
+        return None
 
 
 def parse_arguments(raw: Any) -> tuple[dict | None, str | None]:
@@ -276,9 +359,16 @@ async def play(ns: argparse.Namespace, cfg: Config) -> int:
                             {"role": "user", "content": ns.prompt or ""}]
 
     async with Client(url) as client:
-        mcp_tools = (await client.list_tools()).tools
-        names = {t.name for t in mcp_tools}
+        listed = (await client.list_tools()).tools
+        available = {t.name for t in listed}
+        names = tool_names(cfg.tools, available)
+        mcp_tools = [t for t in listed if t.name in names]
         tools = openai_tools(mcp_tools)
+        note = tools_note(names, available)
+        if note:
+            messages[0]["content"] += note
+            log(f"offering {len(names)} of {len(available)} tools")
+        guard = RepeatGuard()
         emit({"type": "system", "subtype": "init", "session_id": session, "model": cfg.model,
               "claude_code_version": "localplayer",
               "tools": [TOOL_PREFIX + n for n in sorted(names)],
@@ -341,6 +431,9 @@ async def play(ns: argparse.Namespace, cfg: Config) -> int:
                         out, is_error = f"tool call failed: {type(e).__name__}: {e}", True
                 else:
                     out, is_error = err, True
+                repeat = guard.note(name, args, out, is_error)
+                if repeat:
+                    out = f"{out}\n\n{repeat}"
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": out})
                 emit({"type": "user", "session_id": session, "message": {"content": [
                     {"type": "tool_result", "tool_use_id": c["id"], "content": out,

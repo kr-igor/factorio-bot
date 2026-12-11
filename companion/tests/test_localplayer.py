@@ -165,3 +165,66 @@ async def test_handoff_on_usage_over_the_threshold(daemon, fake_game, dsettings,
     fresh = srv.requests[2]["messages"]  # a new session: the system prompt and one user message
     assert [m["role"] for m in fresh] == ["system", "user"]
     assert launcher.HANDOFF_PROMPT in fresh[1]["content"]
+
+
+def test_tool_names_all_core_and_lists():
+    avail = {"walk_to", "mine", "script_run", "trains", "network"}
+    assert lp.tool_names("all", avail) == avail
+    assert lp.tool_names("", avail) == avail
+    assert lp.tool_names("core", avail) == {"walk_to", "mine"}
+    assert lp.tool_names("core,trains", avail) == {"walk_to", "mine", "trains"}
+    assert lp.tool_names("trains,nope", avail) == {"trains"}
+    assert lp.tools_note(avail, avail) == ""
+    note = lp.tools_note({"mine", "walk_to"}, avail)
+    assert "mine, walk_to" in note and "not available" in note
+
+
+def test_failure_key():
+    assert lp.failure_key('{"status": "ok"}', False) is None
+    assert lp.failure_key('{"status": "blocked", "reason": "cannot_place"}', False) == \
+        "blocked: cannot_place"
+    assert lp.failure_key('{"status": "error", "error": "lines: bad"}', True) == "error: lines: bad"
+    assert lp.failure_key("unknown tool 'x'", True) == "error: unknown tool 'x'"
+    assert lp.failure_key("plain text", False) is None
+
+
+def test_repeat_guard_notes_the_third_same_failure_and_the_third_same_call():
+    g = lp.RepeatGuard(window=10, limit=3)
+    err = '{"status": "error", "error": "lines: \'iron-ore\' places no entity"}'
+    assert g.note("plan_save", {"name": "a", "why": "x"}, err, True) is None
+    assert g.note("plan_save", {"name": "b", "why": "y"}, err, True) is None
+    n = g.note("plan_save", {"name": "c"}, err, True)
+    assert n and "failed 3 times" in n and "places no entity" in n
+    g = lp.RepeatGuard(window=10, limit=3)
+    ok = '{"status": "finished"}'
+    for i in range(2):
+        assert g.note("mine", {"x": 1, "y": 2, "why": f"w{i}"}, ok, False) is None
+        assert g.note("walk_to", {"x": 1, "y": i}, ok, False) is None
+    n = g.note("mine", {"x": 1, "y": 2, "why": "again"}, ok, False)
+    assert n and "same `mine` call" in n and "3 times" in n
+
+
+def test_repeat_guard_forgets_outside_the_window():
+    g = lp.RepeatGuard(window=4, limit=3)
+    err = '{"status": "blocked", "reason": "cannot_place"}'
+    assert g.note("place", {"x": 1}, err, False) is None
+    assert g.note("place", {"x": 2}, err, False) is None
+    for i in range(3):
+        assert g.note("scan", {"r": i}, '{"status": "ok"}', False) is None
+    assert g.note("place", {"x": 3}, err, False) is None
+
+
+async def test_core_tool_set_and_repeat_note_reach_the_model(daemon, fake_game, dsettings, openai,
+                                                             monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_LOCAL_TOOLS", "core")
+    same = ("observe_self", {})
+    srv = await openai([{"calls": [same]}, {"calls": [same]}, {"calls": [same]},
+                        {"content": DONE}])
+    await play(daemon, fake_game, dsettings)
+    offered = {t["function"]["name"] for t in srv.requests[0]["tools"]}
+    assert offered <= set(lp.CORE_TOOLS) and "observe_self" in offered
+    assert "script_run" not in offered
+    assert "offers only these tools" in srv.requests[0]["messages"][0]["content"]
+    msgs = tool_msgs(srv.requests[-1])
+    assert len(msgs) == 3
+    assert "[repeat]" not in msgs[1]["content"] and "[repeat]" in msgs[2]["content"]
