@@ -882,7 +882,7 @@ def test_design_facts_reveal_nothing_about_uncharted_land_and_change_nothing(rt)
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains",
-               "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
+               "ap_enemies", "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
                "ap_goal", "ap_world_context", "ap_can_place", "ap_ore_tiles",
                "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network"}
 
@@ -967,6 +967,7 @@ CALLS = [
     r"\bserver_save\b", r"\bauto_save\b",
     r"\badd_section\b", r"\bclear_slot\b", r"\bset_slot\b",
     r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b",
+    r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b",
     # honesty.lua's own movers (their bodies are marked too; every caller must be)
     r"\b(?:take_items|give_items|insert_into|take_from|pick_up_ground_items)\s*\(",
     r"\bhonesty\.spill\s*\(",
@@ -976,7 +977,7 @@ CALLS = [
 FIELDS = [
     r"\.(?:walking_state|mining_state|selected|cursor_ghost|tick_paused|research_queue|"
     r"current_research|researched|research_progress|direction|health|active|operable|minable|"
-    r"destructible|speed|enabled|riding_state|shooting_state|picking_state|"
+    r"destructible|speed|enabled|riding_state|shooting_state|selected_gun_index|picking_state|"
     r"repair_state|amount|orientation|last_user|backer_name|crafting_progress|"
     r"mining_progress|character_\w+|manual_\w+)\s*=(?!=)",
     r"\bstack\.count\s*=(?!=)",
@@ -1047,7 +1048,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 24)} | {"G", "P", "R"}
+    assert set(items) == {str(i) for i in range(1, 24)} | {"25", "G", "P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

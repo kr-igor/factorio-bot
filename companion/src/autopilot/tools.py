@@ -63,10 +63,11 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
+                "shoot", "attack_base", "use_item", "grid_insert", "grid_remove",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks", "efficiency", "network", "trains")
+                     "supply", "bottlenecks", "efficiency", "network", "trains", "enemies")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -118,6 +119,8 @@ DIRECTIONS = ("north", "east", "south", "west")
 # anything else, naming the entity).
 DIRECTIONS16 = rail.NAMES
 TRAIN_FILTER_LIMIT = 1_000_000
+MAX_ENEMY_RADIUS = 256
+MAX_SHOOT_S = 120
 MAX_SCHEDULE_RECORDS = 40
 MAX_WAIT_CONDITIONS = 10
 WAIT_PLAIN = ("full", "empty", "passenger_present", "passenger_not_present", "robots_inactive",
@@ -599,7 +602,9 @@ class FactorioServer(MCPServer):
             "set_requests": self._set_requests, "insert_modules": self._insert_modules,
             "remove_modules": self._remove_modules,
             "set_train_stop": self._set_train_stop, "set_schedule": self._set_schedule,
-            "trains": self._trains,
+            "trains": self._trains, "enemies": self._enemies,
+            "shoot": self._shoot, "attack_base": self._attack_base, "use_item": self._use_item,
+            "grid_insert": self._grid_insert, "grid_remove": self._grid_remove,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -1296,6 +1301,76 @@ class FactorioServer(MCPServer):
             game_args["go_to"] = go_to
         return self._action_result(await self.game.run_command(
             protocol.SET_SCHEDULE, game_args, **self._wait_kwargs()))
+
+    async def _enemies(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        for key in ("x", "y"):
+            if _given(args, key):
+                game_args[key] = _number(args, key)
+        if _given(args, "radius"):
+            r = _number(args, "radius")
+            if not 0 < r <= MAX_ENEMY_RADIUS:
+                raise ArgError("bad_args", f"radius must be from 0 to {MAX_ENEMY_RADIUS} tiles, "
+                               f"got {r!r}")
+            game_args["radius"] = r
+        if ("x" in game_args) != ("y" in game_args):
+            raise ArgError("bad_args", "give both x and y, or neither (around you)")
+        return self._ok(await self.game.enemies(game_args))
+
+    async def _shoot(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "unit_number"):
+            game_args["unit_number"] = _unit_number(args)
+        elif _given(args, "x") or _given(args, "y"):
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        else:
+            raise ArgError("bad_args", "give the target's unit_number (from enemies), or x and y")
+        if _given(args, "duration_s"):
+            d = _number(args, "duration_s")
+            if not 0 < d <= MAX_SHOOT_S:
+                raise ArgError("bad_args", f"duration_s must be from 0 to {MAX_SHOOT_S} seconds, "
+                               f"got {d!r}")
+            game_args["duration_s"] = d
+        return self._action_result(await self.game.run_command(
+            protocol.SHOOT, game_args, **self._wait_kwargs()))
+
+    async def _attack_base(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"x": _number(args, "x"), "y": _number(args, "y")}
+        if _given(args, "retreat_health"):
+            r = _number(args, "retreat_health")
+            if not 0 <= r <= 0.95:
+                raise ArgError("bad_args", f"retreat_health must be a fraction from 0 to 0.95, "
+                               f"got {r!r}")
+            game_args["retreat_health"] = r
+        return self._action_result(await self.game.run_command(
+            protocol.ATTACK_BASE, game_args, **self._wait_kwargs()))
+
+    async def _use_item(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"item": _item(args, "item", required=True)}
+        if _given(args, "x") or _given(args, "y"):
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        return self._action_result(await self.game.run_command(
+            protocol.USE_ITEM, game_args, **self._wait_kwargs()))
+
+    @staticmethod
+    def _grid_args(args: dict) -> dict[str, Any]:
+        game_args: dict[str, Any] = {"equipment": _item(args, "equipment", required=True)}
+        if _given(args, "x") or _given(args, "y"):
+            for k in ("x", "y"):
+                v = args.get(k)
+                if not _is_int(v) or not 0 <= v < 1000:
+                    raise ArgError("bad_args", f"{k} must be a whole grid cell from 0 (give both "
+                                   f"x and y), got {v!r}")
+                game_args[k] = v
+        return game_args
+
+    async def _grid_insert(self, args: dict) -> dict:
+        return self._action_result(await self.game.run_command(
+            protocol.GRID_INSERT, self._grid_args(args), **self._wait_kwargs()))
+
+    async def _grid_remove(self, args: dict) -> dict:
+        return self._action_result(await self.game.run_command(
+            protocol.GRID_REMOVE, self._grid_args(args), **self._wait_kwargs()))
 
     async def _trains(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -4138,6 +4213,84 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("trains", {k: v for k, v in args.items()
                                                       if v is not None}))
 
+    async def enemies(
+        x: Annotated[float | None, Field(description="Centre of the look (default: you).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        radius: Annotated[float | None, Field(
+            description="Tiles around the centre (default 64, most 256).")] = None,
+    ) -> str:
+        """Enemy units, spawners, worms and bases near a point, as your map and your eyes show them (charted chunks, or within 40 tiles of you); no game time passes. units (nearest 30), spawners, worms, others (demolishers): each unit_number, name, kind, position, health, max_health, distance; *_total counts. bases: spawner clusters with place, radius, spawners, worms, worm_names, units nearby, distance (from you to the nearest part), nearest (that position), threat {score, level low / medium / high} (worms weighted by size, spawners by the evolution factor), nearest_base. evolution {factor, unit_tier}. Game event enemy_base_near comes by itself."""
+        args = {"x": x, "y": y, "radius": radius}
+        return dumps(await server.dispatch("enemies", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
+    async def shoot(
+        why: Why,
+        unit_number: Annotated[int | None, Field(
+            description="The enemy's unit_number (from enemies).")] = None,
+        x: Annotated[float | None, Field(
+            description="Instead of unit_number: the enemy nearest this point (within 3 tiles).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        duration_s: Annotated[float | None, Field(
+            description="Most seconds to fire (default 10, most 120).")] = None,
+    ) -> str:
+        """Hold the shoot key at an enemy you can see, with the gun that has ammunition: game time passes until the target dies, the ammunition is out or duration_s is over. The game decides range, reloading, ammo use and damage; enemy hits do not stop it. finished: report {kills, ammo_used (rounds), damage_taken, health, target {name, unit_number, alive, health}, gun}. blocked: no_gun, no_ammo, no_target, not_enemy (only enemy units, worms and spawners you can see), out_of_range (report.distance, report.range: walk closer), timeout."""
+        args = {"unit_number": unit_number, "x": x, "y": y, "duration_s": duration_s, "why": why}
+        return dumps(await server.dispatch("shoot", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
+    async def attack_base(
+        x: Annotated[float, Field(description="A point in the enemy base (a spawner or worm).")],
+        y: Annotated[float, Field(description="See x.")],
+        why: Why,
+        retreat_health: Annotated[float | None, Field(
+            description="Retreat when your health falls under this fraction (default 0.4).")] = None,
+    ) -> str:
+        """Clear the enemy base seen within 45 tiles of a point: walk within gun range, shoot nearby biters, then worms, then spawners. It walks back to where it started when your health falls under retreat_health, your ammunition runs out or 5 game minutes pass. finished: report {cleared, kills {units, worms, spawners}, ammo_used, damage_taken, health_start, health, remaining {spawners, worms}, position}. blocked: retreated (report.retreat_reason: health, no_ammo, timeout), no_base (none seen there), no_gun, no_ammo, no_path."""
+        args = {"x": x, "y": y, "why": why, "retreat_health": retreat_health}
+        return dumps(await server.dispatch("attack_base", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def use_item(
+        item: Annotated[str, Field(description="A capsule in your inventory: raw-fish, "
+                                               "grenade, poison-capsule, ...")],
+        why: Why,
+        x: Annotated[float | None, Field(
+            description="Where to throw it (within its range); not for raw-fish.")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+    ) -> str:
+        """Use a capsule from your inventory, as with your hands: raw-fish heals you, a grenade or other capsule is thrown at x, y; instant. finished: report {used, count_left, health_before, health_after, position?}. blocked: no_item, not_a_capsule, out_of_range (report.range), cooldown, uncharted, cannot_use."""
+        args = {"item": item, "x": x, "y": y, "why": why}
+        return dumps(await server.dispatch("use_item", {k: v for k, v in args.items()
+                                                        if v is not None}))
+
+    async def grid_insert(
+        equipment: Annotated[str, Field(description="An equipment item in your inventory, e.g. "
+                                                     "solar-panel-equipment, battery-equipment.")],
+        why: Why,
+        x: Annotated[int | None, Field(
+            description="The grid cell for its top left corner (0 is the grid's left); "
+                        "default: the first place that fits.")] = None,
+        y: Annotated[int | None, Field(description="See x (0 is the grid's top).")] = None,
+    ) -> str:
+        """Put equipment from your inventory into the worn armor's equipment grid, as in the armor window: instant. finished: report {equipped {name, item, x, y}, grid {width, height, equipment {name: n}, free_cells, at [{name, x, y}], shield?, max_shield?, battery?}}. blocked (nothing changed): no_item, not_equipment, no_grid (no armor, or it has no grid), no_room."""
+        args = {"equipment": equipment, "x": x, "y": y, "why": why}
+        return dumps(await server.dispatch("grid_insert", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def grid_remove(
+        equipment: Annotated[str, Field(description="An equipment name or its item name in "
+                                                    "the grid.")],
+        why: Why,
+        x: Annotated[int | None, Field(description="The grid cell of the one to take out "
+                                                   "(default: the first of that name).")] = None,
+        y: Annotated[int | None, Field(description="See x.")] = None,
+    ) -> str:
+        """Take equipment out of the worn armor's grid back to your inventory: instant. finished: report {removed {name, item, x, y}, grid}. blocked: not_found, no_grid, inventory_full."""
+        args = {"equipment": equipment, "x": x, "y": y, "why": why}
+        return dumps(await server.dispatch("grid_remove", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
     async def pollution(
         radius: Annotated[int | None, Field(
             description="Tiles around your spawn, 1 to 2048 (default 512).")] = None,
@@ -4658,7 +4811,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            supply, bottlenecks, efficiency, trains, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
+            supply, bottlenecks, efficiency, trains, enemies, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
@@ -4666,7 +4819,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             pickup, pickup_many,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
-            set_train_stop, set_schedule,
+            set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 

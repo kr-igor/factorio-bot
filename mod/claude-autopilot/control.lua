@@ -16,6 +16,9 @@ local supply = require("scripts.supply")
 local efficiency = require("scripts.efficiency")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
+local bases = require("scripts.bases")
+local combat = require("scripts.combat")
+combat.set_push(events.push)
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -33,6 +36,8 @@ runner.register("unequip", equip.unequip)
 runner.register("configure", require("scripts.actions.configure"))
 for kind, act in pairs(require("scripts.actions.settings").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.trains").actions) do runner.register(kind, act) end
+for kind, act in pairs(require("scripts.actions.grid").actions) do runner.register(kind, act) end
+for kind, act in pairs(require("scripts.actions.combat").actions) do runner.register(kind, act) end
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
@@ -620,6 +625,20 @@ bridge.register("ap_pollution", function(args)
   end
   local _, force, surface = observer()
   return observe.pollution(force, surface, radius, events.attack_counts())
+end)
+
+-- {x?, y?, radius?}: enemy units, spawners, worms and bases near a point (default: the
+-- character), only what the force has charted or the character sees (bases.read).
+bridge.register("ap_enemies", function(args)
+  for _, k in ipairs({"x", "y"}) do
+    if args[k] ~= nil and not targets.finite(args[k]) then bridge.fail("bad_args", k .. " must be a number") end
+  end
+  if args.radius ~= nil and (not targets.finite(args.radius) or args.radius <= 0) then
+    bridge.fail("bad_args", "radius must be a positive number")
+  end
+  local _, force, surface = observer()
+  local _, character = observed()
+  return bases.read(force, surface, character, args)
 end)
 
 -- {id?, unit_number?, station?, limit?}: the force's trains (state, station, schedule, cargo,

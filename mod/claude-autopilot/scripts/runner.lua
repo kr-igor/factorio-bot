@@ -35,6 +35,7 @@
 local bridge = require("scripts.bridge")
 local run = require("scripts.run")
 local crafting = require("scripts.crafting")
+local combat = require("scripts.combat")
 
 local runner = {}
 
@@ -228,6 +229,10 @@ local function report_of(cmd, ctx, report)
   end
   report = report or {}
   report.ticks = cmd.ticks
+  -- what the automatic self-defence did during the command (scripts/combat.lua)
+  local defended = combat.report_tally(cmd.defended)
+  if defended then report.defended = {kills = defended.kills, ammo_used = defended.ammo_used,
+                                      damage_taken = defended.damage_taken} end
   return report
 end
 
@@ -244,6 +249,7 @@ local function finish(cmd, status, reason, report, ctx)
     local ok, err = pcall(module.stop, ctx)
     if not ok then log("[claude-autopilot] stop failed for " .. cmd.kind .. ": " .. tostring(err)) end
   end
+  if ctx.character ~= nil then combat.halt(ctx.character) end
   cmd.report = report_of(cmd, ctx, report)
   cmd.status = status
   cmd.reason = reason
@@ -421,9 +427,21 @@ local function declares(cmd, name)
   return false
 end
 
+-- Between commands (and while one is yielded) the character still answers an attack.
+local function idle_defence()
+  if run.state() ~= "running" then return end
+  local _, character = runner.resolve()
+  if character == nil or not character.valid then return end
+  local ok, err = pcall(combat.idle_defend, character)
+  if not ok then log("[claude-autopilot] idle defence failed: " .. tostring(err)) end
+end
+
 function runner.on_tick()
   local cmd = data().live
-  if cmd == nil or cmd.status ~= "running" then return end
+  if cmd == nil or cmd.status ~= "running" then
+    idle_defence()
+    return
+  end
   local ctx = ctx_of(cmd)
   if ctx.character == nil then
     -- a command started while dead (wait) runs on until the character is back; any other ends
@@ -437,7 +455,14 @@ function runner.on_tick()
   cmd.ticks = cmd.ticks + 1
   crafting_events(cmd, ctx.character)
   local res = guarded(cmd, ctx, kinds[cmd.kind].tick, ctx)
-  if res then end_with(cmd, res, ctx) end
+  if res then
+    end_with(cmd, res, ctx)
+  elseif ctx.character ~= nil and not kinds[cmd.kind].defends_itself then
+    -- the gun answers an enemy's attack during any other command, as a player's would
+    cmd.defended = cmd.defended or combat.new_tally()
+    local ok, err = pcall(combat.defend, ctx.character, cmd.defended)
+    if not ok then log("[claude-autopilot] defence failed: " .. tostring(err)) end
+  end
 end
 
 -- on_script_path_request_finished: handed to the live command's action.
@@ -466,8 +491,13 @@ end
 
 function runner.on_damaged(ev)
   local cmd = data().live
+  if not is_our_character(ev.entity) then return end
+  -- an enemy's hit opens the self-defence window; a command goes on while the gun can answer
+  local _, character = runner.resolve()
+  local answered = character ~= nil and combat.note_hit(character, ev)
   if cmd == nil or cmd.status ~= "running" or not declares(cmd, "damaged") then return end
-  if is_our_character(ev.entity) then finish(cmd, "interrupted", "damaged") end
+  if answered then return end
+  finish(cmd, "interrupted", "damaged")
 end
 
 -- on_player_died (player_index) or on_entity_died (entity): the run's character died. Its death

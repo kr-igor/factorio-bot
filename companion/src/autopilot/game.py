@@ -42,7 +42,7 @@ MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
                           protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
-                          protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS,
+                          protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE,
                           protocol.NETWORK))
 
@@ -253,6 +253,15 @@ class GameClient:
             for k in ("states", "full_in", "full_out"):
                 if not isinstance(g.get(k), dict):
                     g[k] = {}
+        return reply
+
+    async def enemies(self, args: dict) -> dict:
+        """{x?, y?, radius?}: enemy units, spawners, worms and bases near a point."""
+        reply = _lists(await self._call(protocol.ENEMIES, args), "units", "spawners", "worms",
+                       "others", "bases")
+        for b in reply["bases"]:
+            if isinstance(b, dict) and b.get("worm_names") == []:
+                b["worm_names"] = {}
         return reply
 
     async def trains(self, args: dict) -> dict:

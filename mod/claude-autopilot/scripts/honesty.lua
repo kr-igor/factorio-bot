@@ -213,6 +213,31 @@
 --     computes snapping). Reads (scripts/trains.lua: trains.read, ap_trains, the train_stuck
 --     alert) write nothing; trains.lua's `train_manager.get_trains` / `get_train_stops` and
 --     train fields are reads.
+-- 25. Combat and the armor grid (numbered 25: 24 is taken by the rocket / platform lane; the merge
+--     keeps both). combat.lua (the gun), actions/combat.lua (shoot, attack_base, use_item), the
+--     runner's automatic self-defence, and actions/grid.lua (grid_insert, grid_remove).
+--     Shooting is the player's shoot key with the mouse over the target:
+--     `character.selected = enemy` (hover; `clear_selected_entity` at the end) and
+--     `character.shooting_state = {state = shooting_selected, position}` every tick it fires
+--     (not_shooting to let go), and
+--     `character.selected_gun_index` to a gun slot of the character's own that holds ammunition
+--     the gun fires (the Q key). The game applies the gun's range, reloading from the ammo slot,
+--     ammunition use and damage; the mod never damages, kills or creates anything. Only the
+--     enemy force's entities (units, worms, spawners) the character can see (within 40 tiles of
+--     it or in a charted chunk, honesty.sight) are aimed at; attack_base walks with walk.lua's
+--     steps (item 1: walking speed, the game's path) and writes nothing else. The self-defence is
+--     the same two writes, only after an enemy hit the character, only at enemies within the
+--     gun's range; it never walks. use_item calls `stack.use_capsule(character, position)` on a
+--     capsule stack of the main inventory (the capsule use of hands: raw fish heal the character,
+--     a grenade is thrown at a position within its range and cooldown; only items of type
+--     capsule); when the game leaves the item in the stack, one is `inventory.remove`d (the use
+--     consumes it). grid_insert / grid_remove are the armor window's moves: `grid.put{name,
+--     position?, quality}` of the equipment an item places (`place_as_equipment_result`) with
+--     one such item `inventory.remove`d from the main inventory (the put is taken back when the
+--     remove fails), `grid.take{equipment}` with the item returned by `inventory.insert` (refused
+--     first when it does not fit). Only the worn armor's grid and the character's main
+--     inventory: sums of main + grid items stay equal (tests). scripts/bases.lua (ap_enemies,
+--     the enemy_base_near alert) reads only what the force charted or the character sees.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

@@ -95,12 +95,14 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`) are news: act on them.
+`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `enemy_base_near`, `defended`) are news: act on them.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
 
 `construction_stalled` lists ghosts that waited three minutes or more with the same reason, grouped by reason (`no_coverage`: no roboport's construction area reaches them; `no_robots`: a network covers them but has no construction robots; `missing_items`: the network holds fewer of the `item` than the ghosts need), with counts, places and the oldest age.
+`enemy_base_near` names enemy spawners that stayed within 64 tiles of one of your buildings, or stand in polluted ground, grouped into bases with the nearest building. `defended` says what the gun did on its own between commands: `kills`, `ammo_used` (rounds), `damage_taken`.
+
 `train_stuck` names trains in `no_path`, out of fuel, or not moving for 3 minutes while on their way or held at a signal: each with its `id`, `reason`, `detail`, `state`, `minutes`, `position`, `destination` and `locomotives`.
 
 `belt_contaminated` (also `area_status` `contaminated`) names a belt line carrying an item that no machine, lab, boiler or chest downstream of it takes: the `item`, where the line is (`line_at`), where the item enters it (`enters_at`, `via`: a side-load, splitter or inserter; `entry_unknown` when not found) and what the line's consumers do take.
@@ -118,19 +120,19 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`, `enemies`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.
 - **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`,
-  `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
+  `service`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`,
-  `set_train_stop`, `set_schedule`, `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
+  `set_train_stop`, `set_schedule`, `use_item`, `grid_insert`, `grid_remove`, `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
   storage chest's filter; `set_splitter` a splitter's priorities and filter item; `set_requests` a
   requester or buffer chest's requests; `insert_modules` and `remove_modules` move modules between
   your inventory and a machine's module slots; `entity` shows all of these under `settings`. `set_train_stop` sets a train stop's name and train limit; `set_schedule` replaces a locomotive's train's schedule and puts it in automatic mode; `trains` lists trains with their state, station, schedule, cargo, fuel, speed and position, and the train stops with their limits and trains on their way. `observe_self` `equipment` shows what the character wears and
-  carries (armor, guns with their ammo).
+  carries (armor, guns with their ammo, the armor grid's equipment with its free cells, shield and battery). `grid_insert` and `grid_remove` move equipment between your inventory and the worn armor's grid. `use_item` uses a capsule from your inventory (raw fish heal you; a grenade is thrown at a point within its range). `enemies` lists the enemy units, spawners and worms your map or your eyes show near a point, grouped into bases with a threat estimate and the evolution factor. `shoot` holds the shoot key on one enemy until it dies, the ammunition is out or its time is up; `attack_base` walks within gun range of the base seen at a point, shoots biters, worms, then spawners, and walks back when your health falls under its threshold. While any other action runs, your gun answers an enemy that hits you (the result's `defended` has `kills`, `ammo_used`, `damage_taken`), and such a hit no longer interrupts that action unless your health is low or you have no ammunition.
 - **Crafting:** `craft` puts crafts in your crafting queue and returns at once (`wait: true`
   runs the game until they are done instead). The queue works at your crafting speed whenever
   game time passes, during any action.
