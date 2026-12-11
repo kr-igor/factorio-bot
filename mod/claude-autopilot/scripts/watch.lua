@@ -24,6 +24,14 @@
 --   defences_low          turrets of any kind (ammo, fluid, electric, artillery) empty or low on
 --                          supply, grouped by place and kind (defences.lua): {count, empty,
 --                          groups = [{place, count, empty, kind, worst, needs}]}.
+--   machines_down         crafting machines, furnaces, drills, labs, inserters, pumps, boilers and
+--                          generators in no_fuel, no_power, low_power, no_minable_resources or
+--                          low_input_fluid for 2 minutes or more, grouped by reason and name
+--                          (machines.lua): {count, oldest_minutes, groups = [{reason, name, count,
+--                          oldest_minutes, places, example}]}; reminded every 5 minutes.
+--   power_short           an electric network whose consumers got less than they asked for for a
+--                          minute (machines.lua): {network, satisfaction, demand_w,
+--                          production_max_w, minutes, position}.
 --   construction_stalled  ghosts that waited 3 minutes or more with the same reason (no roboport
 --                          covers them, no construction robots, items missing in the network),
 --                          grouped by reason (construction.lua): {count, oldest_minutes, groups =
@@ -58,6 +66,7 @@ local events = require("scripts.events")
 local supply = require("scripts.supply")
 local defences = require("scripts.defences")
 local contamination = require("scripts.contamination")
+local machines = require("scripts.machines")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
 local bases = require("scripts.bases")
@@ -68,6 +77,7 @@ local watch = {}
 
 local contamination_tick = perf.wrap("tick_contamination", contamination.tick)
 local construction_tick = perf.wrap("tick_construction", construction.tick)
+local machines_tick = perf.wrap("tick_machines", machines.tick)
 local trains_check = perf.wrap("tick_trains", trains.check)
 local space_check = perf.wrap("tick_space", space.check)
 
@@ -484,6 +494,7 @@ function watch.on_tick()
   space_check(d, force, surface, events.push)
   contamination_tick(d, force, surface, events.push)
   construction_tick(d, force, surface, events.push)
+  machines_tick(d, force, surface, events.push)
   if d.pass then
     step_pass(d, force, surface)
   elseif t % watch.POLLUTION_TICKS == 0 then

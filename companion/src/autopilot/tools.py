@@ -1640,7 +1640,7 @@ class FactorioServer(MCPServer):
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS
-        return self._drops.notice()
+        return self._drops.notice(tick)
 
     async def _trace_drops(self) -> None:
         """For the first dropped packs: supply over the pack recipe's item ingredients

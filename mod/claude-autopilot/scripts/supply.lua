@@ -177,8 +177,8 @@ end
 -- What the machines of `list` make and take at full speed.
 --   cons[item] = {demand (per s), consumers, starved (machines lacking it)}
 --   prod[item] = {possible (per s), producers, working, starved, blocked, lacking {item = n},
---                 names {machine name = n}}
---   ore[item]  = {drills, rate, working, blocked, depleted}
+--                 names {machine name = n}, statuses {status = n}}
+--   ore[item]  = {drills, rate, working, blocked, depleted, statuses {status = n}}
 --   depleted_drills = drills with no resource under them
 local function scan(force, list, cache)
   local cons, prod, ore = {}, {}, {}
@@ -203,7 +203,8 @@ local function scan(force, list, cache)
           local speed = get(function() return e.prototype.get_mining_speed() end) or
                         get(function() return e.prototype.mining_speed end) or 0.5
           local o = slot(ore, out_name, {drills = 0, rate = 0, working = 0, blocked = 0,
-                                         depleted = 0})
+                                         depleted = 0, statuses = {}})
+          add(o.statuses, st or "unknown", 1)
           o.drills = o.drills + 1
           o.rate = o.rate + speed / mp.mining_time * (1 + bonus)
           if WORKING[st] then o.working = o.working + 1 end
@@ -228,7 +229,8 @@ local function scan(force, list, cache)
           local pb = 1 + (get(function() return e.productivity_bonus end) or 0)
           for _, p in ipairs(info.prod) do
             local o = slot(prod, p.name, {possible = 0, producers = 0, working = 0, starved = 0,
-                                          blocked = 0, lacking = {}, names = {}})
+                                          blocked = 0, lacking = {}, names = {}, statuses = {}})
+            add(o.statuses, st or "unknown", 1)
             o.possible = o.possible + p.amount * pb * crafts
             o.producers = o.producers + 1
             add(o.names, e.name, 1)
@@ -325,6 +327,7 @@ function supply.trace(force, surface, item, prod, ore, depleted, rate0, cons)
       step.working, step.starved, step.full_output = p.working, p.starved, p.blocked
       local lack = top(p.lacking, 3)
       step.lacking = lack
+      step.statuses = top(p.statuses, 6)
       steps[#steps + 1] = step
       -- continue with what the most producers lack
       local best, bn = nil, 0
@@ -337,6 +340,7 @@ function supply.trace(force, surface, item, prod, ore, depleted, rate0, cons)
       step.drills = o.drills
       step.ore_s = r2(o.rate)
       step.working, step.full_output = o.working, o.blocked
+      step.statuses = top(o.statuses, 6)
       if depleted > 0 then step.depleted_drills = depleted end
       steps[#steps + 1] = step
       cur = nil

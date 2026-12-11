@@ -18,7 +18,7 @@ research moving.
    character's own gear; then rebuild what was lost (after an attack, `rebuild_list` names the destroyed
    buildings not yet back and `rebuild_plan` stores them as a plan for `build_plan`). Go back to other work only when `under_attack` is gone. `under_attack` `you` means the character itself is being hit (its health, by what): that comes before everything, the buildings included.
 3. **Keep the factory producing, and defended.** What already works keeps working: a result that opens
-   with `production_drop` names a science pack whose output has fallen; fix what is starved,
+   with `production_drop` (shown when a drop starts or changes, again every 5 minutes while it lasts; its `cause` counts why the producers are not working) names a science pack whose output has fallen; fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
    follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
@@ -95,7 +95,9 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `enemy_base_near`, `defended`, `platform_trouble`, `rocket_ready`) are news: act on them.
+`defences_low`, `machines_down`, `power_short`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `enemy_base_near`, `defended`, `platform_trouble`, `rocket_ready`) are news: act on them.
+
+`machines_down` lists crafting machines, furnaces, drills, labs, inserters, pumps, boilers and generators that stayed in `no_fuel`, `no_power`, `low_power`, `no_minable_resources` or `low_input_fluid` for 2 minutes or more, grouped by reason and name with counts, places and the oldest age, repeated every 5 minutes while they persist; `power_short` names an electric network whose consumers got less power than they asked for for a minute, with its satisfaction, demand and maximum production in watts.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.

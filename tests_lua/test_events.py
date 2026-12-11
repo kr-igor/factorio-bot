@@ -286,17 +286,17 @@ def test_network_poles_are_looked_up_again_only_when_poles_change(rt):
     rt.game.tick = 6000
     rt.lua.globals().test_pole(50, 1.5, 1.5, 4)
     tick_to(rt, 6400)                                 # network 4 seen (power_low at 6360)
-    assert [e["network"] for e in take(rt)[0]] == [4]
+    assert [e["network"] for e in take(rt)[0] if e["event"] == "power_low"] == [4]
     p2 = rt.lua.globals().test_pole(51, 9.5, 1.5, 5)  # appears without any event
     tick_to(rt, 6000 + 2 * ev_mod.POLE_REFRESH_TICKS + 400)
     assert take(rt)[0] == []                          # not looked up again: nothing changed
     rt.m.fire("on_built_entity", entity=p2, player_index=1)
     take(rt)
     tick_to(rt, rt.game.tick + ev_mod.POLE_REFRESH_TICKS + 400)
-    assert [e["network"] for e in take(rt)[0]] == [5]
+    assert [e["network"] for e in take(rt)[0] if e["event"] == "power_low"] == [5]
     rt.lua.globals().test_pole(52, 19.5, 1.5, 6)
     tick_to(rt, rt.game.tick + ev_mod.POLE_FULL_REFRESH_TICKS + 400)
-    assert [e["network"] for e in take(rt)[0]] == [6]
+    assert [e["network"] for e in take(rt)[0] if e["event"] == "power_low"] == [6]
 
 
 def test_power_low_ignores_networks_with_nothing_asking(rt):
