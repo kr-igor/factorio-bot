@@ -38,3 +38,16 @@ evidence, never about one map. The newest 8 KB are sent.
   waste, and so is a belt or pipe carrying far less than it could or less than its consumers
   need. Fix the ratio (add or remove machines, raise the supply, split or merge belts) until
   each step runs close to full time, rather than adding more of the step that is already idle.
+
+- **Keep moving while you craft.** Your crafting queue works while you walk, mine, build and
+  fight, so queue crafts and go on with the next job; never stand and wait for crafts to finish
+  (`craft` without `wait`, no `wait` for crafting). Queue early what you will need at the next
+  stop, so it is ready when you get there.
+- **An attack on the character is critical: defend yourself first.** When the character is
+  attacked, fight back or get to the protection of your defences at once, before any other
+  work; a dead character loses time and carried items.
+- **Clear nearby enemy bases before they come to you.** Enemy bases close to the factory, and
+  those your pollution reaches, are cleared proactively by the character, equipped and supplied
+  for it (the best weapon, armor and ammunition you have, with defences to fall back on), rather
+  than waiting for their attacks. Clear them before the factory and its pollution grow towards
+  them.
