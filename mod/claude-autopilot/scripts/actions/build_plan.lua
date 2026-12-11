@@ -86,6 +86,7 @@
 -- left_on_ground?, skipped?, recipes_set?, recipes_failed?, ticks}.
 
 local honesty = require("scripts.honesty")
+local rails = require("scripts.rails")
 local targets = require("scripts.target")
 local walk = require("scripts.actions.walk")
 local place = require("scripts.actions.place")
@@ -108,7 +109,10 @@ local DIRECTIONS = {"north", "east", "south", "west"}
 local DIRECTED = {["transport-belt"] = true, ["underground-belt"] = true, splitter = true,
                   inserter = true, ["mining-drill"] = true, ["offshore-pump"] = true,
                   boiler = true, generator = true, ["pipe-to-ground"] = true, pump = true,
-                  ["storage-tank"] = true, loader = true, ["loader-1x1"] = true}
+                  ["storage-tank"] = true, loader = true, ["loader-1x1"] = true,
+                  ["straight-rail"] = true, ["curved-rail-a"] = true, ["curved-rail-b"] = true,
+                  ["half-diagonal-rail"] = true, ["rail-signal"] = true,
+                  ["rail-chain-signal"] = true, ["train-stop"] = true}
 
 local function lookup(kind, name)
   local ok, p = pcall(function() return prototypes[kind][name] end)
@@ -197,8 +201,11 @@ local function parse_entity(i, e)
   if not (targets.finite(e.x) and targets.finite(e.y)) then
     return nil, where .. "x and y (numbers) are required"
   end
-  if e.direction ~= nil and not is_direction(e.direction) then
-    return nil, where .. "direction must be north, east, south or west, got " ..
+  if e.direction ~= nil and not (is_direction(e.direction) or
+       (rails.takes_sixteen(e.name) and rails.direction_value(e.direction) ~= nil)) then
+    return nil, where .. "direction must be north, east, south or west" ..
+                (rails.takes_sixteen(e.name) and " (rails, rail signals and rolling stock: any of "
+                 .. "the 16, e.g. northeast, eastnortheast)" or "") .. ", got " ..
                 tostring(e.direction)
   end
   if e.type ~= nil then
@@ -361,7 +368,9 @@ local function parse(ctx, args)
   local owner, on_tile = {}, {}
   for _, e in ipairs(entries) do
     local seen = {}
-    for _, t in ipairs(e.tiles) do
+    -- connected rail pieces' boxes overlap by design (a curve's box reaches into its neighbour):
+    -- the game's own check at each build decides for rails
+    for _, t in ipairs(rails.is_rail(e.name) and {} or e.tiles) do
       local list = on_tile[t]
       if list == nil then list = {}; on_tile[t] = list end
       for _, o in ipairs(list) do

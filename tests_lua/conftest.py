@@ -47,6 +47,9 @@ defines = {
   inventory = { character_corpse = 1, character_armor = 3, character_guns = 4,
                 character_ammo = 5, turret_ammo = 7, artillery_turret_ammo = 8 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
+  train_state = { on_the_path = 0, no_schedule = 1, no_path = 2, arrive_signal = 3,
+                  wait_signal = 4, arrive_station = 5, wait_station = 6, manual_control_stop = 7,
+                  manual_control = 8, destination_full = 9 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },
 }

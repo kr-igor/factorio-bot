@@ -28,6 +28,9 @@
 --                          covers them, no construction robots, items missing in the network),
 --                          grouped by reason (construction.lua): {count, oldest_minutes, groups =
 --                          [{reason, item?, count, oldest_minutes, places, example}]}.
+--   train_stuck           a train in no_path, out of fuel or not moving when it should be (trains.lua):
+--                          {count, trains = [{id, reason, detail, state, minutes, position,
+--                          destination?, locomotives}]}.
 --   belt_contaminated     a belt line carries an item no consumer along it takes (contamination.lua):
 --                          {item, line_at, enters_at?, via?, entry_unknown?, consumers_on_line,
 --                          belts}; once per line and item, again after 5 minutes while it persists.
@@ -48,12 +51,14 @@ local supply = require("scripts.supply")
 local defences = require("scripts.defences")
 local contamination = require("scripts.contamination")
 local construction = require("scripts.construction")
+local trains = require("scripts.trains")
 local perf = require("scripts.perf")
 
 local watch = {}
 
 local contamination_tick = perf.wrap("tick_contamination", contamination.tick)
 local construction_tick = perf.wrap("tick_construction", construction.tick)
+local trains_check = perf.wrap("tick_trains", trains.check)
 
 watch.SCAN_PER_TICK = 2
 watch.BASELINE_PER_TICK = 100     -- chunks looked at per tick to queue the already charted map
@@ -463,6 +468,7 @@ function watch.on_tick()
   d.supply = d.supply or supply.new_state()
   supply.tick(d.supply, force, surface, events.push)
   defences.check(d, force, surface, events.push)
+  trains_check(d, force, surface, events.push)
   contamination_tick(d, force, surface, events.push)
   construction_tick(d, force, surface, events.push)
   if d.pass then

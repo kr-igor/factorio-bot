@@ -95,12 +95,13 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `belt_contaminated`, `construction_stalled`) are news: act on them.
+`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`) are news: act on them.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
 
 `construction_stalled` lists ghosts that waited three minutes or more with the same reason, grouped by reason (`no_coverage`: no roboport's construction area reaches them; `no_robots`: a network covers them but has no construction robots; `missing_items`: the network holds fewer of the `item` than the ghosts need), with counts, places and the oldest age.
+`train_stuck` names trains in `no_path`, out of fuel, or not moving for 3 minutes while on their way or held at a signal: each with its `id`, `reason`, `detail`, `state`, `minutes`, `position`, `destination` and `locomotives`.
 
 `belt_contaminated` (also `area_status` `contaminated`) names a belt line carrying an item that no machine, lab, boiler or chest downstream of it takes: the `item`, where the line is (`line_at`), where the item enters it (`enters_at`, `via`: a side-load, splitter or inserter; `entry_unknown` when not found) and what the line's consumers do take.
 
@@ -117,7 +118,7 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.
@@ -125,10 +126,10 @@ a tool.
   `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`,
-  `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
+  `set_train_stop`, `set_schedule`, `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
   storage chest's filter; `set_splitter` a splitter's priorities and filter item; `set_requests` a
   requester or buffer chest's requests; `insert_modules` and `remove_modules` move modules between
-  your inventory and a machine's module slots; `entity` shows all of these under `settings`. `observe_self` `equipment` shows what the character wears and
+  your inventory and a machine's module slots; `entity` shows all of these under `settings`. `set_train_stop` sets a train stop's name and train limit; `set_schedule` replaces a locomotive's train's schedule and puts it in automatic mode; `trains` lists trains with their state, station, schedule, cargo, fuel, speed and position, and the train stops with their limits and trains on their way. `observe_self` `equipment` shows what the character wears and
   carries (armor, guns with their ammo).
 - **Crafting:** `craft` puts crafts in your crafting queue and returns at once (`wait: true`
   runs the game until they are done instead). The queue works at your crafting speed whenever
@@ -374,6 +375,7 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 
 **Other planning tools:**
 - `route` lays a belt or pipe between two points you choose, around what the map shows.
+- `rail_line` lays rail pieces (straight, curved, half-diagonal) between two points you choose, as a `build_plan` plan; rails, rail signals and rolling stock take 16 directions.
 - `plan_transform` moves or turns a plan; `plan_footprint` measures it.
 - `area_status` shows what is starved, full or unpowered in an area at once: use it instead of
   opening buildings one by one; its `contaminated` lists belt lines in the area that carry an

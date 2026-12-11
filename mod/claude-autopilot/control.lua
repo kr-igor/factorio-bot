@@ -15,6 +15,7 @@ local watch = require("scripts.watch")
 local supply = require("scripts.supply")
 local efficiency = require("scripts.efficiency")
 local construction = require("scripts.construction")
+local trains = require("scripts.trains")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -31,6 +32,7 @@ runner.register("equip", equip)
 runner.register("unequip", equip.unequip)
 runner.register("configure", require("scripts.actions.configure"))
 for kind, act in pairs(require("scripts.actions.settings").actions) do runner.register(kind, act) end
+for kind, act in pairs(require("scripts.actions.trains").actions) do runner.register(kind, act) end
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
@@ -618,6 +620,22 @@ bridge.register("ap_pollution", function(args)
   end
   local _, force, surface = observer()
   return observe.pollution(force, surface, radius, events.attack_counts())
+end)
+
+-- {id?, unit_number?, station?, limit?}: the force's trains (state, station, schedule, cargo,
+-- fuel, speed, position) and train stops (name, limit, trains on their way) (trains.read).
+bridge.register("ap_trains", function(args)
+  for _, k in ipairs({"id", "unit_number", "limit"}) do
+    local v = args[k]
+    if v ~= nil and (not targets.finite(v) or v ~= math.floor(v) or v <= 0) then
+      bridge.fail("bad_args", k .. " must be a positive integer")
+    end
+  end
+  if args.station ~= nil and (type(args.station) ~= "string" or args.station == "") then
+    bridge.fail("bad_args", "station must be a stop's name")
+  end
+  local _, force, surface = observer()
+  return trains.read(force, surface, args)
 end)
 
 -- {x1, y1, x2, y2} (whole tiles, at most 64 per side): terrain, resources and entities for the

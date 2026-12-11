@@ -201,6 +201,18 @@
 --     enemy), at most 500 per call, areas at most 64 tiles per side; `ghost.destroy()` on the
 --     force's ghosts in charted chunks (the planner's removal of a ghost; cancel_ghosts). Nothing
 --     is built, mined or moved by the mod: robots do it from the network's storage.
+-- 23. actions/trains.lua (set_train_stop, set_schedule): the clicks of a train stop's window and of
+--     a train's window, all at once in the command's start (instant), on a train stop or a
+--     locomotive of the character's force within reach_entity; no item is involved. Stop:
+--     `backer_name` (its name), `trains_limit`. Train: the schedule's `clear_records`,
+--     `add_record{station, wait_conditions}` (the train window's schedule list),
+--     `go_to_station`, and `manual_mode` (the manual / automatic switch). Nothing is created,
+--     lost or moved; a train that gets a schedule drives by the game's own pathfinder. Rails,
+--     rail signals, train stops and rolling stock are placed by place / build_plan (items 4 and
+--     P: rail pieces and rolling stock use create_entity like any entity; rails.lua only
+--     computes snapping). Reads (scripts/trains.lua: trains.read, ap_trains, the train_stuck
+--     alert) write nothing; trains.lua's `train_manager.get_trains` / `get_train_stops` and
+--     train fields are reads.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -284,6 +296,8 @@
 --     queue and writes only mod storage (storage.craft_watch).
 -- ==============================================================================
 
+local rails = require("scripts.rails")
+
 local honesty = {}
 
 local function prototype_of(entity_name)
@@ -340,6 +354,14 @@ function honesty.snap(entity_name, position, direction)
   local proto = prototype_of(entity_name)
   if proto == nil then return nil end
   direction = direction or defines.direction.north
+  -- rails stand on their own 2-tile grid, rolling stock wherever a rail is (rails.lua)
+  if rails.is_rail(entity_name) then
+    local pos = rails.snap(entity_name, position, direction)
+    if pos ~= nil then return pos, rails.box(entity_name, pos) end
+  elseif rails.is_stock(entity_name) then
+    local pos = {x = position.x, y = position.y}
+    return pos, rails.box(entity_name, pos)
+  end
   local w, h = proto.tile_width, proto.tile_height
   if sideways(direction) then w, h = h, w end
   local pos = {x = snap_axis(position.x, w), y = snap_axis(position.y, h)}
@@ -367,6 +389,7 @@ end
 -- player steps aside first. place_line walks aside when this is true; it never moves the
 -- character any other way. Returns true / false (false for an unknown entity).
 function honesty.in_the_way(ctl, entity_name, position, direction)
+  if rails.is_rail(entity_name) or rails.is_stock(entity_name) then return false end
   local _, box = honesty.snap(entity_name, position, direction)
   if box == nil then return false end
   local cb = ctl.prototype.collision_box

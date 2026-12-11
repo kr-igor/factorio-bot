@@ -48,7 +48,7 @@ from autopilot import attacks, drops, lessons, perf, protocol, rebuild, shaping,
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
-from autopilot.planning import flow, geometry, plans, rates, route, validate
+from autopilot.planning import flow, geometry, plans, rail, rates, route, validate
 from autopilot.planning import script as plan_script
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
@@ -62,10 +62,11 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
                 "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "configure", "set_research", "wait", "continue_command", "cancel",
+                "set_train_stop", "set_schedule",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks", "efficiency", "network")
+                     "supply", "bottlenecks", "efficiency", "network", "trains")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -82,8 +83,8 @@ DECIDE_OPTIONS_MAX = 8
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
-                  "plan_footprint", "plan_check", "plan_rates", "route", "plan_save", "plan_show",
-                  "plan_list", "plan_delete", "plan_bill", "rebuild_list", "rebuild_plan")
+                  "plan_footprint", "plan_check", "plan_rates", "route", "rail_line", "plan_save",
+                  "plan_show", "plan_list", "plan_delete", "plan_bill", "rebuild_list", "rebuild_plan")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -113,6 +114,16 @@ MAX_NOTES_BYTES = 16384  # the notebook, as UTF-8
 MAX_TRANSFER_COUNT = 1000000
 TAKE_INVENTORIES = ("output", "fuel", "input", "chest", "ammo", "any")
 DIRECTIONS = ("north", "east", "south", "west")
+# Rails, rail signals and rolling stock take all 16 (the mod refuses the in-between ones for
+# anything else, naming the entity).
+DIRECTIONS16 = rail.NAMES
+TRAIN_FILTER_LIMIT = 1_000_000
+MAX_SCHEDULE_RECORDS = 40
+MAX_WAIT_CONDITIONS = 10
+WAIT_PLAIN = ("full", "empty", "passenger_present", "passenger_not_present", "robots_inactive",
+              "fuel_full")
+WAIT_TIMED = ("time", "inactivity")
+WAIT_COMPARATORS = ("<", ">", "=", ">=", "<=", "!=")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
 MAX_WAIT_TICKS = 36000  # the mod's cap: 10 game minutes
@@ -163,7 +174,7 @@ RESULT_KEYS = ("status", "reason", "report", "events", "tick")
 # events attached to it); the tools that return a whole plan (up to 300 entries) get more.
 RESULT_LIMIT = 12000
 PLAN_RESULT_LIMIT = 48000
-PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "plan_show")
+PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "rail_line", "plan_show")
 
 # The script tools (plan_script Task 5): Claude's layout code, run in the sandbox
 # (planning/script.py). Planning tools: no game time passes.
@@ -330,9 +341,10 @@ def _plan_entity(i: int, e: Any, keys: tuple[str, ...] = PLAN_ENTITY_KEYS) -> di
             raise ArgError("bad_args", f"{where}: {k} must be a finite number, got {e.get(k)!r}")
         out[k] = e[k]
     if _given(e, "direction"):
-        if e["direction"] not in DIRECTIONS:
+        if e["direction"] not in DIRECTIONS16:
             raise ArgError("bad_args", f"{where}: direction must be one of "
-                           f"{', '.join(DIRECTIONS)}, got {e['direction']!r}")
+                           f"{', '.join(DIRECTIONS)} (rails, rail signals and rolling stock: any "
+                           f"of the 16), got {e['direction']!r}")
         out["direction"] = e["direction"]
     if _given(e, "item"):
         if not isinstance(e["item"], str) or not PROTOTYPE_NAME_RE.match(e["item"]):
@@ -586,6 +598,8 @@ class FactorioServer(MCPServer):
             "set_filters": self._set_filters, "set_splitter": self._set_splitter,
             "set_requests": self._set_requests, "insert_modules": self._insert_modules,
             "remove_modules": self._remove_modules,
+            "set_train_stop": self._set_train_stop, "set_schedule": self._set_schedule,
+            "trains": self._trains,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -604,7 +618,7 @@ class FactorioServer(MCPServer):
             "where": self._where, "plan_transform": self._plan_transform,
             "plan_tile": self._plan_tile, "plan_footprint": self._plan_footprint,
             "plan_check": self._plan_check, "plan_rates": self._plan_rates,
-            "route": self._route, "plan_save": self._plan_save, "plan_show": self._plan_show,
+            "route": self._route, "rail_line": self._rail_line, "plan_save": self._plan_save, "plan_show": self._plan_show,
             "plan_list": self._plan_list, "plan_delete": self._plan_delete,
             "plan_bill": self._plan_bill, "rebuild_list": self._rebuild_list,
             "rebuild_plan": self._rebuild_plan,
@@ -917,9 +931,10 @@ class FactorioServer(MCPServer):
         game_args: dict[str, Any] = {"item": item, "x": x, "y": y}
         if _given(args, "direction"):
             direction = args["direction"]
-            if direction not in DIRECTIONS:
-                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
-                               f"got {direction!r}")
+            if direction not in DIRECTIONS16:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)} "
+                               f"(rails, rail signals and rolling stock: any of the 16, e.g. "
+                               f"northeast), got {direction!r}")
             game_args["direction"] = direction
         if _given(args, "entity"):
             entity = args["entity"]
@@ -1180,6 +1195,121 @@ class FactorioServer(MCPServer):
             game_args["count"] = count
         return self._action_result(await self.game.run_command(
             protocol.REMOVE_MODULES, game_args, **self._wait_kwargs()))
+
+    async def _set_train_stop(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if _given(args, "name"):
+            name = args["name"]
+            if not isinstance(name, str) or not 1 <= len(name) <= 200:
+                raise ArgError("bad_args", "name must be a text of 1 to 200 characters")
+            game_args["name"] = name
+        if _given(args, "limit"):
+            limit = args["limit"]
+            if not _is_int(limit) or not -1 <= limit <= TRAIN_FILTER_LIMIT:
+                raise ArgError("bad_args", f"limit must be an integer from 0 (-1 = no limit), got "
+                               f"{limit!r}")
+            game_args["limit"] = limit
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give name and / or limit")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_TRAIN_STOP, game_args, **self._wait_kwargs()))
+
+    @staticmethod
+    def _wait_condition(where: str, w: Any) -> dict[str, Any]:
+        if not isinstance(w, dict):
+            raise ArgError("bad_args", f"{where} must be {{type, ...}}, got {w!r}")
+        kind = w.get("type")
+        allowed = {"type", "compare"}
+        out: dict[str, Any] = {"type": kind}
+        if kind in WAIT_PLAIN:
+            pass
+        elif kind in WAIT_TIMED:
+            allowed.add("seconds")
+            sec = w.get("seconds")
+            if not _is_number(sec) or not 0 <= sec <= 86400:
+                raise ArgError("bad_args", f"{where}: {kind} needs seconds (0 to 86400), got "
+                               f"{sec!r}")
+            out["seconds"] = sec
+        elif kind in ("item_count", "fluid_count"):
+            key = "item" if kind == "item_count" else "fluid"
+            allowed |= {key, "comparator", "count"}
+            out[key] = _item_name(w.get(key), f"{where}.{key}")
+            cmp = w.get("comparator", ">=")
+            if cmp not in WAIT_COMPARATORS:
+                raise ArgError("bad_args", f"{where}: comparator must be one of "
+                               f"{' '.join(WAIT_COMPARATORS)}, got {cmp!r}")
+            out["comparator"] = cmp
+            count = w.get("count")
+            if not _is_int(count) or not 0 <= count <= 2_000_000_000:
+                raise ArgError("bad_args", f"{where}: count must be a whole number from 0, got "
+                               f"{count!r}")
+            out["count"] = count
+        else:
+            raise ArgError("bad_args", f"{where}: type must be time, inactivity, full, empty, "
+                           f"item_count, fluid_count, passenger_present, passenger_not_present, "
+                           f"robots_inactive or fuel_full, got {kind!r}")
+        extra = sorted(set(w) - allowed)
+        if extra:
+            raise ArgError("bad_args", f"{where}: unknown key(s) {', '.join(extra)} for {kind}")
+        if _given(w, "compare"):
+            if w["compare"] not in ("and", "or"):
+                raise ArgError("bad_args", f"{where}: compare must be and or or, got "
+                               f"{w['compare']!r}")
+            out["compare"] = w["compare"]
+        return out
+
+    async def _set_schedule(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        recs = args.get("records")
+        if not isinstance(recs, list) or len(recs) > MAX_SCHEDULE_RECORDS:
+            raise ArgError("bad_args", f"records must be a list of 0 to {MAX_SCHEDULE_RECORDS} "
+                           "{station, wait?} ([] clears the schedule)")
+        out = []
+        for i, r in enumerate(recs, 1):
+            where = f"records[{i}]"
+            if not isinstance(r, dict) or set(r) - {"station", "wait"}:
+                raise ArgError("bad_args", f"{where} must be {{station, wait?}}, got {r!r}"[:300])
+            station = r.get("station")
+            if not isinstance(station, str) or not 1 <= len(station) <= 200:
+                raise ArgError("bad_args", f"{where}: station must be a stop's name (1 to 200 "
+                               "characters)")
+            rec: dict[str, Any] = {"station": station}
+            if _given(r, "wait"):
+                waits = r["wait"]
+                if not isinstance(waits, list) or len(waits) > MAX_WAIT_CONDITIONS:
+                    raise ArgError("bad_args", f"{where}.wait must be a list of at most "
+                                   f"{MAX_WAIT_CONDITIONS} conditions")
+                rec["wait"] = [self._wait_condition(f"{where}.wait[{j}]", w)
+                               for j, w in enumerate(waits, 1)]
+            out.append(rec)
+        game_args["records"] = out
+        if _given(args, "mode"):
+            if args["mode"] not in ("automatic", "manual"):
+                raise ArgError("bad_args", f"mode must be automatic or manual, got "
+                               f"{args['mode']!r}")
+            game_args["mode"] = args["mode"]
+        if _given(args, "go_to"):
+            go_to = args["go_to"]
+            if not _is_int(go_to) or not 1 <= go_to <= max(len(out), 1):
+                raise ArgError("bad_args", f"go_to must be a record number from 1 to {len(out)}, "
+                               f"got {go_to!r}")
+            game_args["go_to"] = go_to
+        return self._action_result(await self.game.run_command(
+            protocol.SET_SCHEDULE, game_args, **self._wait_kwargs()))
+
+    async def _trains(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        for key in ("id", "unit_number", "limit"):
+            if _given(args, key):
+                if not _is_int(args[key]) or args[key] < 1:
+                    raise ArgError("bad_args", f"{key} must be a positive integer, got "
+                                   f"{args[key]!r}")
+                game_args[key] = args[key]
+        if _given(args, "station"):
+            if not isinstance(args["station"], str) or not args["station"]:
+                raise ArgError("bad_args", "station must be a stop's name")
+            game_args["station"] = args["station"]
+        return self._ok(await self.game.trains(game_args))
 
     async def _take(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -1527,9 +1657,10 @@ class FactorioServer(MCPServer):
                            f"\"electric-mining-drill\", got {name!r}")
         game_args: dict[str, Any] = {"name": name}
         if _given(args, "direction"):
-            if args["direction"] not in DIRECTIONS:
-                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
-                               f"got {args['direction']!r}")
+            if args["direction"] not in DIRECTIONS16:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)} "
+                               f"(rails, rail signals and rolling stock: any of the 16), got "
+                               f"{args['direction']!r}")
             game_args["direction"] = args["direction"]
         pos = args.get("positions")
         if not isinstance(pos, list) or not 1 <= len(pos) <= MAX_CAN_PLACE:
@@ -2480,6 +2611,42 @@ class FactorioServer(MCPServer):
                 check[f"{key}_listed"] = len(check[key])
         return {"status": "ok", **result}
 
+    async def _rail_line(self, args: dict) -> dict:
+        ends = {}
+        for key in ("start", "goal"):
+            p = args.get(key)
+            if not isinstance(p, dict) or set(p) - {"x", "y", "direction"} or \
+                    not _is_number(p.get("x")) or not _is_number(p.get("y")):
+                raise ArgError("bad_args", f"{key} must be {{x, y, direction}} (numbers; "
+                               f"direction one of the 16 names, e.g. east, southeast), got {p!r}")
+            if _given(p, "direction") and p["direction"] not in DIRECTIONS16:
+                raise ArgError("bad_args", f"{key}.direction must be one of "
+                               f"{', '.join(DIRECTIONS16)}, got {p['direction']!r}")
+            ends[key] = p
+        if not _given(ends["start"], "direction"):
+            raise ArgError("bad_args", "start.direction is required (the way the track heads)")
+        margin = rail.MARGIN
+        box = {"x1": math.floor(min(ends["start"]["x"], ends["goal"]["x"])) - margin,
+               "y1": math.floor(min(ends["start"]["y"], ends["goal"]["y"])) - margin,
+               "x2": math.floor(max(ends["start"]["x"], ends["goal"]["x"])) + margin + 1,
+               "y2": math.floor(max(ends["start"]["y"], ends["goal"]["y"])) + margin + 1}
+        if box["x2"] - box["x1"] > MAX_CHECK_SIDE or box["y2"] - box["y1"] > MAX_CHECK_SIDE:
+            raise ArgError("bad_args", f"start and goal are too far apart to lay at once (the "
+                           f"ground is read for at most {MAX_CHECK_SIDE} tiles per side, "
+                           f"{margin} around them): lay it in parts; each result's end is where "
+                           "the next part starts")
+        gd = await self.gamedata()
+        world = await self.game.tiles(box["x1"], box["y1"], box["x2"], box["y2"])
+        try:
+            result = rail.rail_line(gd, ends["start"], ends["goal"], world=world, margin=margin)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        if "error" in result:
+            return {"status": "error", "reason": result.pop("error"), **result}
+        if world.get("truncated"):
+            result["world_truncated"] = True
+        return {"status": "ok", **result}
+
     # -------------------------------------------------------------- the script tools
     # Claude's layout code (plan_script). The code is data here: it is parsed by the AST gate
     # (planning/sandbox/gate.py) and run only by planning/script.run, in the sandbox child.
@@ -3250,9 +3417,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="north (default), east, south or west: where it faces (a drill drops "
                         "its ore on that side; a belt moves items that way; an inserter picks "
                         "up on that side and drops on the opposite one). data gives each "
-                        "direction's drop_offset / pickup_offset.")] = None,
+                        "direction's drop_offset / pickup_offset. Rails, rail signals and "
+                        "locomotives / wagons take any of the 16 names (northeast, "
+                        "eastnortheast, ...).")] = None,
         entity: Annotated[str | None, Field(
-            description="Only for an item that places more than one entity.")] = None,
+            description="Only for an item that places more than one entity (the item rail "
+                        "places straight-rail, curved-rail-a, curved-rail-b and "
+                        "half-diagonal-rail).")] = None,
         type: Annotated[str | None, Field(
             description="Underground belts only: input or output, which end of a pair this is "
                         "(direction is the way items travel for both ends).")] = None,
@@ -3265,7 +3436,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         or rock; water; a drill not on ore). Placing a belt over a belt turns it. Placing an
         assembling-machine-2 over an assembling-machine-1, or an inserter over a burner-inserter,
         upgrades it in place (report.replaced): the recipe and the machine's contents stay, the
-        old building (and a burner-inserter's fuel) comes back to your inventory."""
+        old building (and a burner-inserter's fuel) comes back to your inventory. Rail pieces
+        stand on a 2-tile grid (rail_line plans them). A train stop stands beside a rail on
+        the right of the way trains run through it (direction: that way; for east, 2 tiles
+        south of the rail's centre). A rail signal stands beside a rail (measured: direction east
+        on the north side of an east-west rail, west on the south side). A locomotive, cargo-wagon
+        or fluid-wagon is placed on a rail at its centre; wagons 7 tiles apart (centre to centre)
+        on one rail couple into one train; report.entity.orientation is the way it faces."""
         args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
                 "entity": entity, "type": type}
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
@@ -3568,6 +3745,43 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"unit_number": unit_number, "module": module, "count": count, "why": why}
         return dumps(await server.dispatch("remove_modules", {k: v for k, v in args.items()
                                                               if v is not None}))
+
+    async def set_train_stop(
+        unit_number: Annotated[int, Field(description="The train stop's unit_number.")],
+        why: Why,
+        name: Annotated[str | None, Field(
+            description="The stop's name, as a schedule's station names it.")] = None,
+        limit: Annotated[int | None, Field(
+            description="The train limit: trains allowed to head for it at once (0 or more; "
+                        "-1 = no limit).")] = None,
+    ) -> str:
+        """Set a train stop's name and / or train limit, as clicks in its window: instant, within reach (10 tiles to the edge). finished: report.stop {name, limit, trains}. blocked (nothing changed): out_of_reach. bad_args: not a train stop."""
+        args = {"unit_number": unit_number, "name": name, "limit": limit, "why": why}
+        return dumps(await server.dispatch("set_train_stop", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
+    async def set_schedule(
+        unit_number: Annotated[int, Field(description="A locomotive's unit_number.")],
+        records: Annotated[list[dict], Field(
+            description="[{station, wait?: [{type, ...}]}], replacing the whole schedule ([] "
+                        "clears it). station is a stop's name. wait conditions (joined with "
+                        "compare: and | or, default and): time {seconds}, inactivity {seconds}, "
+                        "full, empty, passenger_present, passenger_not_present, "
+                        "robots_inactive, fuel_full, item_count {item, comparator?, count}, "
+                        "fluid_count {fluid, comparator?, count}; comparator < > = >= <= != "
+                        "(default >=). No wait: the train goes on at once.")],
+        why: Why,
+        mode: Annotated[str | None, Field(
+            description="automatic (default when there are records) or manual: the train's "
+                        "manual / automatic switch.")] = None,
+        go_to: Annotated[int | None, Field(
+            description="The record number (1-based) the train heads for first.")] = None,
+    ) -> str:
+        """Set the schedule of a locomotive's train as in the train's window, and put it in automatic mode: instant, within reach. Fuel goes into the locomotive with insert. finished: report.train {id, state, manual, schedule}, report.unknown_stations (names no stop of yours has). blocked (nothing changed): out_of_reach. bad_args: not a locomotive, a bad record or wait condition."""
+        args = {"unit_number": unit_number, "records": records, "mode": mode, "go_to": go_to,
+                "why": why}
+        return dumps(await server.dispatch("set_schedule", {k: v for k, v in args.items()
+                                                            if v is not None}))
 
     async def take(
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
@@ -3908,6 +4122,21 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "seconds": seconds}
         return dumps(await server.dispatch("efficiency", {k: v for k, v in args.items()
                                                           if v is not None}))
+
+    async def trains(
+        id: Annotated[int | None, Field(description="Only this train (its id).")] = None,
+        unit_number: Annotated[int | None, Field(
+            description="Only the train this locomotive or wagon is in.")] = None,
+        station: Annotated[str | None, Field(
+            description="Only trains whose schedule names this stop, and the stops of that "
+                        "name.")] = None,
+        limit: Annotated[int | None, Field(description="Trains listed (default and most 40; "
+                                                       "those in trouble first).")] = None,
+    ) -> str:
+        """Your trains and train stops; no game time passes. Per train: id, state (on_the_path, wait_station, wait_signal, arrive_signal, arrive_station, no_path, no_schedule, manual_control, manual_control_stop, destination_full), manual, station (where it stands), destination, speed (tiles per second), position, locomotives (unit_numbers), carriages, cargo {items, fluids}, fuel, schedule {current, records [{station, wait}]}, stuck (no_path / not_moving when it is). Per stop: unit_number, name, position, direction, limit (absent = none), trains (stopped and on their way), stopped (train id), connected (to a rail). Also train_count, stop_count and states (counts). Game event train_stuck comes by itself."""
+        args = {"id": id, "unit_number": unit_number, "station": station, "limit": limit}
+        return dumps(await server.dispatch("trains", {k: v for k, v in args.items()
+                                                      if v is not None}))
 
     async def pollution(
         radius: Annotated[int | None, Field(
@@ -4317,6 +4546,21 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("route", {k: v for k, v in args.items()
                                                      if v is not None}))
 
+    async def rail_line(
+        start: Annotated[dict[str, Any], Field(
+            description="{x, y, direction}: where the track starts and the way it heads "
+                        "(one of the 16 names: north, northnortheast, northeast, ... east). "
+                        "x, y snap to the nearest rail end for that heading; the result says "
+                        "where.")],
+        goal: Annotated[dict[str, Any], Field(
+            description="{x, y, direction?}: where the track ends and the way it heads on "
+                        "from there (default: start's direction).")],
+    ) -> str:
+        """A rail between two points you choose, as a plan for build_plan: straight-rail, curved-rail-a / -b and half-diagonal-rail pieces in the game's own geometry, so every piece connects to the next. No game time passes, nothing is built. Reads the ground your map shows: never through water, cliffs, buildings or uncharted ground; trees and rocks cost extra and are listed (mine them first). Returns plan {entities}, items {rail: n}, length, pieces, curves, start and end ({x, y, direction}: lay the next part from end), obstacles, note (more pieces than one build_plan call takes). No route: error no_route with blocked. Two parallel tracks are two calls. The points are yours; it returns only the rail between them."""
+        args = {"start": start, "goal": goal}
+        return dumps(await server.dispatch("rail_line", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
     async def plan_save(
         name: Annotated[str, Field(description="1 to 64 lowercase letters, digits, - and _; "
                                                "replaces a plan of that name.")],
@@ -4414,14 +4658,15 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            supply, bottlenecks, efficiency, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
-            plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
+            supply, bottlenecks, efficiency, trains, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
+            plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
             pickup, pickup_many,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
+            set_train_stop, set_schedule,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 

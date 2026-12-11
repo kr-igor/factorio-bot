@@ -48,9 +48,14 @@ local events = require("scripts.events")
 
 local place = {interrupt_on = {}}
 
+local rails = require("scripts.rails")
+
 local DIRECTIONS = {"north", "east", "south", "west"}
 
-local function direction_of(name)
+-- A direction name's value: the four compass directions for most entities; rails, rail signals and
+-- rolling stock take all sixteen (rails.lua).
+local function direction_of(name, sixteen)
+  if sixteen then return rails.direction_value(name) end
   for _, d in ipairs(DIRECTIONS) do
     if d == name then return defines.direction[d] end
   end
@@ -58,10 +63,7 @@ local function direction_of(name)
 end
 
 local function direction_name(v)
-  for _, d in ipairs(DIRECTIONS) do
-    if defines.direction[d] == v then return d end
-  end
-  return v
+  return rails.direction_name(v)
 end
 
 local function lookup(kind, name)
@@ -91,13 +93,6 @@ local function parse(args)
     return nil, "type must be input or output (an underground belt's end), got " ..
                 tostring(args.type)
   end
-  local direction = defines.direction.north
-  if args.direction ~= nil then
-    direction = type(args.direction) == "string" and direction_of(args.direction) or nil
-    if direction == nil then
-      return nil, "direction must be north, east, south or west, got " .. tostring(args.direction)
-    end
-  end
   local item_proto = lookup("item", item)
   if item_proto == nil then return nil, "unknown item " .. item end
   local result = item_proto.place_result
@@ -117,12 +112,30 @@ local function parse(args)
       return nil, "type (input / output) is for underground belts, not " .. entity
     end
   end
-  return item, entity, direction
+  local sixteen = rails.takes_sixteen(entity)
+  local direction = defines.direction.north
+  if args.direction ~= nil then
+    direction = type(args.direction) == "string" and direction_of(args.direction, sixteen) or nil
+    if direction == nil then
+      return nil, "direction must be " .. (sixteen and "one of the 16 names (north, "
+                  .. "northnortheast, northeast, ... northnorthwest)" or "north, east, south or "
+                  .. "west") .. ", got " .. tostring(args.direction)
+    end
+  end
+  return item, entity, direction, entity ~= result.name
 end
 
 local function brief(e)
+  local facing, orientation = direction_name(e.direction), nil
+  if rails.is_stock(e.name) then
+    -- rolling stock has an orientation (0-1), not a direction: the way it faces on its rail
+    local ok, o = pcall(function() return e.orientation end)
+    if ok and type(o) == "number" then
+      facing, orientation = direction_name(math.floor(o * 16 + 0.5) % 16), o
+    end
+  end
   local out = {name = e.name, position = {x = e.position.x, y = e.position.y},
-               direction = direction_name(e.direction), unit_number = e.unit_number}
+               direction = facing, unit_number = e.unit_number, orientation = orientation}
   if e.type == "underground-belt" then
     local ok, t = pcall(function() return e.belt_to_ground_type end)
     if ok then out.type = t end
@@ -336,7 +349,7 @@ end
 -- then, so an interrupt in between leaves the cursor and inventory as they were. The fallback
 -- (create_entity works while paused) builds here, at once, with ticks 0.
 function place.start(ctx, args)
-  local item, name, direction = parse(args)
+  local item, name, direction, other = parse(args)
   if item == nil then return {error = "bad_args", detail = name} end
   local slot = ctx.slot
   slot.report = {item = item}
@@ -348,6 +361,12 @@ function place.start(ctx, args)
   slot.path_refusal = player_path_refusal(ctx)
   if slot.path_refusal == nil and args.type ~= nil then
     slot.path_refusal = "an underground belt's input / output can't be chosen from the cursor"
+  end
+  if slot.path_refusal == nil and other then
+    slot.path_refusal = "the cursor builds the item's own entity, not " .. name
+  end
+  if slot.path_refusal == nil and rails.is_rail(name) then
+    slot.path_refusal = "a rail piece is built one at a time, as the rail planner's item places it"
   end
   if slot.path_refusal == nil then
     slot.pending = true
