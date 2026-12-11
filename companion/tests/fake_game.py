@@ -1207,6 +1207,14 @@ class FakeGame:
             out[sec] = list(snap[sec].values()) if sec in sections else {}
         return out
 
+    def _cmd_speed(self, args: dict) -> dict:
+        """ap_speed: game.speed, 0.25..4."""
+        sp = args.get("speed")
+        if not isinstance(sp, (int, float)) or not 0.25 <= sp <= 4:
+            raise _BadArgs("speed must be a number from 0.25 to 4")
+        before, self.speed = getattr(self, "speed", 1), sp
+        return {"before": before, "speed": sp, "tick": self.tick}
+
     def _cmd_save(self, args: dict) -> dict:
         """ap_save: the name kept in `saves` (no file); the mod's refusals."""
         name = args.get("name")

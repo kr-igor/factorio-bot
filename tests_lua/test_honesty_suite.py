@@ -829,9 +829,13 @@ def test_ap_speed_sets_the_game_speed_and_nothing_else(rt):
 
 
 def test_ap_speed_is_not_a_claude_tool():
-    """The controller's command only: no MCP tool of the companion sends it."""
+    """The controller's command only: no MCP tool of the companion sends it. The daemon may set
+    the player's chosen AUTOPILOT_GAME_SPEED at a run start (game.set_speed); the tools never."""
     src = (MOD_ROOT.parent.parent / "companion" / "src" / "autopilot")
-    assert not any("ap_speed" in f.read_text() for f in src.rglob("*.py"))
+    tools = (src / "tools.py").read_text()
+    assert "set_speed" not in tools and "protocol.SPEED" not in tools and "ap_speed" not in tools
+    callers = [f.name for f in src.rglob("*.py") if ".set_speed(" in f.read_text()]
+    assert callers == ["daemon.py"]
 
 
 # ====================================================================== facts for design

@@ -388,6 +388,10 @@ class GameClient:
         out["parts"] = parts
         return out
 
+    async def set_speed(self, speed: float) -> dict:
+        """game.speed through ap_speed (0.25..4): {before, speed, tick}."""
+        return await self._call(protocol.SPEED, {"speed": speed})
+
     async def save(self, name: str) -> dict:
         """game.server_save(name) through ap_save: {saved, tick, paused}. The name must start with
         protocol.SAVE_PREFIX (checked here too, before any RCON traffic); the mod refuses other

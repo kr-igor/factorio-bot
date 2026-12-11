@@ -31,6 +31,7 @@ FINISHED = "finished"
 SUPPLY = "supply"
 BOTTLENECKS = "bottlenecks"
 SAVE = "save"
+SPEED = "speed"  # the game speed the companion sets at a run start (never a Claude tool)
 DUMP = "dump"
 MAP = "map"
 GOAL = "goal"  # the panel's goal line (display only)
@@ -40,7 +41,7 @@ ORE_TILES = "ore_tiles"  # one resource's tiles in an area, as run-length rows
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
             SUPPLY, BOTTLENECKS,
-            SAVE, DUMP, MAP, GOAL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES)
+            SAVE, SPEED, DUMP, MAP, GOAL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
 

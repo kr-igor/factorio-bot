@@ -527,7 +527,8 @@ class Daemon:
                 "start_tick": setup.get("tick", tick),
                 "checkpoint_game_min": self.settings.checkpoint_game_min,
                 "checkpoint_techs": list(self.settings.checkpoint_techs),
-                "pause_while_thinking": pause}
+                "pause_while_thinking": pause,
+                "game_speed": self.settings.game_speed}
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
@@ -536,6 +537,13 @@ class Daemon:
             log.error("ap_start failed for run %s: %s", run_id, e)
             run.timeline.record("run_end", reason="start_failed", error=str(e), session_id=None)
             return
+        if self.settings.game_speed is not None:
+            try:
+                sp = await self.game.set_speed(self.settings.game_speed)
+                log.info("run %s: game speed %s (was %s)", run.dir_name, sp.get("speed"),
+                         sp.get("before"))
+            except (GameError, RconUnavailable) as e:
+                log.error("ap_speed failed for run %s: %s", run.dir_name, e)
         active = ActiveRun(run)
         self.active = active
         await self._launch(active, resume_session=None, tick=setup.get("tick", tick))

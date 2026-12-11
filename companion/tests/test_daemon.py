@@ -342,3 +342,22 @@ async def test_last_ended_of_another_run_is_still_run_lost(daemon, fake_game, fa
     fake_game.last_ended = {"run_id": "run-other", "reason": "x", "tick": 1}
     await daemon.step()
     assert ends(Run.open(dsettings.runs_dir, "run-1"))[-1]["reason"] == "run_lost"
+
+
+async def test_a_game_speed_setting_is_applied_at_the_run_start(daemon, fake_game, fake_claude,
+                                                                 dsettings):
+    dsettings.game_speed = 3.0
+    fake_claude.set(steps=[{"sleep": 30}])
+    fake_game.press_take_over("chop a tree")
+    await daemon.step()
+    await step_until(daemon, lambda: fake_claude.launches())
+    assert fake_game.speed == 3.0
+
+
+def test_game_speed_setting_bounds():
+    import pytest
+    from autopilot.config import Settings
+    assert Settings.from_env({"AUTOPILOT_GAME_SPEED": "2"}).game_speed == 2.0
+    assert Settings.from_env({}).game_speed is None
+    with pytest.raises(ValueError):
+        Settings.from_env({"AUTOPILOT_GAME_SPEED": "10"})

@@ -85,6 +85,17 @@ def _flag(env: Mapping[str, str], key: str, default: bool) -> bool:
     raise ValueError(f"{key} must be 0 or 1, got {env[key]!r}")
 
 
+def _game_speed(env: Mapping[str, str]) -> float | None:
+    """AUTOPILOT_GAME_SPEED: unset or empty leaves the game's speed alone; else 0.25..4."""
+    raw = env.get("AUTOPILOT_GAME_SPEED", "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if not 0.25 <= value <= 4:
+        raise ValueError(f"AUTOPILOT_GAME_SPEED must be from 0.25 to 4, got {raw}")
+    return value
+
+
 def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
     """A float setting: unset or empty is the default; negative is an error."""
     raw = env.get(key, "").strip()
@@ -161,6 +172,7 @@ class Settings:
     # off; AUTOPILOT_WIKI_LOOKUPS), and where fetched pages are kept for 7 days (None: a shared
     # wiki-cache directory under the data directory).
     wiki_lookups: int = 30
+    game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is
     wiki_cache_dir: Path | None = None
 
     def __post_init__(self) -> None:
@@ -204,6 +216,7 @@ class Settings:
             "continues": int(_non_negative(env, "AUTOPILOT_CONTINUES", 20)),
             "fresh_sessions": int(_non_negative(env, "AUTOPILOT_FRESH_SESSIONS", 3)),
             "wiki_lookups": int(_non_negative(env, "AUTOPILOT_WIKI_LOOKUPS", 30)),
+            "game_speed": _game_speed(env),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:
