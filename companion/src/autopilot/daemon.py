@@ -528,7 +528,7 @@ class Daemon:
                 "checkpoint_game_min": self.settings.checkpoint_game_min,
                 "checkpoint_techs": list(self.settings.checkpoint_techs),
                 "pause_while_thinking": pause,
-                "game_speed": self.settings.game_speed}
+                "set_game_speed": self.settings.game_speed}
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
