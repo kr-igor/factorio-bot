@@ -21,6 +21,9 @@
 --                          nearest = {name, position, unit_number}}. Once per change in band: when
 --                          the nearest band gets closer, or more spawners are touched; after the
 --                          cloud recedes, again.
+--   defences_low          turrets of any kind (ammo, fluid, electric, artillery) empty or low on
+--                          supply, grouped by place and kind (defences.lua): {count, empty,
+--                          groups = [{place, count, empty, kind, worst, needs}]}.
 --
 -- Cost: nothing is read in on_tick except small slices. on_chunk_charted queues the chunk (once
 -- per RESCAN_TICKS); SCAN_PER_TICK queued chunks are read per tick (one find_entities_filtered for
@@ -35,6 +38,7 @@ local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
 local events = require("scripts.events")
 local supply = require("scripts.supply")
+local defences = require("scripts.defences")
 
 local watch = {}
 
@@ -445,6 +449,7 @@ function watch.on_tick()
   end
   d.supply = d.supply or supply.new_state()
   supply.tick(d.supply, force, surface, events.push)
+  defences.check(d, force, surface, events.push)
   if d.pass then
     step_pass(d, force, surface)
   elseif t % watch.POLLUTION_TICKS == 0 then

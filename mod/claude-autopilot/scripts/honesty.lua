@@ -109,7 +109,9 @@
 --     flow_last_tick (power_low) and the enemy spawners' chunk pollution
 --     (pollution_at_spawner)); it changes nothing. So does watch.lua (resources_charted,
 --     enemies_charted, pollution_near_spawners: on_chunk_charted, on_biter_base_built,
---     on_entity_died, and find_entities_filtered / get_pollution reads of charted chunks).
+--     on_entity_died, and find_entities_filtered / get_pollution reads of charted chunks). So does defences.lua
+--     (defences_low: find_entities_filtered of the force's turrets, their ammo inventory, fluidbox
+--     and energy buffer).
 -- 13. actions/place_line.lua writes nothing itself: it runs walk.lua's steps (item 1: the
 --     character walks at walking speed along a path the game finds, never teleported) until the
 --     next tile is within build reach and the character is not standing on it (in_the_way below),

@@ -11,7 +11,8 @@
 --                      create_entity{raise_built}) are muted: the action's report already names
 --                      the entity, so they would only repeat it. What is left is someone else
 --                      building for the force (another player, another mod).
---   destroyed          on_entity_died: {name, unit_number, position, cause?} for the force's
+--   destroyed          on_entity_died: {name, unit_number, position, cause?, direction?, recipe?,
+--                      belt_type?} (what a rebuild needs, read before the entity is gone) for the force's
 --                      buildings (not trees, rocks, ore, items on the ground, ghosts, corpses, nor
 --                      the run's character, whose death the runner reports as an interrupt).
 --   alert              player.get_alerts{} read when the events are read, only when the run has
@@ -157,8 +158,22 @@ function events.on_entity_died(ev)
     local a = data().attacks
     a.lost = a.lost + 1
   end
+  -- what a rebuild needs, read before the entity is gone: its facing (north / east / south /
+  -- west, where it has one), a crafting machine's recipe, an underground belt's end
+  local direction, recipe, belt_type = nil, nil, nil
+  local okd, dv = pcall(function() return e.direction end)
+  if okd and dv ~= nil then
+    for _, n in ipairs({"north", "east", "south", "west"}) do
+      if defines.direction[n] == dv then direction = n end
+    end
+  end
+  local okr, r = pcall(function() return e.get_recipe and e.get_recipe() end)
+  if okr and r then recipe = r.name end
+  local okb, bt = pcall(function() return e.belt_to_ground_type end)
+  if okb and (bt == "input" or bt == "output") then belt_type = bt end
   push({event = "destroyed", name = e.name, unit_number = e.unit_number,
-        position = pos_of(e.position), cause = cause})
+        position = pos_of(e.position), cause = cause, direction = direction, recipe = recipe,
+        belt_type = belt_type})
 end
 
 -- Whether `other` (a LuaForce, or nil) is an enemy of `force`.
