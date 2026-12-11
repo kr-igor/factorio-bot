@@ -1161,10 +1161,29 @@ class FactorioServer(MCPServer):
                 hour = await self.game.production({"items": drops.PACKS, "seconds": 3600})
                 self._drops.update(tick, one.get("items") or {}, ten.get("items") or {},
                                    hour.get("items") or {})
+                await self._trace_drops()
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS
         return self._drops.notice()
+
+    async def _trace_drops(self) -> None:
+        """For the first dropped packs: supply over the pack recipe's item ingredients
+        (force-wide), its upstream trace kept as the drop's `cause`."""
+        gd = None
+        for d in self._drops.current[:drops.MAX_TRACED]:
+            try:
+                gd = gd or await self.gamedata()
+                recipe = gd.recipe_for(d["item"])
+                items = [a.name for a in (recipe.ingredients if recipe else ())
+                         if a.type == "item"][:SUPPLY_ITEMS]
+                if not items:
+                    continue
+                c = drops.cause((await self.game.supply({"items": items})).get("trace"))
+                if c:
+                    d["cause"] = c
+            except (GameError, RconUnavailable, ValueError, KeyError) as e:
+                log.debug("production_drop trace for %s failed: %s", d.get("item"), e)
 
     async def _production(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}

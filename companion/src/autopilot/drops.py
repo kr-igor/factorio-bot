@@ -15,7 +15,27 @@ CHECK_TICKS = 3600      # one game minute between checks
 MIN_BEFORE = 6.0        # per minute over the last ten minutes: below this, too small to judge
 DROP_RATIO = 0.5        # the last minute under half of the ten-minute rate is a drop
 NOTICE = ("production has fallen: find why before building more (area_status `short`, "
-          "supply, efficiency show what is missing and where)")
+          "supply, efficiency show what is missing and where; `cause` is supply's trace of "
+          "the pack's shortest ingredient, force-wide)")
+MAX_TRACED = 2          # dropped packs traced per check (one supply call each)
+
+
+def cause(trace: dict | None) -> list[str] | None:
+    """supply's upstream trace, one short line per step: what is made against what could be,
+    and what the producers lack; the drills step says how many are depleted."""
+    if not isinstance(trace, dict) or not trace.get("steps"):
+        return None
+    out = []
+    for s in trace["steps"]:
+        if "drills" in s:
+            out.append(f"{s.get('item')}: {s.get('actual_s')}/s from {s.get('drills')} drills "
+                       f"({s.get('working', 0)} working, {s.get('depleted_drills', 0)} depleted)")
+            continue
+        lack = ", ".join(f"{k} ({v})" for k, v in (s.get("lacking") or {}).items())
+        line = (f"{s.get('item')}: {s.get('actual_s')}/s of possible {s.get('possible_s')}/s, "
+                f"{s.get('starved', 0)} of {s.get('producers', 0)} producers starved")
+        out.append(line + (f", lacking {lack}" if lack else ""))
+    return out
 
 
 def drops(last_min: dict, last_ten: dict, last_hour: dict | None = None) -> list[dict]:

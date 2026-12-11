@@ -50,3 +50,17 @@ def test_a_pack_made_before_but_stopped_for_an_hour_is_reported():
                   "made_total": 16557}]
     never = {"produced_per_min": 0, "produced_total": 0}
     assert drops({"x": never}, {"x": never}, {"x": never}) == []
+
+
+def test_the_cause_reads_supplys_trace():
+    from autopilot.drops import cause
+    t = {"item": "iron-gear-wheel", "steps": [
+        {"item": "iron-gear-wheel", "actual_s": 2.2, "producers": 29, "possible_s": 29.5,
+         "starved": 5, "lacking": {"iron-plate": 5}},
+        {"item": "iron-ore", "actual_s": 12.16, "drills": 48, "working": 19,
+         "depleted_drills": 49}]}
+    assert cause(t) == [
+        "iron-gear-wheel: 2.2/s of possible 29.5/s, 5 of 29 producers starved, lacking "
+        "iron-plate (5)",
+        "iron-ore: 12.16/s from 48 drills (19 working, 49 depleted)"]
+    assert cause(None) is None
