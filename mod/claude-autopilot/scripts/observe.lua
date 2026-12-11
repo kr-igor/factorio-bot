@@ -809,8 +809,8 @@ observe.PRECISION = {[60] = "one_minute", [600] = "ten_minutes", [3600] = "one_h
 -- (produced) | "output" (consumed), precision_index} = 10 (one_minute), 1 (ten_minutes), 0.1667
 -- (one_hour): items PER MINUTE averaged over the window; with count = true it is the number in
 -- the window (10 for all three); get_input_count / get_output_count are the totals.
-function observe.production(character, items, fluids, seconds)
-  local force, surface = character.force, character.surface
+function observe.production(character, items, fluids, seconds, on_surface)
+  local force, surface = character.force, on_surface or character.surface
   local idx = defines.flow_precision_index[observe.PRECISION[seconds]]
   local function read(stats, name)
     local function flow(cat, count)

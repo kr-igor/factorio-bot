@@ -71,6 +71,16 @@ class DropWatch:
         self.next_tick = tick + CHECK_TICKS
         self.current = drops(last_min, last_ten, last_hour)
 
+    def update_surfaces(self, tick: int, per_surface: dict[str, tuple]) -> None:
+        """The same per surface (production statistics are per surface): `per_surface` is
+        {surface: (last_min, last_ten, last_hour)}; each drop names its surface."""
+        self.next_tick = tick + CHECK_TICKS
+        out: list[dict] = []
+        for name, (a, b, c) in per_surface.items():
+            out.extend({**d, "surface": name} for d in drops(a, b, c))
+        self.current = sorted(out, key=lambda d: d["now_per_min"] - d.get("before_per_min",
+                                                                          MIN_BEFORE))
+
     def notice(self) -> dict | None:
         if not self.current:
             return None

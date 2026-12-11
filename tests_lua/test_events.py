@@ -199,7 +199,7 @@ def test_attacked_by_an_enemy_once_per_entity_per_10_s(rt):
     hit(rt, f, enemy(rt), biter)
     hit(rt, f, enemy(rt), biter)          # within 10 s: counted, no second event
     ev, _ = take(rt)
-    assert ev == [{"event": "attacked", "name": "stone-furnace", "unit_number": 70,
+    assert ev == [{"event": "attacked", "surface": "nauvis", "name": "stone-furnace", "unit_number": 70,
                    "position": {"x": 3, "y": 0}, "cause": "small-biter", "health": 150,
                    "tick": rt.game.tick}]
     rt.game.tick += 599
@@ -266,7 +266,7 @@ def test_power_low_after_5_s_once_until_it_recovers(rt):
     assert take(rt)[0] == []
     tick_to(rt, 6360)                                # low for 5 s
     ev = take(rt)[0]
-    assert ev == [{"event": "power_low", "network": 4, "satisfaction": 0.5, "demand_w": 60000,
+    assert ev == [{"event": "power_low", "surface": "nauvis", "network": 4, "satisfaction": 0.5, "demand_w": 60000,
                    "production_max_w": 30000, "position": {"x": 1.5, "y": 1.5}, "tick": 6360}]
     tick_to(rt, 7200)
     assert take(rt)[0] == []                         # still low: said once
@@ -319,7 +319,7 @@ def test_pollution_at_spawner_first_time_only(rt):
     w.pollution["3,0"] = 4.25
     tick_to(rt, 7200)
     ev = take(rt)[0]
-    assert ev == [{"event": "pollution_at_spawner", "name": "biter-spawner", "unit_number": 900,
+    assert ev == [{"event": "pollution_at_spawner", "surface": "nauvis", "name": "biter-spawner", "unit_number": 900,
                    "position": {"x": 100, "y": 10}, "pollution": 4.3, "distance": 100.5,
                    "tick": 7200}]
     tick_to(rt, 9000)

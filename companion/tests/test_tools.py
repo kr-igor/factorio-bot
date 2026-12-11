@@ -20,7 +20,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "shoot", "attack_base", "use_item", "grid_insert", "grid_remove", "enemies",
              "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
              "landing_pad_requests", "platform_build", "rocket_silos", "platforms",
-             "landing_pad",
+             "landing_pad", "surfaces",
              "set_research", "wait", "trains", "rail_line",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
@@ -1091,11 +1091,11 @@ async def test_wait_yields_at_the_cap_continues_and_take_back(tools, fake_game, 
 async def test_entity_data_production_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["entity"].input_schema["properties"]) == {"unit_number", "x", "y", "name",
-                                                                            "since"}
+                                                                            "since", "surface"}
     assert set(listed["data"].input_schema["properties"]) == {"recipe", "item", "entity",
                                                               "technology"}
     assert set(listed["production"].input_schema["properties"]) == {"items", "fluids",
-                                                                    "seconds", "since"}
+                                                                    "seconds", "since", "surface"}
     for name in ("entity", "data", "production"):
         assert listed[name].input_schema.get("required", []) == []
         assert "why" not in listed[name].input_schema["properties"]
@@ -1301,7 +1301,7 @@ VALID = {
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
-    "trains": {}, "enemies": {"radius": 40}, "rocket_silos": {}, "platforms": {}, "landing_pad": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
+    "trains": {}, "enemies": {"radius": 40}, "rocket_silos": {}, "platforms": {}, "landing_pad": {}, "surfaces": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
@@ -1411,7 +1411,7 @@ async def test_mine_names_and_counts_checked_like_the_other_tools(tools, fake_ga
 async def test_scale_observation_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["area_status"].input_schema["required"]) == {"x1", "y1", "x2", "y2"}
-    assert set(listed["power"].input_schema["properties"]) == {"unit_number", "since"}
+    assert set(listed["power"].input_schema["properties"]) == {"unit_number", "since", "surface"}
     assert set(listed["pollution"].input_schema["properties"]) == {"radius"}
     assert listed["finished"].input_schema["required"] == ["recipe"]
     assert "tiles" not in listed  # ap_tiles is the planning tools', not Claude's
@@ -1699,7 +1699,7 @@ async def test_map_schema_and_args_passed(tools, fake_game):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["map"].input_schema["properties"]) == {
         "x1", "y1", "x2", "y2", "radius", "x", "y", "types", "page", "resource", "ore_tiles",
-        "since"}
+        "since", "surface"}
     assert listed["map"].input_schema.get("required", []) == []
     r = await tools.call("map", {})
     assert r["status"] == "ok" and r["resources"]["patches"][0]["name"] == "iron-ore"

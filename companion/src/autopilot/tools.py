@@ -70,7 +70,7 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "trains", "enemies", "rocket_silos",
-                     "platforms", "landing_pad")
+                     "platforms", "landing_pad", "surfaces")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -274,6 +274,18 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
                            f"gives it ({example}), got {name!r}")
         return {"x": x, "y": y, "name": name}
     raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+
+
+def _surface_arg(args: dict) -> dict[str, Any]:
+    """{surface: ...} for a read of another surface (remote view): a surface name, a platform
+    name, or a platform index; {} for the character's own."""
+    s = args.get("surface")
+    if s is None:
+        return {}
+    if isinstance(s, bool) or not (isinstance(s, str) and s.strip() or _is_int(s) and s > 0):
+        raise ArgError("bad_args", f"surface must be a surface name, a platform name or a "
+                       f"platform index (see surfaces), got {s!r}")
+    return {"surface": s}
 
 
 def _unit_number(args: dict) -> int:
@@ -625,6 +637,7 @@ class FactorioServer(MCPServer):
             "can_place": self._can_place, "network": self._network,
             "place_ghost": self._place_ghost, "deconstruct_mark": self._deconstruct_mark,
             "cancel_mark": self._cancel_mark, "cancel_ghosts": self._cancel_ghosts,
+            "surfaces": self._surfaces,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "goal": self._goal, "decide": self._decide, "lesson": self._lesson,
@@ -830,7 +843,13 @@ class FactorioServer(MCPServer):
                 if not isinstance(t, str) or not ENTITY_TYPE_RE.match(t):
                     raise ArgError("bad_args", f"types must be entity type names like "
                                    f"\"mining-drill\" (lowercase, dashes), got {t!r}")
-        result = self._ok(await self.game.scan(radius, types))
+        extra = _surface_arg(args)
+        if extra:
+            if _given(args, "x") != _given(args, "y"):
+                raise ArgError("bad_args", "x and y go together")
+            if _given(args, "x"):
+                extra.update(x=_number(args, "x"), y=_number(args, "y"))
+        result = self._ok(await self.game.scan(radius, types, extra))
         return result if types is not None else shaping.group_scan(result)
 
     async def _walk_to(self, args: dict) -> dict:
@@ -1613,7 +1632,8 @@ class FactorioServer(MCPServer):
             protocol.WAIT, game_args, **self._wait_kwargs()))
 
     async def _entity(self, args: dict) -> dict:
-        return self._ok(await self.game.entity(_target_args(args, "e.g. stone-furnace")))
+        return self._ok(await self.game.entity(
+            {**_target_args(args, "e.g. stone-furnace"), **_surface_arg(args)}))
 
     async def _data(self, args: dict) -> dict:
         given = [k for k in DATA_KINDS if _given(args, k)]
@@ -1631,16 +1651,36 @@ class FactorioServer(MCPServer):
         tick = self.game.last_tick
         if self.run_record is not None and self.game.observation_events and self._drops.due(tick):
             try:
-                one = await self.game.production({"items": drops.PACKS, "seconds": 60})
-                ten = await self.game.production({"items": drops.PACKS, "seconds": 600})
-                hour = await self.game.production({"items": drops.PACKS, "seconds": 3600})
-                self._drops.update(tick, one.get("items") or {}, ten.get("items") or {},
-                                   hour.get("items") or {})
+                names = await self._surface_names()
+                per: dict[str, tuple] = {}
+                for name in names or [None]:
+                    extra = {} if name is None else {"surface": name}
+                    reads = []
+                    for sec in (60, 600, 3600):
+                        r = await self.game.production({"items": drops.PACKS, "seconds": sec,
+                                                        **extra})
+                        reads.append(r.get("items") or {})
+                    per[name or (r.get("surface") or "")] = tuple(reads)
+                if names:
+                    self._drops.update_surfaces(tick, per)
+                else:
+                    self._drops.update(tick, *next(iter(per.values())))
                 await self._trace_drops()
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS
         return self._drops.notice()
+
+    async def _surface_names(self) -> list[str]:
+        """The names of the surfaces the force has buildings on (the `surfaces` read), or [] when
+        it can't be read or there is one: then the default surface is read."""
+        try:
+            rows = (await self.game.surfaces()).get("surfaces") or []
+        except (GameError, RconUnavailable, AttributeError) as e:
+            log.debug("surfaces read failed: %s", e)
+            return []
+        names = [r["surface"] for r in rows if isinstance(r, dict) and r.get("surface")]
+        return names if len(names) > 1 else []
 
     async def _trace_drops(self) -> None:
         """For the first dropped packs: supply over the pack recipe's item ingredients
@@ -1654,7 +1694,8 @@ class FactorioServer(MCPServer):
                          if a.type == "item"][:SUPPLY_ITEMS]
                 if not items:
                     continue
-                c = drops.cause((await self.game.supply({"items": items})).get("trace"))
+                extra = {"surface": d["surface"]} if d.get("surface") else {}
+                c = drops.cause((await self.game.supply({"items": items, **extra})).get("trace"))
                 if c:
                     d["cause"] = c
             except (GameError, RconUnavailable, ValueError, KeyError) as e:
@@ -1682,6 +1723,7 @@ class FactorioServer(MCPServer):
             if not _is_int(sec) or sec not in PRODUCTION_SECONDS:
                 raise ArgError("bad_args", f"seconds must be 60, 600 or 3600, got {sec!r}")
             game_args["seconds"] = sec
+        game_args.update(_surface_arg(args))
         return self._ok(await self.game.production(game_args))
 
     async def _area_status(self, args: dict) -> dict:
@@ -1692,6 +1734,7 @@ class FactorioServer(MCPServer):
         if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
+        area.update(_surface_arg(args))
         return shaping.brief_area_status(self._ok(await self.game.area_status(area)))
 
     async def _supply(self, args: dict) -> dict:
@@ -1715,6 +1758,7 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per "
                                "side: split it")
             game_args.update(area)
+        game_args.update(_surface_arg(args))
         return self._ok(await self.game.supply(game_args))
 
     async def _bottlenecks(self, args: dict) -> dict:
@@ -1725,6 +1769,7 @@ class FactorioServer(MCPServer):
         if area["x2"] - area["x1"] > MAX_AREA_SIDE or area["y2"] - area["y1"] > MAX_AREA_SIDE:
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
+        area.update(_surface_arg(args))
         return self._ok(await self.game.bottlenecks(area))
 
     async def _efficiency(self, args: dict) -> dict:
@@ -1736,6 +1781,7 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"the area is at most {MAX_AREA_SIDE} tiles per side: "
                            "split it")
         game_args = dict(area)
+        game_args.update(_surface_arg(args))
         if args.get("seconds") is not None:
             game_args["seconds"] = _number(args, "seconds")
             if game_args["seconds"] < 1:
@@ -1751,7 +1797,7 @@ class FactorioServer(MCPServer):
             if not _is_int(unit) or unit <= 0:
                 raise ArgError("bad_args", f"unit_number must be a positive integer (one of your "
                                f"poles), got {unit!r}")
-        return self._ok(await self.game.power(unit))
+        return self._ok(await self.game.power(unit, _surface_arg(args).get("surface")))
 
     async def _pollution(self, args: dict) -> dict:
         radius = None
@@ -1806,6 +1852,7 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"resource must be a resource name like "
                                f"\"iron-ore\", got {res!r}")
             game_args["resource"] = res
+        game_args.update(_surface_arg(args))
         return self._ok(await self.game.map(game_args))
 
     async def _ore_tiles(self, args: dict) -> dict:
@@ -1881,6 +1928,7 @@ class FactorioServer(MCPServer):
             if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
                 raise ArgError("bad_args", f"recipe must be a recipe name, got {recipe!r}")
             game_args["recipe"] = recipe
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.PLACE_GHOST, game_args, **self._wait_kwargs()))
 
@@ -1912,6 +1960,7 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"kinds must be a list of buildings, trees, rocks, "
                                f"got {k!r}")
             out["kinds"] = k
+        out.update(_surface_arg(args))
         return out
 
     async def _deconstruct_mark(self, args: dict) -> dict:
@@ -1929,6 +1978,9 @@ class FactorioServer(MCPServer):
         return self._action_result(await self.game.run_command(
             protocol.CANCEL_GHOSTS, sel, **self._wait_kwargs()))
 
+    async def _surfaces(self, args: dict) -> dict:
+        return self._ok(await self.game.surfaces())
+
     async def _network(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
         if _given(args, "x") or _given(args, "y"):
@@ -1941,6 +1993,7 @@ class FactorioServer(MCPServer):
             if "x" not in game_args:
                 raise ArgError("bad_args", "radius goes with x and y")
             game_args["radius"] = r
+        game_args.update(_surface_arg(args))
         return self._ok(await self.game.network(game_args))
 
     async def _with_death(self, result: dict) -> dict:
@@ -3421,6 +3474,9 @@ Inputs = Annotated[dict[str, Any] | None, Field(
 Since = Annotated[str | None, Field(description="A snapshot id from an earlier call with the "
                                               "same other arguments: only what changed.")]
 Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
+Surface = Annotated[str | int | None, Field(
+    description="Another surface of yours, seen in remote view: a surface name, a platform name "
+                "or a platform index (see surfaces). Default: the surface you are on.")]
 
 
 def _declarations(server: FactorioServer) -> list[Callable]:
@@ -3450,6 +3506,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "\"item-entity\" (items on the ground) appear only when asked for.")]
         = None,
         since: Since = None,
+        surface: Surface = None,
+        x: Annotated[float | None, Field(
+            description="With surface: the centre of the scan on that surface (remote view, "
+                        "charted ground only).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
     ) -> str:
         """What is around you within `radius` tiles; no game time passes.
         - resources: ore patches nearest first {name, tiles, amount, bbox, nearest {position,
@@ -3468,6 +3529,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             args["types"] = types
         if since is not None:
             args["since"] = since
+        if surface is not None:
+            args["surface"] = surface
+        if x is not None:
+            args["x"] = x
+        if y is not None:
+            args["y"] = y
         return dumps(await server.dispatch("scan", args))
 
     async def walk_to(x: Coord, y: Coord, why: Why) -> str:
@@ -3734,6 +3801,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="north (default), east, south or west.")] = None,
         recipe: Annotated[str | None, Field(
             description="An assembling machine's recipe, set on the ghost.")] = None,
+        surface: Surface = None,
     ) -> str:
         """Place an entity ghost, as a player does with the build cursor in remote view: anywhere
         your map shows, out of reach, with or without the item; instant. Construction robots build
@@ -3741,7 +3809,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         position, direction, unit_number, recipe?}, unchanged (the same ghost was there),
         recipe_failed. blocked: cannot_place (the game's ghost check refused the spot),
         uncharted."""
-        args = {"name": name, "x": x, "y": y, "why": why, "direction": direction,
+        args = {"surface": surface, "name": name, "x": x, "y": y, "why": why, "direction": direction,
                 "recipe": recipe}
         return dumps(await server.dispatch("place_ghost", {k: v for k, v in args.items()
                                                            if v is not None}))
@@ -3760,12 +3828,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float | None, Field(description="See x.")] = None,
         kinds: Annotated[list[str] | None, Field(
             description="Only buildings, trees and / or rocks (default all three).")] = None,
+        surface: Surface = None,
     ) -> str:
         """Mark your buildings, trees and rocks in an area for deconstruction, as the
         deconstruction planner does: anywhere your map shows, instant; construction robots remove
         them (buildings and what they hold go to the network's storage). At most 500 per call.
         finished: report.marked, by_name, already, found, capped. blocked: nothing_to_mark."""
-        args = {"why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
+        args = {"surface": surface, "why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
                 "x": x, "y": y, "kinds": kinds}
         return dumps(await server.dispatch("deconstruct_mark", {k: v for k, v in args.items()
                                                                 if v is not None}))
@@ -3784,10 +3853,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float | None, Field(description="See x.")] = None,
         kinds: Annotated[list[str] | None, Field(
             description="Only buildings, trees and / or rocks (default all three).")] = None,
+        surface: Surface = None,
     ) -> str:
         """Cancel deconstruction orders in an area that robots have not carried out yet; instant.
         finished: report.cancelled, by_name. blocked: nothing_to_mark (none were marked)."""
-        args = {"why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
+        args = {"surface": surface, "why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
                 "x": x, "y": y, "kinds": kinds}
         return dumps(await server.dispatch("cancel_mark", {k: v for k, v in args.items()
                                                            if v is not None}))
@@ -3798,10 +3868,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         x2: Annotated[float, Field(description="Right edge.")],
         y2: Annotated[float, Field(description="Bottom edge.")],
         why: Why,
+        surface: Surface = None,
     ) -> str:
         """Remove your ghosts in an area (the planner's removal of a ghost); instant. At most 500
         per call. report.removed, by_name, capped."""
-        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why}
+        args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why}
         return dumps(await server.dispatch("cancel_ghosts", args))
 
     async def pickup(
@@ -4240,6 +4311,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float | None, Field(description="See x.")] = None,
         name: Annotated[str | None, Field(description="Its name at (x, y).")] = None,
         since: Since = None,
+        surface: Surface = None,
     ) -> str:
         """One entity in detail (within 64 tiles; no game time passes): entity_status (working,
         no_fuel, no_ingredients, full_output, waiting_for_space_in_destination,
@@ -4249,7 +4321,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         mining_target, health. Only what your map shows (your buildings anywhere, anything else
         in a charted chunk).
         Use it to find out why a machine is not working."""
-        args = {"unit_number": unit_number, "x": x, "y": y, "name": name, "since": since}
+        args = {"surface": surface, "unit_number": unit_number, "x": x, "y": y, "name": name, "since": since}
         return dumps(await server.dispatch("entity", {k: v for k, v in args.items()
                                                       if v is not None}))
 
@@ -4280,12 +4352,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         seconds: Annotated[int | None, Field(
             description="The window: 60 (default), 600 or 3600 seconds of game time.")] = None,
         since: Since = None,
+        surface: Surface = None,
     ) -> str:
         """Your force's production statistics, as the production window (P) shows them; no game
         time passes. Per name: produced_per_min / consumed_per_min over the last `seconds`,
         produced / consumed in that window, and totals since the map began. Everything counts
         (hand crafting too). Use it to verify an objective: wait a game minute, then check."""
-        args = {"items": items, "fluids": fluids, "seconds": seconds, "since": since}
+        args = {"surface": surface, "items": items, "fluids": fluids, "seconds": seconds, "since": since}
         return dumps(await server.dispatch("production", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -4297,6 +4370,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
                                                "tiles from y1.")],
         since: Since = None,
+        surface: Surface = None,
     ) -> str:
         """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
         Use it to find what is starved or stuck instead of opening buildings one by one.
@@ -4312,7 +4386,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
         backed_up: both lanes at least 90% full (nothing takes the items at its end)."""
-        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "since": since}
+        args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "since": since}
         return dumps(await server.dispatch("area_status", {k: v for k, v in args.items()
                                                            if v is not None}))
 
@@ -4320,6 +4394,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         unit_number: Annotated[int | None, Field(
             description="One of your poles: only its network. Default: every network.")] = None,
         since: Since = None,
+        surface: Surface = None,
     ) -> str:
         """Your electric networks, as a pole's electric network window shows them; no game time
         passes. Per network (the most demanding first, at most 10): satisfaction (0..1: the share
@@ -4328,7 +4403,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         minute {consumption_w, production_w, consumers / producers [{name, watts}]} averaged
         over the last game minute, accumulators, poles. A power_low game event comes when a
         network stays below 1 for 5 s."""
-        args = {k: v for k, v in {"unit_number": unit_number, "since": since}.items()
+        args = {k: v for k, v in {"surface": surface, "unit_number": unit_number, "since": since}.items()
                 if v is not None}
         return dumps(await server.dispatch("power", args))
 
@@ -4342,6 +4417,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y1: Annotated[float | None, Field(description="The area's top edge.")] = None,
         x2: Annotated[float | None, Field(description="Its right edge.")] = None,
         y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
+        surface: Surface = None,
     ) -> str:
         """What your machines consume against what is made, per item; no game time passes.
         items: {item, produced_s, consumed_s (your force's production statistics, last minute,
@@ -4354,7 +4430,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         working, full_output, depleted_drills (drills with no resource under them in the
         area)}. Numbers, not advice: produced and consumed count the whole force; demand, the
         counts and possible_s count the machines in the area."""
-        args = {"items": items, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        args = {"surface": surface, "items": items, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         return dumps(await server.dispatch("supply", {k: v for k, v in args.items()
                                                       if v is not None}))
 
@@ -4365,6 +4441,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                "tiles from x1.")],
         y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
                                                "tiles from y1.")],
+        surface: Surface = None,
     ) -> str:
         """The measured limit of each machine group, belt run and inserter group in an area, and
         what the next unlocked tier would change; no game time passes. entries (at most 12, the
@@ -4382,7 +4459,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         next {name, have_s, resulting_s}} where the inserters feeding or emptying a machine
         carry less than it needs. gap_s is the items per second the limit costs or the next tier
         would add."""
-        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         return dumps(await server.dispatch("bottlenecks", args))
 
     async def efficiency(
@@ -4395,6 +4472,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         seconds: Annotated[float | None, Field(
             description="The window to average over, game seconds, at most 600 (default 60).")
                            ] = None,
+        surface: Surface = None,
     ) -> str:
         """How much of the time each machine group in an area works, and where supply and demand
         differ, with the ratio change that closes it; no game time passes. The mod samples the
@@ -4412,7 +4490,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         inserters between) / over (excess_s; fix remove {group, machines}). belts crossing the
         edge: {kind in / out, belt, fill, lane_fill, capacity_s, saturated, next}; a full lane may
         be backed up, so its flow is an upper bound. Fluids are balanced by recipe amounts only."""
-        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "seconds": seconds}
+        args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "seconds": seconds}
         return dumps(await server.dispatch("efficiency", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -4565,6 +4643,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "that resource in the area (whole tiles, at most 256 per side), as the "
                         "ore overlay shows it. Goes alone, without the other arguments.")] = None,
         since: Since = None,
+        surface: Surface = None,
     ) -> str:
         """Your map, as the map screen shows it: only chunks your force has charted, never
         unknown land; no game time passes. Distances are from you to the centre.
@@ -4584,7 +4663,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         charted: unknown, not empty; their ore is neither listed nor counted). A long answer
         lists the first rows only: truncated, rows_listed, rows_total and next_y1 (ask again
         with y1 = next_y1); the totals are always over the whole area."""
-        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "x": x, "y": y,
+        args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "radius": radius, "x": x, "y": y,
                 "types": types, "page": page, "resource": resource, "ore_tiles": ore_tiles,
                 "since": since}
         return dumps(await server.dispatch("map", {k: v for k, v in args.items()
@@ -4611,12 +4690,22 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("can_place", {k: v for k, v in args.items()
                                                          if v is not None}))
 
+    async def surfaces() -> str:
+        """Every surface your force has buildings on, as a map of your holdings; no game time
+        passes. surfaces: [{surface (name), index, character (true on the one you are on),
+        buildings (count), power {networks, poles, worst_satisfaction}, labs {count, working},
+        alerts (the game's outstanding alerts there), platform? {index, name, location, state}}].
+        Pass a name or platform index as `surface` to a read to look at that surface in remote
+        view; alerts of any surface carry its name as `surface`."""
+        return dumps(await server.dispatch("surfaces", {}))
+
     async def network(
         x: Annotated[float | None, Field(description="With y: only the networks reaching this "
                                                       "point, and what waits around it.")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
         radius: Annotated[float | None, Field(
             description="Tiles around x, y (default 64, at most 128).")] = None,
+        surface: Surface = None,
     ) -> str:
         """Your logistic networks, their robots and what waits for them; no game time passes.
         networks: [{id, personal? (the armour's), roboports, positions, coverage {x1, y1, x2, y2},
@@ -4628,7 +4717,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         no construction robots), missing_items {item: {ghosts, have, need}} (the network holds
         fewer than the ghosts need), not_examined. personal: your armour's roboport network
         (robots_out, ghosts_in_range, ...) when you wear one."""
-        args = {"x": x, "y": y, "radius": radius}
+        args = {"surface": surface, "x": x, "y": y, "radius": radius}
         return dumps(await server.dispatch("network", {k: v for k, v in args.items()
                                                        if v is not None}))
 
@@ -5046,7 +5135,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    return [observe_self, scan, research, entity, data, production, area_status, power,
+    return [observe_self, surfaces, scan, research, entity, data, production, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,

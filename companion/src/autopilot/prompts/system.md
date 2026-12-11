@@ -122,7 +122,8 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`, `enemies`, `rocket_silos`, `platforms`, `landing_pad`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`, `enemies`, `rocket_silos`, `platforms`, `landing_pad`, `surfaces`;
+  - `surfaces` lists every surface your force has buildings on, and `area_status`, `production`, `power`, `supply`, `bottlenecks`, `efficiency`, `network`, `map`, `scan`, `entity`, `place_ghost` and the marking tools take a `surface` to read or order there in remote view; every alert and `under_attack` place names its `surface`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.
