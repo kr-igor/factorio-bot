@@ -2,6 +2,7 @@
 building of the character's force; insert goes where the building's own insert puts it, take from
 the chosen inventory; only what moved leaves its side (character + building sums unchanged);
 blocked <=> nothing moved; instant (no tick runs)."""
+import json
 import pytest
 
 
@@ -323,3 +324,11 @@ def test_a_cars_ammo_slot_and_trunk(rt):
     assert s["report"]["inventory"] == "chest" and s["report"]["moved"] == {"stone": 4}
     s = run(rt, "take", "b", unit_number=61, inventory="ammo")
     assert s["report"]["moved"] == {"firearm-magazine": 10} and ent_items(c) == {}
+
+
+def test_an_unknown_entity_name_is_bad_args_with_names_containing_it(rt):
+    drill(rt)
+    rt.lua.execute('world.unknown_names = {["mining-drill"] = true}')
+    text = json.dumps(rt.invoke("ap_entity", {"x": -3, "y": 0, "name": "mining-drill"}))
+    assert "unknown entity name 'mining-drill'" in text and "burner-mining-drill" in text
+    assert "lua_error" not in text

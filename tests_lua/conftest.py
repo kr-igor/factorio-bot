@@ -1091,6 +1091,10 @@ world.surface = {
     return id
   end,
   find_entities_filtered = function(f)
+    -- the game raises on an unknown entity name; tests list such names in world.unknown_names
+    if type(f.name) == "string" and world.unknown_names and world.unknown_names[f.name] then
+      error("Unknown entity name: " .. f.name)
+    end
     local out = {}
     -- a query by collision layers (walk.lua's start check): tests set world.start_collides = true
     -- for "something overlaps the box"

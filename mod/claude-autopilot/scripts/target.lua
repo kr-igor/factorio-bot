@@ -57,8 +57,23 @@ function target.find(ctx, args)
   end
   local pos = {x = args.x, y = args.y}
   local best, best_d = nil, nil
-  for _, e in pairs(ctx.character.surface.find_entities_filtered{
-      position = pos, radius = 0.5, name = args.name}) do
+  local found_ok, found = pcall(function()
+    return ctx.character.surface.find_entities_filtered{position = pos, radius = 0.5,
+                                                         name = args.name}
+  end)
+  if not found_ok then
+    -- the game raises on an unknown name: say so, with the names that contain it
+    local near = {}
+    pcall(function()
+      for n in pairs(prototypes.entity) do
+        if #near < 6 and string.find(n, args.name, 1, true) then near[#near + 1] = n end
+      end
+    end)
+    table.sort(near)
+    return nil, "unknown entity name '" .. args.name .. "'"
+      .. (#near > 0 and (" (names containing it: " .. table.concat(near, ", ") .. ")") or "")
+  end
+  for _, e in pairs(found) do
     local d = geom.distance(pos, e.position)
     if best_d == nil or d < best_d then best, best_d = e, d end
   end
