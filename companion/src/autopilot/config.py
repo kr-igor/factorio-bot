@@ -110,6 +110,13 @@ def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
+def _player(value: str | None) -> str:
+    v = (value or "claude").strip().lower()
+    if v not in ("claude", "local"):
+        raise ValueError(f"AUTOPILOT_PLAYER must be claude or local, not {value!r}")
+    return v
+
+
 def _effort(value):
     """AUTOPILOT_EFFORT: one of EFFORTS, or unset/empty for Claude Code's default."""
     if not value:
@@ -172,6 +179,11 @@ class Settings:
     # off; AUTOPILOT_WIKI_LOOKUPS), and where fetched pages are kept for 7 days (None: a shared
     # wiki-cache directory under the data directory).
     wiki_lookups: int = 30
+    # Who plays: "claude" (Claude Code, claude_bin) or "local" (autopilot.localplayer against an
+    # OpenAI-compatible server; AUTOPILOT_LOCAL_* in localplayer.py). With local, the context it
+    # reports is trimmed to AUTOPILOT_LOCAL_CONTEXT (60000), so set AUTOPILOT_HANDOFF_TOKENS
+    # below that (about 50000) if handoffs are wanted; the default 130000 is not forced.
+    player: str = "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is
     wiki_cache_dir: Path | None = None
@@ -218,6 +230,7 @@ class Settings:
             "fresh_sessions": int(_non_negative(env, "AUTOPILOT_FRESH_SESSIONS", 3)),
             "wiki_lookups": int(_non_negative(env, "AUTOPILOT_WIKI_LOOKUPS", 30)),
             "game_speed": _game_speed(env),
+            "player": _player(env.get("AUTOPILOT_PLAYER")),
             "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")

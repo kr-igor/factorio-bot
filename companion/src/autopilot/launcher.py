@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import signal
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib import resources
@@ -237,6 +238,8 @@ def verdict(text: str | None) -> dict:
 # ------------------------------------------------------------------ argv and env
 
 def claude_command(settings: Settings) -> list[str]:
+    if settings.player == "local":  # the own agent loop (localplayer.py), same argv subset
+        return [sys.executable, "-m", "autopilot.localplayer"]
     b = settings.claude_bin
     return [b] if isinstance(b, (str, os.PathLike)) else [str(x) for x in b]
 
