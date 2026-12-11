@@ -30,3 +30,11 @@ evidence, never about one map. The newest 8 KB are sent.
   (ammunition, fluid, power, shells, rockets) comes from production, and a stock of defence
   buildings and their supply waits near the hub, so an attack is answered from stock, not by
   hand crafting. As research unlocks stronger weapons, move the defences onto them.
+
+- **Balance supply and demand; aim for every building working close to 100% of the time.**
+  Calculate before you build: each machine's input and output per second, each belt's and
+  pipe's throughput, and how many machines of each step make the ratio come out even. Then
+  measure what was built: a machine that is idle (starved, output full) for part of the time is
+  waste, and so is a belt or pipe carrying far less than it could or less than its consumers
+  need. Fix the ratio (add or remove machines, raise the supply, split or merge belts) until
+  each step runs close to full time, rather than adding more of the step that is already idle.
