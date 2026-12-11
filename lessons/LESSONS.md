@@ -55,3 +55,6 @@ evidence, never about one map. The newest 8 KB are sent.
   factory: old and replaced builds, buildings left idle for good, the crash site's wreckage and
   the items in it, and trees and rocks in or next to the area you build in. Pick up what you
   remove, so the materials go back into use and the ground is free for the next build.
+- **A belt carrying the wrong item: stop the source first.** Find what puts the item on the
+  belt (an inserter, a side-loaded belt, a splitter, a mixed lane) and fix that; then remove
+  what is already on it. Waiting for a drain while the source still feeds never ends.
