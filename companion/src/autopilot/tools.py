@@ -44,7 +44,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import attacks, lessons, perf, protocol, rebuild, shaping, wiki
+from autopilot import attacks, drops, lessons, perf, protocol, rebuild, shaping, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -598,6 +598,7 @@ class FactorioServer(MCPServer):
         self._handlers.update(self._script_handlers())
         self._snapshots = shaping.SnapshotStore()
         self._attacks = attacks.AttackLog()
+        self._drops = drops.DropWatch()
         self._rebuild = rebuild.RebuildLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
@@ -678,6 +679,9 @@ class FactorioServer(MCPServer):
             result["game_events"] = events
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
+        drop = await self._production_drop()
+        if drop is not None:
+            result = {"production_drop": drop, **result}
         under = self._attacks.summary(self.game.last_tick)
         if under is not None:  # the player's rule: attack notices first, over everything else
             result = {"under_attack": under, **result}
@@ -1145,6 +1149,20 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"{given[0]} must be a name like \"iron-gear-wheel\" "
                            f"(lowercase, dashes), got {name!r}")
         return self._ok(await self.game.data({given[0]: name}))
+
+    async def _production_drop(self) -> dict | None:
+        """The `production_drop` notice: checked once per game minute (drops.DropWatch); a failed
+        read keeps the last answer."""
+        tick = self.game.last_tick
+        if self.run_record is not None and self.game.observation_events and self._drops.due(tick):
+            try:
+                one = await self.game.production({"items": drops.PACKS, "seconds": 60})
+                ten = await self.game.production({"items": drops.PACKS, "seconds": 600})
+                self._drops.update(tick, one.get("items") or {}, ten.get("items") or {})
+            except (GameError, RconUnavailable) as e:
+                log.debug("production_drop check failed: %s", e)
+                self._drops.next_tick = tick + drops.CHECK_TICKS
+        return self._drops.notice()
 
     async def _production(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}

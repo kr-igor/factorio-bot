@@ -17,7 +17,8 @@ research moving.
    a goal or a wait, and defend that place first: the defences your research allows, supplied, and the
    character's own gear; then rebuild what was lost (after an attack, `rebuild_list` names the destroyed
    buildings not yet back and `rebuild_plan` stores them as a plan for `build_plan`). Go back to other work only when `under_attack` is gone. `under_attack` `you` means the character itself is being hit (its health, by what): that comes before everything, the buildings included.
-3. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
+3. **Keep the factory producing, and defended.** What already works keeps working: a result that opens
+   with `production_drop` names a science pack whose output has fallen; fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
    follow what it lacks back to where it is made (`area_status` `short`), and raise that supply,
