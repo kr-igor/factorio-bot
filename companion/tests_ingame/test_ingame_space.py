@@ -22,8 +22,16 @@ X0, Y0 = 60, 60  # the silo's centre; pads and power beside it
 @pytest.fixture
 def h(harness):
     end_any_run(harness)
+    # set-up researches everything; the technologies researched before are put back afterwards
+    # (other tests depend on the force's bonuses)
+    before = harness.rcon_raw(
+        "/silent-command local t={} for n,x in pairs(game.forces.player.technologies) do "
+        "if x.researched then t[#t+1]=n end end rcon.print(table.concat(t,','))").strip()
     yield harness
     end_any_run(harness)
+    harness.rcon_raw(
+        "/silent-command local keep={} for n in ('" + before + "'):gmatch('[^,]+') do keep[n]=true end "
+        "for n,x in pairs(game.forces.player.technologies) do x.researched = keep[n] == true end")
 
 
 PLAT = f"(function() for _,p in pairs(game.forces.player.platforms) do if p.name=='{NAME}' then return p end end end)()"
