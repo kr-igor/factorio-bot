@@ -20,7 +20,9 @@ Codex keeps and compacts its own context (GPT-6.2-Sol: 500k), so the usage on as
 
 Settings (environment): AUTOPILOT_CODEX_BIN (codex), AUTOPILOT_CODEX_MODEL (gpt-6.2-sol),
 AUTOPILOT_CODEX_EFFORT (unset: Codex's default reasoning effort), AUTOPILOT_CODEX_TOOL_TIMEOUT_S
-(900: a game action can run for minutes). Message text is never logged: stderr gets only status
+(900: a game action can run for minutes), AUTOPILOT_CODEX_COMPACT_TOKENS (60000: Codex compacts
+its context at this size; every request resends the whole context, so this sets the cost per
+call). Message text is never logged: stderr gets only status
 lines and Codex's own stderr.
 """
 from __future__ import annotations
@@ -49,6 +51,7 @@ class Config:
         self.model = env.get("AUTOPILOT_CODEX_MODEL") or "gpt-6.2-sol"
         self.effort = env.get("AUTOPILOT_CODEX_EFFORT") or None
         self.tool_timeout_s = float(env.get("AUTOPILOT_CODEX_TOOL_TIMEOUT_S") or 900)
+        self.compact_tokens = int(env.get("AUTOPILOT_CODEX_COMPACT_TOKENS") or 60000)
 
 
 def codex_argv(cfg: Config, url: str, system_prompt_file: str | None, resume: str | None) -> list[str]:
@@ -64,7 +67,10 @@ def codex_argv(cfg: Config, url: str, system_prompt_file: str | None, resume: st
              "-c", f"mcp_servers.{SERVER}.startup_timeout_sec=60",
              # approval_policy never alone refuses MCP calls ("requires approval, but approval
              # policy is never", measured 2026-12-11): the factorio tools are approved up front.
-             "-c", f'mcp_servers.{SERVER}.default_tools_approval_mode="approve"']
+             "-c", f'mcp_servers.{SERVER}.default_tools_approval_mode="approve"',
+             # every request resends the whole context: compact early (measured 2026-12-11: at
+             # ~106k context, 300 calls cost 16M input tokens in 25 minutes)
+             "-c", f"model_auto_compact_token_limit={cfg.compact_tokens}"]
     if cfg.effort:
         argv += ["-c", f"model_reasoning_effort={json.dumps(cfg.effort)}"]
     if system_prompt_file:
