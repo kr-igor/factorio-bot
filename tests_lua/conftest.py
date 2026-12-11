@@ -45,7 +45,7 @@ defines = {
                     waiting_for_source_items = 30, full_output = 32,
                     waiting_for_space_in_destination = 38, no_ammo = 57, no_fuel = 59 },
   inventory = { character_corpse = 1, character_armor = 3, character_guns = 4,
-                character_ammo = 5 },
+                character_ammo = 5, turret_ammo = 7, artillery_turret_ammo = 8 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
   alert_type = { entity_destroyed = 0, entity_under_attack = 1, not_enough_construction_robots = 2,
                  no_material_for_construction = 3, custom = 4 },

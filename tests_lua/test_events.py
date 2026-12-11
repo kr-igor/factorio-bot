@@ -339,3 +339,18 @@ def test_periodic_checks_do_nothing_without_a_running_run():
     tick_to(rt, 7200)
     r = rt.invoke("ap_poll", {"game_events": True})
     assert r["game_events"] in ([], {})
+
+
+def test_destroyed_carries_what_a_rebuild_needs(rt):
+    d = rt.lua.globals().defines.direction
+    asm = rt.add_entity(name="assembling-machine-1", type="assembling-machine", x=9, y=9,
+                        unit_number=90, direction=d.east, recipe="iron-gear-wheel")
+    rt.m.fire("on_entity_died", entity=asm)
+    ev, _ = take(rt)
+    assert ev[0]["direction"] == "east" and ev[0]["recipe"] == "iron-gear-wheel"
+    ug = rt.add_entity(name="underground-belt", type="underground-belt", x=4, y=4, unit_number=91,
+                       direction=d.south)
+    ug.belt_to_ground_type = "output"
+    rt.m.fire("on_entity_died", entity=ug)
+    ev, _ = take(rt)
+    assert ev[0]["direction"] == "south" and ev[0]["belt_type"] == "output" and "recipe" not in ev[0]

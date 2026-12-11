@@ -22,7 +22,8 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "continue_command", "cancel",
              "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
-             "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill"}
+             "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill",
+             "rebuild_list", "rebuild_plan"}
 ALL_TOOLS |= {"script_save", "script_run", "script_show", "script_list", "script_delete"}
 
 

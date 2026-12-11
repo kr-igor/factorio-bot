@@ -44,7 +44,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import attacks, lessons, perf, protocol, shaping, wiki
+from autopilot import attacks, lessons, perf, protocol, rebuild, shaping, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import flow, geometry, plans, rates, route, validate
@@ -80,7 +80,7 @@ GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
 PLANNING_TOOLS = ("calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
                   "plan_footprint", "plan_check", "plan_rates", "route", "plan_save", "plan_show",
-                  "plan_list", "plan_delete", "plan_bill")
+                  "plan_list", "plan_delete", "plan_bill", "rebuild_list", "rebuild_plan")
 GAMEDATA_FILE = "gamedata.json"  # the run's ap_dump, fetched once (again after research)
 MAX_CALC_TARGETS = 10
 MAX_CALC_RATE = 10000.0  # items per second
@@ -166,6 +166,7 @@ MAX_SCHEMA_BYTES = 4096  # a params_schema as JSON (it is shown again by script_
 SCRIPT_CHECK_ERRORS = 10  # script_run: check errors listed when the plan is not ok
 SCRIPT_RESULT_BYTES = RESULT_LIMIT - 1500  # script_run's result without show_plan, before events
 TRIAL = "trial"  # script_run with inline code: the name its traceback frames carry
+REBUILD_PLACES = 6  # rebuild_list: places listed
 PLAN_LIST_CAP = 50  # plan_list: plans per page (the store has no cap on their number)
 
 INSTRUCTIONS = (
@@ -589,11 +590,13 @@ class FactorioServer(MCPServer):
             "plan_check": self._plan_check, "plan_rates": self._plan_rates,
             "route": self._route, "plan_save": self._plan_save, "plan_show": self._plan_show,
             "plan_list": self._plan_list, "plan_delete": self._plan_delete,
-            "plan_bill": self._plan_bill,
+            "plan_bill": self._plan_bill, "rebuild_list": self._rebuild_list,
+            "rebuild_plan": self._rebuild_plan,
         }
         self._handlers.update(self._script_handlers())
         self._snapshots = shaping.SnapshotStore()
         self._attacks = attacks.AttackLog()
+        self._rebuild = rebuild.RebuildLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
@@ -672,6 +675,7 @@ class FactorioServer(MCPServer):
         if events is not None:
             result["game_events"] = events
             self._attacks.add(events.get("events") or [])
+            self._rebuild.add(events.get("events") or [])
         under = self._attacks.summary(self.game.last_tick)
         if under is not None:  # the player's rule: attack notices first, over everything else
             result = {"under_attack": under, **result}
@@ -1653,6 +1657,86 @@ class FactorioServer(MCPServer):
         if end < len(ents):
             out["more"] = f"entities {end + 1} to {len(ents)} not shown: plan_show with start " \
                           f"{end + 1}"
+        return out
+
+    @staticmethod
+    def _opt_area(args: dict) -> dict | None:
+        """x1, y1, x2, y2 all given (an area, at most MAX_AREA_SIDE per side) or none."""
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if not corners:
+            return None
+        if len(corners) != 4:
+            raise ArgError("bad_args", "give all of x1, y1, x2, y2, or none (everywhere)")
+        area = {k: _number(args, k) for k in corners}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1")
+        return area
+
+    async def _rebuild_state(self, args: dict) -> tuple[list, list, list]:
+        """(missing, blocked, rebuilt) of the destroyed buildings in the area: the world around
+        them read from ap_tiles (blocks of TILES_SIDE tiles); a record whose spot now holds the
+        same building is rebuilt and dropped from the log for good."""
+        recs = self._rebuild.in_area(self._opt_area(args))
+        if not recs:
+            return [], [], []
+        blocks = sorted({(int(r["x"] // TILES_SIDE), int(r["y"] // TILES_SIDE)) for r in recs})
+        if len(blocks) > MAX_WORLD_BLOCKS:
+            raise ArgError("bad_args", f"the lost buildings spread over {len(blocks)} blocks "
+                           f"of {TILES_SIDE} x {TILES_SIDE} tiles; at most {MAX_WORLD_BLOCKS}: "
+                           "give an area (x1, y1, x2, y2)")
+        world: list[dict] = []
+        seen: set = set()
+        for bx, by in blocks:
+            x1, y1 = bx * TILES_SIDE - 2, by * TILES_SIDE - 2
+            w = await self.game.tiles(x1, y1, x1 + TILES_SIDE + 4, y1 + TILES_SIDE + 4)
+            for e in w.get("entities") or []:
+                k = (e.get("name"), e.get("x"), e.get("y"))
+                if k not in seen:
+                    seen.add(k)
+                    world.append(e)
+        missing, blocked, rebuilt = rebuild.classify(recs, world)
+        self._rebuild.forget(rebuilt)
+        return missing, blocked, rebuilt
+
+    async def _rebuild_list(self, args: dict) -> dict:
+        missing, blocked, rebuilt = await self._rebuild_state(args)
+        shown = rebuild.places(missing + blocked)
+        out: dict[str, Any] = {"status": "ok", "missing": len(missing) + len(blocked),
+                               "blocked": len(blocked), "places": shown[:REBUILD_PLACES]}
+        if len(shown) > REBUILD_PLACES:
+            out["more_places"] = len(shown) - REBUILD_PLACES
+        if rebuilt:
+            out["already_rebuilt"] = len(rebuilt)
+        if not shown:
+            out["note"] = "no destroyed building is waiting to be rebuilt"
+        return out
+
+    async def _rebuild_plan(self, args: dict) -> dict:
+        name = "rebuild" if not _given(args, "name") else self._name_arg(args, "name")
+        missing, blocked, rebuilt = await self._rebuild_state(args)
+        if not missing:
+            raise ArgError("nothing_to_rebuild", "no destroyed building has a free spot to "
+                           f"rebuild ({len(blocked)} blocked, {len(rebuilt)} already rebuilt)")
+        missing.sort(key=lambda r: (r["tick"], r["y"], r["x"]))
+        listed = missing[:MAX_STORED_ENTRIES]
+        entities = []
+        for r in listed:
+            e: dict[str, Any] = {"name": r["name"], "x": r["x"], "y": r["y"]}
+            for k in ("direction", "type", "recipe"):
+                if r.get(k):
+                    e[k] = r[k]
+            entities.append(e)
+        plan = self._plan_arg({"plan": {"entities": entities}}, MAX_STORED_ENTRIES)
+        gd = await self.gamedata()
+        saved = await self._save_plan(gd, name, plan)
+        out: dict[str, Any] = {"status": "ok", **saved, "planned": len(plan["entities"]),
+                               "blocked": len(blocked),
+                               "check": _fit(saved["check"]) if "errors" in saved["check"]
+                               else saved["check"]}
+        if len(missing) > len(listed):
+            out["not_planned"] = len(missing) - len(listed)
+        if blocked:
+            out["blocked_by"] = sorted({b["blocked_by"] for b in blocked if b.get("blocked_by")})
         return out
 
     async def _plan_list(self, args: dict) -> dict:
@@ -3771,6 +3855,38 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_list", {k: v for k, v in args.items()
                                                          if v is not None}))
 
+    async def rebuild_list(
+        x1: Annotated[float | None, Field(description="An area: its left edge (with y1, x2, y2). "
+                                          "Default: everywhere.")] = None,
+        y1: Annotated[float | None, Field(description="The area's top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Its right edge.")] = None,
+        y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
+    ) -> str:
+        """Your buildings destroyed in this run that are not back yet (the spot is free, or
+        something else stands there), grouped by place: at, count, buildings {name: count},
+        recipes, blocked (spots something else stands on), last_tick. Reads only; no game time
+        passes. rebuild_plan makes the plan."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        return dumps(await server.dispatch("rebuild_list", {k: v for k, v in args.items()
+                                                            if v is not None}))
+
+    async def rebuild_plan(
+        name: Annotated[str | None, Field(description="The stored plan's name (default "
+                                          "\"rebuild\"; replaces one of that name).")] = None,
+        x1: Annotated[float | None, Field(description="An area: its left edge (with y1, x2, y2). "
+                                          "Default: everywhere.")] = None,
+        y1: Annotated[float | None, Field(description="The area's top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Its right edge.")] = None,
+        y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
+    ) -> str:
+        """A stored plan (plan_show, plan_bill, build_plan with plan_name) of the destroyed
+        buildings whose spot is free, as they stood: name, position, direction, recipe, an
+        underground belt's end. Nothing is built: build_plan places it from your inventory under
+        the usual rules. Spots something else stands on are counted (blocked), not planned."""
+        args = {"name": name, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        return dumps(await server.dispatch("rebuild_plan", {k: v for k, v in args.items()
+                                                            if v is not None}))
+
     async def plan_delete(name: Annotated[str, Field(description="A stored plan's name.")]
                           ) -> str:
         """Delete one of your stored plans (the buildings stay)."""
@@ -3795,7 +3911,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     return [observe_self, scan, research, entity, data, production, area_status, power,
             supply, bottlenecks, pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
-            plan_list, plan_delete, plan_bill, walk_to, mine, mine_area, craft, craft_cancel,
+            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, pickup, pickup_many,
             insert, take, service, equip, unequip,

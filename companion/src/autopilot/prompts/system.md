@@ -15,7 +15,8 @@ research moving.
    are under attack, every tool result opens with `under_attack`: where, what was hit or
    destroyed, by what, how many seconds ago. Drop whatever you were doing, including a plan,
    a goal or a wait, and defend that place first: the defences your research allows, supplied, and the
-   character's own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone. `under_attack` `you` means the character itself is being hit (its health, by what): that comes before everything, the buildings included.
+   character's own gear; then rebuild what was lost (after an attack, `rebuild_list` names the destroyed
+   buildings not yet back and `rebuild_plan` stores them as a plan for `build_plan`). Go back to other work only when `under_attack` is gone. `under_attack` `you` means the character itself is being hit (its health, by what): that comes before everything, the buildings included.
 3. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
@@ -90,7 +91,11 @@ The player watches:
 | `interrupted` | Stopped early (`damaged`, `cancelled`, ...). What was done stays done. |
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
-alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`) are news: act on them.
+alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
+`defences_low`) are news: act on them.
+
+`defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
+for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this game; the player's rules carry the same weight as the rules above.
 
