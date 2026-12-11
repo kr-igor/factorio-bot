@@ -49,3 +49,14 @@ def test_one_attack_across_a_grid_line_is_one_place():
     log = AttackLog()
     log.add([ev("attacked", "belt", 415.5, -41.5, 10), ev("destroyed", "belt", 417.5, -41.5, 12)])
     assert len(log.summary(20)["places"]) == 1
+
+
+def test_hits_on_the_character_come_first():
+    log = AttackLog()
+    log.add([ev("attacked", "stone-furnace", 5, 5, 100),
+             {"event": "attacked", "name": "character", "position": {"x": 1, "y": 2},
+              "cause": "small-biter", "health": 180, "tick": 110}])
+    s = log.summary(120)
+    assert list(s)[0] == "you" and s["you"]["health"] == 180 and s["you"]["by"] == ["small-biter"]
+    assert len(s["places"]) == 1 and "defend yourself" in s["notice"]
+    assert log.summary(111 + RECENT_TICKS) is None

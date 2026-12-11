@@ -15,7 +15,7 @@ research moving.
    are under attack, every tool result opens with `under_attack`: where, what was hit or
    destroyed, by what, how many seconds ago. Drop whatever you were doing, including a plan,
    a goal or a wait, and defend that place first: the defences your research allows, supplied, and the
-   character's own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone.
+   character's own gear; then rebuild what was lost. Go back to other work only when `under_attack` is gone. `under_attack` `you` means the character itself is being hit (its health, by what): that comes before everything, the buildings included.
 3. **Keep the factory producing, and defended.** What already works keeps working: fix what is starved,
    blocked, unpowered or destroyed before you build more (`area_status`, `power`,
    `production`). A machine that lacks an ingredient works no faster when upgraded or copied:
