@@ -61,10 +61,11 @@ SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
                 "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
-                "configure", "set_research", "wait", "continue_command", "cancel")
+                "configure", "set_research", "wait", "continue_command", "cancel",
+                "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks", "efficiency")
+                     "supply", "bottlenecks", "efficiency", "network")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -132,6 +133,8 @@ MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
 MAX_MAP_PAGE = 10000
 MAX_ORE_SIDE = 256  # map ore_tiles: an area's tiles per side (the mod's cap)
+MAX_GHOST_SIDE = 64  # deconstruct_mark / cancel_mark / cancel_ghosts: tiles per side (the mod's)
+MAX_NETWORK_RADIUS = 128  # network: tiles around a point (the mod's cap)
 MAX_CAN_PLACE = 200  # can_place: positions per call (the mod's cap)
 CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
@@ -590,7 +593,9 @@ class FactorioServer(MCPServer):
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "supply": self._supply, "bottlenecks": self._bottlenecks,
             "efficiency": self._efficiency,
-            "can_place": self._can_place,
+            "can_place": self._can_place, "network": self._network,
+            "place_ghost": self._place_ghost, "deconstruct_mark": self._deconstruct_mark,
+            "cancel_mark": self._cancel_mark, "cancel_ghosts": self._cancel_ghosts,
             "continue_command": self._continue_command, "cancel": self._cancel,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "goal": self._goal, "decide": self._decide, "lesson": self._lesson,
@@ -940,14 +945,24 @@ class FactorioServer(MCPServer):
         return result
 
     async def _build_plan(self, args: dict) -> dict:
+        as_ghosts = False
+        if _given(args, "as_ghosts"):
+            if not isinstance(args["as_ghosts"], bool):
+                raise ArgError("bad_args", f"as_ghosts must be true or false, got "
+                               f"{args['as_ghosts']!r}")
+            as_ghosts = args["as_ghosts"]
         if _given(args, "plan_name"):
             extra = sorted(k for k in ("entities", "lines", "partial", "skip_built")
                            if _given(args, k))
             if extra:
                 raise ArgError("bad_args", f"plan_name builds a stored plan: leave out "
                                f"{', '.join(extra)}")
+            if as_ghosts:
+                return await self._ghost_stored(args["plan_name"])
             return await self._build_stored(args["plan_name"])
         game_args: dict[str, Any] = {}
+        if as_ghosts:
+            game_args["as_ghosts"] = True
         entities = args.get("entities")
         lines = args.get("lines")
         if entities is not None:
@@ -993,12 +1008,56 @@ class FactorioServer(MCPServer):
             protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
         report = result.get("report")
         if isinstance(report, dict):
-            _lists(report, "built", "remaining", "order", "walks", "lines")
+            _lists(report, "built", "remaining", "order", "walks", "lines", "placed", "skipped")
             for line in report.get("lines") or []:
                 if isinstance(line, dict):
                     _lists(line, "segments")
             shaping.brief_build_report(report)
         return result
+
+    async def _ghost_stored(self, name: Any) -> dict:
+        """build_plan {plan_name, as_ghosts}: the whole stored plan as ghosts, in commands of at
+        most MAX_PLAN_ENTITIES entries (the entities first, then each line); what stands as
+        planned is skipped by the mod, a ghost already there is left as it is. The reports are
+        added up."""
+        name = self._name_arg({"plan_name": name}, "plan_name")
+        plan, _ = self._plan_source({"plan_name": name})
+        entities = list(plan.get("entities") or [])
+        batches: list[dict[str, Any]] = [
+            {"entities": entities[i:i + MAX_PLAN_ENTITIES]}
+            for i in range(0, len(entities), MAX_PLAN_ENTITIES)]
+        batches += [{"lines": [line]} for line in plan.get("lines") or []]
+        if not batches:
+            raise ArgError("bad_args", f"the plan {name!r} has no entries")
+        self._chunk = None
+        total = {"plan_name": name, "ghost_count": 0, "by_name": {}, "need": {}, "skipped": 0,
+                 "failed": [], "failed_total": 0, "commands": 0}
+        last: dict = {}
+        status, reason = protocol.S_FINISHED, None
+        for batch in batches:
+            result = self._action_result(await self.game.run_command(
+                protocol.BUILD_PLAN, {**batch, "as_ghosts": True, "skip_built": True},
+                **self._wait_kwargs()))
+            if result.get("status") == "error":
+                return result
+            last = result
+            rep = result.get("report") if isinstance(result.get("report"), dict) else {}
+            total["commands"] += 1
+            total["ghost_count"] += rep.get("ghost_count") or 0
+            total["failed_total"] += rep.get("failed_total") or 0
+            total["skipped"] += len(rep.get("skipped") or [])
+            for key in ("by_name", "need"):
+                for k, v in (rep.get(key) or {}).items():
+                    total[key][k] = total[key].get(k, 0) + v
+            for f in rep.get("failed") or []:
+                if len(total["failed"]) < 10:
+                    total["failed"].append(f)
+            if result.get("status") != protocol.S_FINISHED:
+                status, reason = result.get("status"), result.get("reason")
+        if not total["failed_total"]:
+            total.pop("failed")
+            total.pop("failed_total")
+        return {**last, "status": status, "reason": reason, "report": total}
 
     async def _pickup(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. stone-furnace")
@@ -1482,6 +1541,87 @@ class FactorioServer(MCPServer):
                                f"{xy!r}")
         game_args["positions"] = pos
         return self._ok(await self.game.can_place(game_args))
+
+    # -------------------------------------------------------------- ghosts and deconstruction
+
+    async def _place_ghost(self, args: dict) -> dict:
+        name = args.get("name")
+        if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
+            raise ArgError("bad_args", f"name must be an entity name like \"assembling-machine-2\" "
+                           f"(lowercase, dashes), got {name!r}")
+        game_args: dict[str, Any] = {"name": name, "x": _number(args, "x"),
+                                     "y": _number(args, "y")}
+        if _given(args, "direction"):
+            if args["direction"] not in DIRECTIONS:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                               f"got {args['direction']!r}")
+            game_args["direction"] = args["direction"]
+        if _given(args, "recipe"):
+            recipe = args["recipe"]
+            if not isinstance(recipe, str) or not PROTOTYPE_NAME_RE.match(recipe):
+                raise ArgError("bad_args", f"recipe must be a recipe name, got {recipe!r}")
+            game_args["recipe"] = recipe
+        return self._action_result(await self.game.run_command(
+            protocol.PLACE_GHOST, game_args, **self._wait_kwargs()))
+
+    @staticmethod
+    def _ghost_selector(args: dict, kinds: bool) -> dict[str, Any]:
+        """An area {x1, y1, x2, y2}, one entity's unit_number, or a point {x, y} (one tree or
+        rock); kinds (deconstruct_mark / cancel_mark): any of buildings, trees, rocks."""
+        out: dict[str, Any] = {}
+        if _given(args, "unit_number"):
+            out["unit_number"] = _unit_number(args)
+        elif any(_given(args, k) for k in ("x1", "y1", "x2", "y2")):
+            area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+            if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+                raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 "
+                               "(x1, y1 is the area's top-left corner)")
+            if area["x2"] - area["x1"] > MAX_GHOST_SIDE or area["y2"] - area["y1"] > MAX_GHOST_SIDE:
+                raise ArgError("bad_args", f"the area is at most {MAX_GHOST_SIDE} tiles per "
+                               "side: split it")
+            out.update(area)
+        elif kinds and (_given(args, "x") or _given(args, "y")):
+            out.update({"x": _number(args, "x"), "y": _number(args, "y")})
+        else:
+            raise ArgError("bad_args", "give an area (x1, y1, x2, y2)" + (
+                ", a unit_number, or a point (x, y)" if kinds else ""))
+        if kinds and _given(args, "kinds"):
+            k = args["kinds"]
+            if not isinstance(k, list) or not k or any(
+                    v not in ("buildings", "trees", "rocks") for v in k):
+                raise ArgError("bad_args", f"kinds must be a list of buildings, trees, rocks, "
+                               f"got {k!r}")
+            out["kinds"] = k
+        return out
+
+    async def _deconstruct_mark(self, args: dict) -> dict:
+        return self._action_result(await self.game.run_command(
+            protocol.DECONSTRUCT_MARK, self._ghost_selector(args, True), **self._wait_kwargs()))
+
+    async def _cancel_mark(self, args: dict) -> dict:
+        return self._action_result(await self.game.run_command(
+            protocol.CANCEL_MARK, self._ghost_selector(args, True), **self._wait_kwargs()))
+
+    async def _cancel_ghosts(self, args: dict) -> dict:
+        sel = self._ghost_selector(args, False)
+        if "unit_number" in sel:
+            raise ArgError("bad_args", "cancel_ghosts takes an area")
+        return self._action_result(await self.game.run_command(
+            protocol.CANCEL_GHOSTS, sel, **self._wait_kwargs()))
+
+    async def _network(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "x") or _given(args, "y"):
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        if _given(args, "radius"):
+            r = args["radius"]
+            if not _is_number(r) or not 0 < r <= MAX_NETWORK_RADIUS:
+                raise ArgError("bad_args", f"radius must be a number from 0 to "
+                               f"{MAX_NETWORK_RADIUS}, got {r!r}")
+            if "x" not in game_args:
+                raise ArgError("bad_args", "radius goes with x and y")
+            game_args["radius"] = r
+        return self._ok(await self.game.network(game_args))
 
     async def _with_death(self, result: dict) -> dict:
         """An action ended because the character died: add the death state (observe_self while
@@ -3189,6 +3329,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Build a stored plan instead of entities / lines: each call builds the "
                         "next part (at most 300 entities) of what is not built yet and that your "
                         "inventory covers, nearest you first; call again to go on.")] = None,
+        as_ghosts: Annotated[bool | None, Field(
+            description="true: place the entries as ghosts (as place_ghost does) instead of "
+                        "building them: anywhere your map shows, no items, no walking; "
+                        "construction robots build them. A whole plan_name plan is placed in "
+                        "one call.")] = None,
     ) -> str:
         """Build several buildings (and optional lines) of your own design by hand with one
         command. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
@@ -3209,9 +3354,89 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         left is covered by your inventory. A crash, a cap or a new session lose nothing: call it
         again."""
         args = {"why": why, "entities": entities, "lines": lines, "partial": partial,
-                "skip_built": skip_built, "plan_name": plan_name}
+                "skip_built": skip_built, "plan_name": plan_name, "as_ghosts": as_ghosts}
         return dumps(await server.dispatch("build_plan", {k: v for k, v in args.items()
                                                           if v is not None}))
+
+    async def place_ghost(
+        name: Annotated[str, Field(description="The entity to build, e.g. assembling-machine-2.")],
+        x: Annotated[float, Field(description="The ghost's centre in map tiles; snapped to the "
+                                              "grid as the cursor does.")],
+        y: Annotated[float, Field(description="See x.")],
+        why: Why,
+        direction: Annotated[str | None, Field(
+            description="north (default), east, south or west.")] = None,
+        recipe: Annotated[str | None, Field(
+            description="An assembling machine's recipe, set on the ghost.")] = None,
+    ) -> str:
+        """Place an entity ghost, as a player does with the build cursor in remote view: anywhere
+        your map shows, out of reach, with or without the item; instant. Construction robots build
+        it from a network's storage (network shows what waits). finished: report.ghost {name,
+        position, direction, unit_number, recipe?}, unchanged (the same ghost was there),
+        recipe_failed. blocked: cannot_place (the game's ghost check refused the spot),
+        uncharted."""
+        args = {"name": name, "x": x, "y": y, "why": why, "direction": direction,
+                "recipe": recipe}
+        return dumps(await server.dispatch("place_ghost", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def deconstruct_mark(
+        why: Why,
+        x1: Annotated[float | None, Field(description="An area's left edge; with y1, x2, y2 "
+                                                      "(at most 64 tiles a side).")] = None,
+        y1: Annotated[float | None, Field(description="Top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Right edge.")] = None,
+        y2: Annotated[float | None, Field(description="Bottom edge.")] = None,
+        unit_number: Annotated[int | None, Field(
+            description="Instead of an area: one entity.")] = None,
+        x: Annotated[float | None, Field(
+            description="Instead of an area: the tile at x, y (a tree or rock).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        kinds: Annotated[list[str] | None, Field(
+            description="Only buildings, trees and / or rocks (default all three).")] = None,
+    ) -> str:
+        """Mark your buildings, trees and rocks in an area for deconstruction, as the
+        deconstruction planner does: anywhere your map shows, instant; construction robots remove
+        them (buildings and what they hold go to the network's storage). At most 500 per call.
+        finished: report.marked, by_name, already, found, capped. blocked: nothing_to_mark."""
+        args = {"why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
+                "x": x, "y": y, "kinds": kinds}
+        return dumps(await server.dispatch("deconstruct_mark", {k: v for k, v in args.items()
+                                                                if v is not None}))
+
+    async def cancel_mark(
+        why: Why,
+        x1: Annotated[float | None, Field(description="An area's left edge; with y1, x2, y2 "
+                                                      "(at most 64 tiles a side).")] = None,
+        y1: Annotated[float | None, Field(description="Top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Right edge.")] = None,
+        y2: Annotated[float | None, Field(description="Bottom edge.")] = None,
+        unit_number: Annotated[int | None, Field(
+            description="Instead of an area: one entity.")] = None,
+        x: Annotated[float | None, Field(
+            description="Instead of an area: the tile at x, y.")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        kinds: Annotated[list[str] | None, Field(
+            description="Only buildings, trees and / or rocks (default all three).")] = None,
+    ) -> str:
+        """Cancel deconstruction orders in an area that robots have not carried out yet; instant.
+        finished: report.cancelled, by_name. blocked: nothing_to_mark (none were marked)."""
+        args = {"why": why, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "unit_number": unit_number,
+                "x": x, "y": y, "kinds": kinds}
+        return dumps(await server.dispatch("cancel_mark", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def cancel_ghosts(
+        x1: Annotated[float, Field(description="The area's left edge (at most 64 tiles a side).")],
+        y1: Annotated[float, Field(description="Top edge.")],
+        x2: Annotated[float, Field(description="Right edge.")],
+        y2: Annotated[float, Field(description="Bottom edge.")],
+        why: Why,
+    ) -> str:
+        """Remove your ghosts in an area (the planner's removal of a ghost); instant. At most 500
+        per call. report.removed, by_name, capped."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why}
+        return dumps(await server.dispatch("cancel_ghosts", args))
 
     async def pickup(
         why: Why,
@@ -3768,6 +3993,27 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("can_place", {k: v for k, v in args.items()
                                                          if v is not None}))
 
+    async def network(
+        x: Annotated[float | None, Field(description="With y: only the networks reaching this "
+                                                      "point, and what waits around it.")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        radius: Annotated[float | None, Field(
+            description="Tiles around x, y (default 64, at most 128).")] = None,
+    ) -> str:
+        """Your logistic networks, their robots and what waits for them; no game time passes.
+        networks: [{id, personal? (the armour's), roboports, positions, coverage {x1, y1, x2, y2},
+        construction and logistic {available, total} robots, charging, waiting_to_charge,
+        stationed, storage {items, kinds, top [{name, count}]}}]. pending: {ghosts, by_name,
+        deconstruct (marked entities), deconstruct_by_name}. blocked: what the ghosts and marked
+        entities examined (at most 400) wait for: no_coverage {count, sample} (no roboport's
+        construction area reaches them), no_robots {count, sample} (a network covers them but has
+        no construction robots), missing_items {item: {ghosts, have, need}} (the network holds
+        fewer than the ghosts need), not_examined. personal: your armour's roboport network
+        (robots_out, ghosts_in_range, ...) when you wear one."""
+        args = {"x": x, "y": y, "radius": radius}
+        return dumps(await server.dispatch("network", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
     async def finished(
         recipe: Annotated[str, Field(description="A recipe name, e.g. "
                                                  "automation-science-pack.")],
@@ -4168,11 +4414,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            supply, bottlenecks, efficiency, pollution, finished, map, can_place, calc_rates, calc_research, where, plan_transform,
+            supply, bottlenecks, efficiency, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
-            place_line, build_plan, pickup, pickup_many,
+            place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
+            pickup, pickup_many,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             configure, set_research, wait, continue_command, cancel,

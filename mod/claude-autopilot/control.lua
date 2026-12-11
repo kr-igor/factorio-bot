@@ -14,6 +14,7 @@ local perf = require("scripts.perf")
 local watch = require("scripts.watch")
 local supply = require("scripts.supply")
 local efficiency = require("scripts.efficiency")
+local construction = require("scripts.construction")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -33,6 +34,11 @@ for kind, act in pairs(require("scripts.actions.settings").actions) do runner.re
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
+local ghost_actions = require("scripts.actions.ghost_actions")
+runner.register("place_ghost", ghost_actions.place_ghost)
+runner.register("deconstruct_mark", ghost_actions.deconstruct_mark)
+runner.register("cancel_mark", ghost_actions.cancel_mark)
+runner.register("cancel_ghosts", ghost_actions.cancel_ghosts)
 runner.register("wait", require("scripts.actions.wait"))
 runner.register("mine_area", require("scripts.actions.mine_area"))
 runner.register("pickup_many", require("scripts.actions.pickup_many"))
@@ -335,6 +341,11 @@ bridge.register("ap_observe_self", function(args)
   end
   local corpses = runner.corpses()
   if #corpses > 0 then out.corpses = corpses end
+  -- the armour's roboport network (robots out, ghosts in range), when the character has one
+  if character ~= nil and character.valid then
+    local personal = construction.personal(character)
+    if personal then out.personal_network = personal end
+  end
   return out
 end)
 
@@ -552,6 +563,22 @@ bridge.register("ap_efficiency", function(args)
   end
   local _, force, surface = observer()
   return efficiency.read(force, surface, area, seconds)
+end)
+
+-- {x?, y?, radius?}: the force's logistic networks (near a point, else all), their robots and
+-- storage, what waits for robots and what blocks it (construction.read). Reads only.
+bridge.register("ap_network", function(args)
+  local ok = true
+  if args.x ~= nil or args.y ~= nil then
+    ok = targets.finite(args.x) and targets.finite(args.y)
+  end
+  if not ok then bridge.fail("bad_args", "x and y (numbers) go together") end
+  if args.radius ~= nil and (not targets.finite(args.radius) or args.radius <= 0) then
+    bridge.fail("bad_args", "radius must be a positive number")
+  end
+  local _, force, surface = observer()
+  local _, character = observed()
+  return construction.read(force, surface, character, args)
 end)
 
 -- {x1, y1, x2, y2}: the measured limit of each machine group, belt run and inserter group in the

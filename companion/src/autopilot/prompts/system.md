@@ -95,10 +95,12 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `belt_contaminated`) are news: act on them.
+`defences_low`, `belt_contaminated`, `construction_stalled`) are news: act on them.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
+
+`construction_stalled` lists ghosts that waited three minutes or more with the same reason, grouped by reason (`no_coverage`: no roboport's construction area reaches them; `no_robots`: a network covers them but has no construction robots; `missing_items`: the network holds fewer of the `item` than the ghosts need), with counts, places and the oldest age.
 
 `belt_contaminated` (also `area_status` `contaminated`) names a belt line carrying an item that no machine, lab, boiler or chest downstream of it takes: the `item`, where the line is (`line_at`), where the item enters it (`enters_at`, `via`: a side-load, splitter or inserter; `entry_unknown` when not found) and what the line's consumers do take.
 
@@ -115,7 +117,7 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.
@@ -123,7 +125,7 @@ a tool.
   `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`,
-  `set_research`, `craft_cancel`. `set_filters` sets a filter inserter's items and mode or a
+  `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
   storage chest's filter; `set_splitter` a splitter's priorities and filter item; `set_requests` a
   requester or buffer chest's requests; `insert_modules` and `remove_modules` move modules between
   your inventory and a machine's module slots; `entity` shows all of these under `settings`. `observe_self` `equipment` shows what the character wears and
@@ -140,6 +142,12 @@ a tool.
   1 s). Never poll with observations: `wait` is how you let time pass for a reason.
 - **Long calls:** one call runs at most about 2 real minutes. Then it returns `yielded` and your
   character stops where it is: `continue_command` to go on, or do something else.
+
+## Ghosts and robots
+
+- `place_ghost` places an entity ghost anywhere your map shows, out of reach and without the item, as a player does in remote view; `build_plan` with `as_ghosts` does that for a whole plan or stored plan.
+- `deconstruct_mark` marks your buildings, trees and rocks in an area for deconstruction as the deconstruction planner does, `cancel_mark` cancels the orders and `cancel_ghosts` removes ghosts in an area.
+- Construction robots in a roboport network build ghosts from the network's storage and remove marked entities; `network` shows the networks, their robots, what waits for them and what blocks it, and `observe_self` `personal_network` the roboport network of your armour.
 
 ## Reach and travel
 
