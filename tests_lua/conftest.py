@@ -43,7 +43,7 @@ defines = {
   entity_status = { working = 1, normal = 2, no_power = 5, low_power = 9, no_ingredients = 18,
                     no_minable_resources = 21, missing_science_packs = 25,
                     waiting_for_source_items = 30, full_output = 32,
-                    waiting_for_space_in_destination = 38, no_ammo = 57, no_fuel = 59 },
+                    waiting_for_space_in_destination = 38, no_ammo = 57, low_input_fluid = 11, no_fuel = 59 },
   inventory = { character_corpse = 1, character_armor = 3, character_guns = 4,
                 character_ammo = 5, turret_ammo = 7, artillery_turret_ammo = 8 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },

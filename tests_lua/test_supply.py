@@ -77,6 +77,7 @@ def test_supply_ratio_starved_and_trace_down_to_ore(rt):
     assert steps[0]["producers"] == 2 and steps[0]["possible_s"] == 0.63
     assert steps[0]["starved"] == 1 and steps[0]["lacking"] == {"iron-ore": 1}
     assert steps[1]["drills"] == 1 and steps[1]["ore_s"] == 0.5 and steps[1]["depleted_drills"] == 1
+    assert sum(steps[0]["statuses"].values()) == 2 and sum(steps[1]["statuses"].values()) == 1
 
 
 def test_supply_items_asked_for(rt):

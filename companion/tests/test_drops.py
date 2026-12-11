@@ -64,3 +64,44 @@ def test_the_cause_reads_supplys_trace():
         "iron-plate (5)",
         "iron-ore: 12.16/s from 48 drills (19 working, 49 depleted)"]
     assert cause(None) is None
+
+
+async def test_the_drop_shows_once_then_every_five_minutes_and_again_when_items_change(
+        tools, fake_game):
+    from autopilot.drops import REMIND_TICKS
+    srv = tools.server
+    srv.game.observation_events = True
+    state = {"packs": ["automation-science-pack"]}
+
+    async def prod(args):
+        per = 4 if args["seconds"] == 60 else 40
+        return {"items": {p: {"produced_per_min": per} for p in state["packs"]}}
+    srv.game.production = prod
+    assert "production_drop" in await tools.call("observe_self")
+    for _ in range(3):                      # same drop, the checks come and go: nothing
+        fake_game.tick += CHECK_TICKS
+        assert "production_drop" not in await tools.call("observe_self")
+    fake_game.tick += REMIND_TICKS          # a reminder after five game minutes
+    assert "production_drop" in await tools.call("observe_self")
+    assert "production_drop" not in await tools.call("observe_self")
+    state["packs"].append("logistic-science-pack")   # a change re-raises at once
+    fake_game.tick += CHECK_TICKS
+    r = await tools.call("observe_self")
+    assert {i["item"] for i in r["production_drop"]["items"]} == {
+        "automation-science-pack", "logistic-science-pack"}
+
+
+def test_the_cause_counts_why_producers_are_not_working():
+    from autopilot.drops import cause
+    t = {"item": "iron-plate", "steps": [
+        {"item": "iron-plate", "actual_s": 3, "producers": 10, "possible_s": 9, "working": 4,
+         "starved": 2, "lacking": {"iron-ore": 2},
+         "statuses": {"working": 4, "no_fuel": 3, "full_output": 3}},
+        {"item": "iron-ore", "actual_s": 1.83, "drills": 18, "working": 2, "depleted_drills": 0,
+         "statuses": {"working": 2, "waiting_for_space_in_destination": 7, "no_power": 2,
+                      "no_fuel": 7}}]}
+    assert cause(t) == [
+        "iron-plate: 3/s of possible 9/s, 2 of 10 producers starved, lacking iron-ore (2); "
+        "6 of 10 producers not working: full_output 3, no_fuel 3",
+        "iron-ore: 1.83/s from 18 drills (2 working, 0 depleted); 16 of 18 drills not working: "
+        "no_fuel 7, waiting_for_space_in_destination 7, no_power 2"]
