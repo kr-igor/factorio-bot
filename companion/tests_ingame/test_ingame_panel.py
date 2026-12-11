@@ -1,7 +1,7 @@
 """The Autopilot panel's status lines against the real game (2.1.25), through the companion's own
 tools on the test server: `goal` sets the Goal line, an action's `why` goes with its ap_act to
 the Now line, the thinking seconds come on the poll. The server has no player, so the lines are
-read with devtools' dev_panel (what every player's panel shows). Display only: nothing Claude
+read with devtools' dev_panel (what every player's panel shows). Display only: nothing the player
 observes changes."""
 import asyncio
 import re
@@ -76,7 +76,7 @@ def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
         assert seen["after"]["thinking"] == "Thinking…"
         assert seen["thinking"]["thinking"] == "Thinking… 40 s"
         assert raw["lines"]["now"]["tooltip"] == "Last: wait: Let the furnaces smelt a few plates"
-        # display only: what Claude observes is the same (but the tick the wait spent)
+        # display only: what the player observes is the same (but the tick the wait spent)
         for k in ("position", "inventory", "health"):
             assert before.get(k) == after.get(k), k
         assert notes["goal"] == "Smelt iron for the first labs"
@@ -105,3 +105,40 @@ def test_goal_command_and_thinking_on_the_panel(harness, tmp_path):
     assert m["status"]["caption"] == "Idle" and m["action"]["caption"] == "Take over"
     assert m["objective"]["editable"] is True
     assert "goal" not in m and "now" not in m and "progress" not in m
+
+
+def test_model_line_and_no_claude_in_the_panel_texts(harness):
+    """ap_start's model and player show as "Model: <model> (<Player>)" while the run is live and
+    "Last model: ..." after it; a start without a model has no line; ap_model sets it again (a
+    resumed run); the panel's texts name no model vendor."""
+    h = harness
+    end_any_run(h)
+    try:
+        teleport(h, 0, 0)
+
+        def line():
+            r = h.rcon("dev_panel", {})
+            assert r["ok"] is True, r
+            m = r["model"].get("model")
+            return m["caption"] if m else None
+
+        r = h.rcon("dev_take_over", {"objective": "in-game model test"})
+        assert h.rcon("ap_start", {"run_id": r["run_id"], "model": "gpt-6.2-sol",
+                                   "player": "codex"})["ok"] is True
+        assert line() == "Model: gpt-6.2-sol (Codex)"
+        status = h.rcon("dev_panel", {})["model"]["status"]
+        texts = [status["caption"], status["tooltip"]]
+        assert h.rcon("ap_model", {"model": "claude-haiku-5-5", "player": "claude"})["ok"] is True
+        assert line() == "Model: claude-haiku-5-5 (Claude)"
+        assert h.rcon("ap_end", {"run_id": r["run_id"], "reason": "done"})["ok"] is True
+        assert line() == "Last model: claude-haiku-5-5 (Claude)"
+        idle = h.rcon("dev_panel", {})["model"]["status"]
+        texts += [idle["caption"], idle["tooltip"]]
+        r = h.rcon("dev_take_over", {"objective": "in-game model test 2"})
+        assert h.rcon("ap_start", {"run_id": r["run_id"]})["ok"] is True
+        assert line() is None
+        live = h.rcon("dev_panel", {})["model"]["status"]
+        texts += [live["caption"], live["tooltip"]]
+        assert not any("Claude" in t for t in texts), texts
+    finally:
+        end_any_run(h)

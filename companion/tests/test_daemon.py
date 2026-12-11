@@ -361,3 +361,41 @@ def test_game_speed_setting_bounds():
     assert Settings.from_env({}).game_speed is None
     with pytest.raises(ValueError):
         Settings.from_env({"AUTOPILOT_GAME_SPEED": "10"})
+
+
+async def test_the_player_model_reaches_the_game_for_each_player_kind(
+        fake_game, fake_claude, dsettings, monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_LOCAL_MODEL", "my-local-model")
+    monkeypatch.setenv("AUTOPILOT_CODEX_MODEL", "gpt-6.2-sol")
+    dsettings.claude_model = "claude-haiku-5-5"
+    for kind, model in (("claude", "claude-haiku-5-5"), ("local", "my-local-model"),
+                        ("codex", "gpt-6.2-sol")):
+        dsettings.player = kind
+        fake_game.model = fake_game.model_player = None
+        d = Daemon(dsettings)
+        try:
+            fake_claude.set(steps=[{"sleep": 30}])
+            fake_game.press_take_over("x")
+            await step_until(d, lambda: fake_game.state == "running")
+            assert (fake_game.model, fake_game.model_player) == (model, kind)
+        finally:
+            await d.shutdown()
+        fake_game.state = "idle"
+
+
+async def test_a_resumed_run_sends_the_model_again(fake_game, fake_claude, dsettings):
+    fake_claude.set(session_id="sess-42", steps=[], exit_code=1, result="crashed")
+    first = Daemon(dsettings)
+    try:
+        fake_game.press_take_over("chop a tree")
+        await step_until(first, lambda: first.active and first.active.suspended)
+    finally:
+        await first.shutdown()
+    fake_game.model = fake_game.model_player = None
+    fake_claude.set(session_id="x", steps=[], result="OBJECTIVE COMPLETE")
+    second = Daemon(dsettings, resume="run-1")
+    try:
+        await step_until(second, lambda: fake_game.state == "idle")
+    finally:
+        await second.shutdown()
+    assert (fake_game.model, fake_game.model_player) == (dsettings.claude_model, "claude")

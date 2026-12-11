@@ -1,9 +1,9 @@
 {
   "name": "claude-autopilot",
   "version": "0.2.0",
-  "title": "Claude Autopilot",
+  "title": "Autopilot",
   "author": "kr-igor",
-  "description": "Lets Claude play the character under player rules, driven over RCON by a companion process.",
+  "description": "Lets a language model play the character under player rules, driven over RCON by a companion process.",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.0", "space-age"]
 }

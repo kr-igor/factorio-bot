@@ -253,6 +253,8 @@ bridge.register("ap_poll", function(args)
   })
 end)
 
+-- ap_start {run_id, pause_while_thinking?, model?, player?}: model (a string) and player
+-- ("claude" | "local" | "codex") are display only (the panel's model line); none: no line.
 -- ap_start {run_id, pause_while_thinking?}: the run option pause_while_thinking (a boolean; left
 -- out: true) says whether the game pauses whenever no command runs (true) or keeps running
 -- between commands (false: the player's decision, 2026-12-09; run.lua). Reply: {paused,
@@ -271,6 +273,7 @@ bridge.register("ap_start", function(args)
   events.reset()
   watch.reset()
   panel.reset_run()
+  panel.set_model(args.model, args.player)
   gui.refresh_all()
   return {paused = game.tick_paused, pause_while_thinking = run.pauses_while_thinking()}
 end)
@@ -876,6 +879,21 @@ bridge.register("ap_goal", function(args)
   local goal = panel.set_goal(text)
   gui.refresh_all()
   return {goal = goal}
+end)
+
+-- ap_model {model?, player?}: the panel's model line again (a resumed run's companion sends it
+-- as ap_start does). Display only.
+bridge.register("ap_model", function(args)
+  if args.model ~= nil and type(args.model) ~= "string" then
+    bridge.fail("bad_args", "model must be a string")
+  end
+  if args.player ~= nil and type(args.player) ~= "string" then
+    bridge.fail("bad_args", "player must be a string")
+  end
+  if run.state() == "idle" then bridge.fail("no_run", "no run") end
+  local m = panel.set_model(args.model, args.player)
+  gui.refresh_all()
+  return {model = m and m.model or nil}
 end)
 
 bridge.register("ap_status", function(args)

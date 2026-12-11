@@ -48,7 +48,7 @@ def test_new_player_gets_the_window():
 
 def test_element_tree_and_styles(lua_mod):
     w = window(lua_mod)
-    assert w.type == "frame" and w.style.width == 380 and w.tags.autopilot_gui == 3
+    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 3
     assert names(w) == ["autopilot_header", "autopilot_body"]
     h = header(lua_mod)
     assert names(h) == ["autopilot_title", "autopilot_drag", "autopilot_status",
@@ -60,16 +60,46 @@ def test_element_tree_and_styles(lua_mod):
     assert h.autopilot_minimise.style.name == "frame_action_button"
     assert h.autopilot_minimise.sprite == "utility/collapse"
     b = body(lua_mod)
-    assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_progress",
+    assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_progress",
                         "autopilot_objective_row", "autopilot_objective", "autopilot_last",
                         "autopilot_note_row", "autopilot_note_box", "autopilot_note_buttons"]
     assert b.autopilot_goal.style.name == "bold_label" and b.autopilot_goal.style.single_line is False
-    assert b.autopilot_now.style.name == "grey_label" and b.autopilot_now.style.font == "default-small"
+    assert b.autopilot_now.style.name == "grey_label"
     assert names(b.autopilot_progress) == ["autopilot_progress_label", "autopilot_progress_bar"]
     assert b.autopilot_progress.autopilot_progress_bar.type == "progressbar"
     assert names(b.autopilot_objective_row) == ["autopilot_objective_line",
                                                 "autopilot_objective_toggle"]
     assert b.autopilot_objective.type == "text-box"
+
+
+def test_window_is_wide_and_its_texts_name_no_model(lua_mod):
+    w = window(lua_mod)
+    b = body(lua_mod)
+    assert w.style.width == 560
+    assert b.autopilot_objective.style.width == 536 and b.autopilot_objective.style.height == 120
+    assert header(lua_mod).autopilot_title.caption == "Autopilot"
+    assert b.autopilot_note_row.autopilot_note_label.caption == "Add for the player"
+    assert "Claude" not in b.autopilot_note_buttons.autopilot_note_rule.tooltip
+
+
+def test_model_line_shows_while_live_and_the_last_one_when_idle(lua_mod):
+    b = body(lua_mod)
+    assert b.autopilot_model.visible is False
+    lua_mod.run.request(1, "x")
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    lua_mod.invoke("ap_start", f'{{"run_id":"{rid}","model":"gpt-6.2-sol","player":"codex"}}')
+    assert b.autopilot_model.visible and b.autopilot_model.caption == "Model: gpt-6.2-sol (Codex)"
+    lua_mod.invoke("ap_end", f'{{"run_id":"{rid}","reason":"claude_finished"}}')
+    assert b.autopilot_model.caption == "Last model: gpt-6.2-sol (Codex)"
+    # a run started without a model: no model line
+    lua_mod.run.request(1, "y")
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}')
+    assert b.autopilot_model.visible is False
+    # a resumed run's companion sends it with ap_model; bad args are refused
+    assert lua_mod.invoke("ap_model", '{"model":"claude-haiku-5-5","player":"claude"}')["ok"]
+    assert b.autopilot_model.caption == "Model: claude-haiku-5-5 (Claude)"
+    assert lua_mod.invoke("ap_model", '{"model":5}')["error"] == "bad_args"
 
 
 def test_window_is_out_of_the_top_left_corner(lua_mod):
@@ -111,7 +141,7 @@ def test_status_chip_per_state(lua_mod):
     assert chip.caption == "Starting" and chip.style.font_color.g == 0.82
     rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
     lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}')
-    # started paused, no command yet: Claude is thinking
+    # started paused, no command yet: the player is thinking
     assert chip.caption == "Thinking" and chip.style.font_color.b == 1.0
     assert "paused" in chip.tooltip and "Take back" in chip.tooltip
     lua_mod.invoke("ap_poll", '{"thinking_s": 15}')
@@ -198,7 +228,7 @@ def test_objective_collapsed_while_running_with_a_toggle(lua_mod):
     b = body(lua_mod)
     row = b.autopilot_objective_row
     line = row.autopilot_objective_line
-    assert line.caption.endswith("…") and len(line.caption) == 50
+    assert line.caption.endswith("…") and len(line.caption) == 75
     assert line.tooltip == long and line.style.single_line is True
     assert b.autopilot_objective.visible is False
     toggle = row.autopilot_objective_toggle
@@ -247,10 +277,11 @@ def test_box_cleared_after_take_back_timeout(lua_mod):
 
 
 def test_long_last_objective_is_shortened_in_the_label(lua_mod):
-    long = "Automate iron plate smelting with burner drills feeding stone furnaces, all fuelled"
+    long = ("Automate iron plate smelting with burner drills feeding stone furnaces, all fuelled "
+            "by hand at first and later by a coal belt, then mine copper the same way")
     run_and_end(lua_mod, long)
     last = body(lua_mod).autopilot_last
-    assert last.caption.endswith("…") and len(last.caption) < 80
+    assert last.caption.endswith("…") and len(last.caption) < 120
     assert long in last.tooltip
 
 
@@ -286,7 +317,7 @@ def old_window(m, p, location=(40, 300), text=""):
     w.location = lt({"x": location[0], "y": location[1]})
     hd = w.add(lt({"type": "flow", "name": "autopilot_header", "direction": "horizontal"}))
     hd.add(lt({"type": "button", "name": "autopilot_toggle", "caption": "Autopilot"}))
-    hd.add(lt({"type": "label", "name": "autopilot_title", "caption": "Claude Autopilot"}))
+    hd.add(lt({"type": "label", "name": "autopilot_title", "caption": "Autopilot"}))
     f = w.add(lt({"type": "flow", "name": "autopilot_frame", "direction": "vertical"}))
     for name in ("autopilot_state", "autopilot_goal", "autopilot_now", "autopilot_thinking"):
         f.add(lt({"type": "label", "name": name, "caption": ""}))
@@ -367,7 +398,7 @@ def test_live_tick_rebuilds_a_missing_window_and_idle_tick_does_nothing(lua_mod)
     assert header(m).autopilot_action.caption == "Take back"
 
 
-# ------------------------------------------------------------------ "Add for Claude" (notes)
+# ------------------------------------------------------------------ "Add for the player" (notes)
 
 def note_els(m):
     b = body(m)
@@ -376,7 +407,7 @@ def note_els(m):
 
 def test_note_row_is_collapsed_by_default(lua_mod):
     row, box, buttons = note_els(lua_mod)
-    assert row.autopilot_note_label.caption == "Add for Claude"
+    assert row.autopilot_note_label.caption == "Add for the player"
     assert row.autopilot_note_toggle.sprite == "utility/expand"
     assert not row.autopilot_note_state.visible
     assert not box.visible and not buttons.visible

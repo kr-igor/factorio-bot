@@ -126,13 +126,28 @@ class GameClient:
         """ap_goal: the panel's goal line (display only)."""
         return await self._call(protocol.GOAL, {"text": text})
 
-    async def start(self, run_id: str, pause_while_thinking: bool | None = None) -> dict:
+    async def start(self, run_id: str, pause_while_thinking: bool | None = None,
+                    model: str | None = None, player: str | None = None) -> dict:
         """ap_start. `pause_while_thinking`: the run option (None: left out, the mod's default,
-        which pauses); False keeps the game running between commands."""
+        which pauses); False keeps the game running between commands. `model` / `player`: the
+        panel's model line (display only; left out when None)."""
         args: dict[str, Any] = {"run_id": run_id}
         if pause_while_thinking is not None:
             args["pause_while_thinking"] = bool(pause_while_thinking)
+        if model:
+            args["model"] = model
+            if player:
+                args["player"] = player
         return await self._call(protocol.START, args)
+
+    async def set_model(self, model: str | None, player: str | None = None) -> dict:
+        """ap_model: the panel's model line again (a resumed run; display only)."""
+        args: dict[str, Any] = {}
+        if model:
+            args["model"] = model
+            if player:
+                args["player"] = player
+        return await self._call(protocol.MODEL, args)
 
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})

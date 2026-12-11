@@ -968,7 +968,7 @@ handlers.dev_panel = function(args)
   return remote.call(AUTOPILOT, "panel_lines")
 end
 
--- As if a player typed `text` into the window's "Add for Claude" box and pressed "Add rule" /
+-- As if a player typed `text` into the window's "Add for the player" box and pressed "Add rule" /
 -- "Add lesson" (`kind` = "rule" | "lesson"; `player` = the player index, default 1: the server has
 -- none, so the note carries the player's name only when there is one). The only way to make a
 -- note without the window.

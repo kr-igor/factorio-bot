@@ -186,6 +186,18 @@ class Settings:
     # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
     # keeps and compacts its own context, so the daemon's handoff never fires for it.
     player: str = "claude"
+
+    def player_model(self) -> tuple[str | None, str]:
+        """The model the chosen player uses, and the player kind: what the panel shows. Claude:
+        claude_model (None: the account default, unnamed); local / codex: the model their own
+        config would use (AUTOPILOT_LOCAL_MODEL / AUTOPILOT_CODEX_MODEL)."""
+        if self.player == "local":
+            from autopilot import localplayer
+            return localplayer.Config().model, "local"
+        if self.player == "codex":
+            from autopilot import codexplayer
+            return codexplayer.Config().model, "codex"
+        return self.claude_model, "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is
     wiki_cache_dir: Path | None = None

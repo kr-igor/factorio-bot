@@ -1,4 +1,4 @@
--- The player's GUI: the "Claude Autopilot" window. Display and the player's own controls only:
+-- The player's GUI: the "Autopilot" window. Display and the player's own controls only:
 -- nothing here is read by any observation or action (honesty.lua's audit list, item R).
 --
 -- Where it sits: in player.gui.screen, at the left edge a quarter of the way down the screen, and
@@ -9,16 +9,16 @@
 --
 -- The element tree (names without the "autopilot_" prefix):
 --
---   window              frame, vertical, width 380, tags {autopilot_gui = VERSION}
+--   window              frame, vertical, width 560, tags {autopilot_gui = VERSION}
 --     header            flow, horizontal
---       title           label "Claude Autopilot" (style frame_title), drags the window
+--       title           label "Autopilot" (style frame_title), drags the window
 --       drag            empty-widget (style draggable_space_header, stretches), drags the window
 --       status          label (style bold_label, coloured): the status chip (panel.status)
 --       action          button "Take over" (idle) / "Take back" (a run is live)
 --       minimise        sprite-button (style frame_action_button): collapse / expand the body
 --     body              flow, vertical; hidden while minimised (per player, storage.gui)
 --       goal            label (bold_label), wraps onto two lines: "Goal: ..." (run live only)
---       now             label (grey_label, default-small), one line: "Now: kind: why" / "Last: ..."
+--       now             label (grey_label), one line: "Now: kind: why" / "Last: ..."
 --       progress        flow, horizontal (run live and the objective has a rate target only)
 --         progress_label  label "Green science 3.8 / 10 per s"
 --         progress_bar    progressbar, measured / target
@@ -29,13 +29,13 @@
 --                       while a run is live
 --       last            label "Last objective: ..." (idle, after a run)
 --       note_row        flow, horizontal (always)
---         note_label    label "Add for Claude" (bold_label)
+--         note_label    label "Add for the player" (bold_label)
 --         note_state    label (grey_label, default-small): "sent" / "seen" for the player's
 --                       latest note (hidden before the first)
 --         note_toggle   sprite-button (mini_button): show / hide the note box (collapsed by default)
 --       note_box        text-box (at most notes.MAX_TEXT characters), shown only when expanded
 --       note_buttons    flow, horizontal, shown only when expanded
---         note_rule     button "Add rule": a constraint Claude must follow in this game
+--         note_rule     button "Add rule": a constraint the player must follow in this game
 --         note_lesson   button "Add lesson": a fact about this game
 --       The note goes to notes.lua (storage); the companion writes it to this game's adjustments.
 --
@@ -64,6 +64,7 @@ local MINIMISE = "autopilot_minimise"
 local BODY = "autopilot_body"
 local GOAL = "autopilot_goal"
 local NOW = "autopilot_now"
+local MODEL = "autopilot_model"
 local PROGRESS = "autopilot_progress"
 local PROGRESS_LABEL = "autopilot_progress_label"
 local PROGRESS_BAR = "autopilot_progress_bar"
@@ -84,8 +85,8 @@ local NOTE_LESSON = "autopilot_note_lesson"
 local OLD_TOGGLE = "autopilot_toggle"
 local OLD_FRAME = "autopilot_frame"
 
-local WIDTH = 380
-local TEXT_WIDTH = 356  -- the body's width inside the frame's padding
+local WIDTH = 560
+local TEXT_WIDTH = 536  -- the body's width inside the frame's padding
 -- Initial location: left edge, this fraction of the screen height down.
 local TOP_FRACTION = 0.25
 
@@ -156,7 +157,7 @@ function gui.model(p, player_index)
   local latest = player_index and notes.latest(player_index)
   if latest then
     m.note.state = latest.seen and "seen" or "sent"
-    m.note.tooltip = (latest.seen and "Claude's companion has taken your last note: "
+    m.note.tooltip = (latest.seen and "The companion has taken your last note: "
                       or "Waiting for the companion to pick up your last note: ")
                      .. latest.kind .. ": " .. panel.shorten(latest.text, panel.LAST_CUT)
   end
@@ -165,6 +166,7 @@ function gui.model(p, player_index)
     m.goal, m.now = lines.goal, lines.now
     m.thinking = lines.thinking
   end
+  m.model = panel.model_line(not idle)
   m.progress = gui.progress()
   if idle then
     m.objective = {editable = true}
@@ -204,7 +206,7 @@ local function build_window(player, location, typed)
   local header = w.add{type = "flow", name = HEADER, direction = "horizontal"}
   header.style.vertical_align = "center"
   header.style.horizontal_spacing = 6
-  local title = header.add{type = "label", name = TITLE, caption = "Claude Autopilot",
+  local title = header.add{type = "label", name = TITLE, caption = "Autopilot",
                            style = "frame_title", tooltip = "Drag to move this window"}
   title.drag_target = w
   local drag = header.add{type = "empty-widget", name = DRAG, style = "draggable_space_header"}
@@ -213,7 +215,7 @@ local function build_window(player, location, typed)
   drag.style.horizontally_stretchable = true
   drag.drag_target = w
   header.add{type = "label", name = STATUS, caption = "", style = "bold_label"}
-  -- (the default button is at least 108 px wide: narrower, so the header fits 380 px)
+  -- (the default button is at least 108 px wide: narrower, so the header fits 560 px)
   local button = header.add{type = "button", name = ACTION, caption = "Take over"}
   button.style.minimal_width = 72
   button.style.height = 28
@@ -225,9 +227,12 @@ local function build_window(player, location, typed)
   goal.style.single_line = false
   goal.style.maximal_width = TEXT_WIDTH
   local now = body.add{type = "label", name = NOW, caption = "", style = "grey_label"}
-  now.style.font = "default-small"
   now.style.single_line = true
   now.style.maximal_width = TEXT_WIDTH
+  local model = body.add{type = "label", name = MODEL, caption = "", style = "grey_label"}
+  model.style.single_line = true
+  model.style.maximal_width = TEXT_WIDTH
+  model.visible = false
   local prog = body.add{type = "flow", name = PROGRESS, direction = "horizontal"}
   prog.style.vertical_align = "center"
   local pl = prog.add{type = "label", name = PROGRESS_LABEL, caption = ""}
@@ -246,14 +251,14 @@ local function build_window(player, location, typed)
   local box = body.add{type = "text-box", name = OBJECTIVE, text = typed or ""}
   box.word_wrap = true
   box.style.width = TEXT_WIDTH
-  box.style.height = 80
+  box.style.height = 120
   local last = body.add{type = "label", name = LAST, caption = ""}
   last.style.maximal_width = TEXT_WIDTH
   last.style.single_line = false
   for _, el in pairs({goal, now, prog, row, last}) do el.visible = false end
   local nrow = body.add{type = "flow", name = NOTE_ROW, direction = "horizontal"}
   nrow.style.vertical_align = "center"
-  nrow.add{type = "label", name = NOTE_LABEL, caption = "Add for Claude", style = "bold_label",
+  nrow.add{type = "label", name = NOTE_LABEL, caption = "Add for the player", style = "bold_label",
            tooltip = "Type a rule or a lesson for this game. It is kept with this game only."}
   local ns = nrow.add{type = "label", name = NOTE_STATE, caption = "", style = "grey_label"}
   ns.style.font = "default-small"
@@ -269,7 +274,7 @@ local function build_window(player, location, typed)
   nbox.visible = false
   local nb = body.add{type = "flow", name = NOTE_BUTTONS, direction = "horizontal"}
   nb.add{type = "button", name = NOTE_RULE, caption = "Add rule",
-         tooltip = "A constraint Claude must follow in this game"}
+         tooltip = "A constraint the player must follow in this game"}
   nb.add{type = "button", name = NOTE_LESSON, caption = "Add lesson",
          tooltip = "A fact about this game"}
   nb.visible = false
@@ -314,6 +319,11 @@ local function refresh_window(player, w)
     set(el, "caption", line and line.caption or "")
     set(el, "tooltip", line and line.tooltip or "")
   end
+
+  local mel = body[MODEL]
+  set(mel, "visible", m.model ~= nil)
+  set(mel, "caption", m.model and m.model.caption or "")
+  set(mel, "tooltip", m.model and m.model.tooltip or "")
 
   local prog = body[PROGRESS]
   set(prog, "visible", m.progress ~= nil)
@@ -373,7 +383,7 @@ function gui.captions(player)
   local function shown(el) return el.visible and el.caption or nil end
   local out = {version = (w.tags or {}).autopilot_gui, status = header[STATUS].caption,
                action = header[ACTION].caption, minimised = not body.visible,
-               goal = shown(body[GOAL]), now = shown(body[NOW]), last = shown(body[LAST])}
+               goal = shown(body[GOAL]), now = shown(body[NOW]), model = shown(body[MODEL]), last = shown(body[LAST])}
   if body[PROGRESS].visible then
     out.progress = {caption = body[PROGRESS][PROGRESS_LABEL].caption,
                     value = body[PROGRESS][PROGRESS_BAR].value}
@@ -450,7 +460,7 @@ local function action(player)
   if state == "idle" then
     local ok, why = run.request(player.index, body[OBJECTIVE].text)
     if not ok and why == "no_objective" then
-      player.print("Claude Autopilot: type an objective first.")
+      player.print("Autopilot: type an objective first.")
       if prefs(player.index).minimised then
         prefs(player.index).minimised = false
         refresh(player)
@@ -473,7 +483,7 @@ function gui.send_note(player, kind)
   if body == nil then return false end
   local n, why = notes.add(player, kind, body[NOTE_BOX].text)
   if n == nil then
-    player.print("Claude Autopilot: " .. (REFUSED[why] or "the note was refused."))
+    player.print("Autopilot: " .. (REFUSED[why] or "the note was refused."))
     return false
   end
   body[NOTE_BOX].text = ""
