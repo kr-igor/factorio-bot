@@ -122,7 +122,11 @@ a tool.
 - **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`,
   `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
-  `set_research`, `craft_cancel`. `observe_self` `equipment` shows what the character wears and
+  `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`,
+  `set_research`, `craft_cancel`. `set_filters` sets a filter inserter's items and mode or a
+  storage chest's filter; `set_splitter` a splitter's priorities and filter item; `set_requests` a
+  requester or buffer chest's requests; `insert_modules` and `remove_modules` move modules between
+  your inventory and a machine's module slots; `entity` shows all of these under `settings`. `observe_self` `equipment` shows what the character wears and
   carries (armor, guns with their ammo).
 - **Crafting:** `craft` puts crafts in your crafting queue and returns at once (`wait: true`
   runs the game until they are done instead). The queue works at your crafting speed whenever

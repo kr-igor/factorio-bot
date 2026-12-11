@@ -15,7 +15,8 @@ from fake_game import PASSWORD
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "craft_cancel",
              "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many",
-             "insert", "take", "service", "equip", "unequip", "configure", "set_research", "wait",
+             "insert", "take", "service", "equip", "unequip", "set_filters", "set_splitter", "set_requests",
+             "insert_modules", "remove_modules", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
              "supply", "bottlenecks", "efficiency",
@@ -1311,6 +1312,11 @@ VALID = {
     "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
     "service": {"targets": [103], "insert": {"iron-plate": 2}},
     "equip": {"item": "heavy-armor"}, "unequip": {"slot": "armor"},
+    "set_filters": {"unit_number": 103, "items": ["coal"]},
+    "set_splitter": {"unit_number": 103, "filter": "coal"},
+    "set_requests": {"unit_number": 103, "requests": [{"item": "coal", "count": 5}]},
+    "insert_modules": {"unit_number": 103, "module": "speed-module"},
+    "remove_modules": {"unit_number": 103},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 
