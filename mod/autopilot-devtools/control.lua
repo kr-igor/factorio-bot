@@ -182,9 +182,16 @@ local science_tick
 -- below (copy check): the module io checks' samples, every few ticks
 local io_tick
 
--- {x, y}: teleport the test character to the nearest free spot.
+-- {x, y, raw?}: teleport the test character to the nearest free spot (raw: exactly there, even
+-- where its box overlaps a building).
 handlers.dev_teleport = function(args)
   local c = need_test_character()
+  if args.raw then
+    c.walking_state = {walking = false, direction = defines.direction.north}
+    c.mining_state = {mining = false}
+    c.teleport({x = args.x, y = args.y})
+    return {position = pos_of(c.position)}
+  end
   local pos = c.surface.find_non_colliding_position("character", {x = args.x, y = args.y}, 16, 0.25)
   if not pos then return {ok = false, error = "no_position"} end
   c.walking_state = {walking = false, direction = defines.direction.north}
@@ -1452,6 +1459,10 @@ end
 --   starved_line: a stone furnace smelting iron plates (infinity chest of ore, inserter) onto a
 --               belt along three gear assemblers (assembling machine 1, an inserter in and one out into a chest each): the
 --               plates are far fewer than the assemblers take;
+--   contamination_line: iron plates (infinity chest, loader) on a belt east along row 10 past two gear
+--               assemblers (an inserter in each); with `coal` true a coal belt (infinity chest, loader)
+--               runs north up column 8 and side-loads onto it at x 8.5 (out.entry = the coal
+--               belt next to it, out.join = the iron belt it joins);
 --   belt_dense: a belt full of iron plates (infinity chest, loader, blocked end) and a powered
 --               gear assembler with none;
 --   route_belt: a belt fed iron plates, an empty trunk belt across the slot and a burner
@@ -1556,6 +1567,37 @@ handlers.dev_scene = function(args)
       put(scene, "wooden-chest", x, 4.5)
     end
     out.furnace = brief_of(f)
+  elseif kind == "contamination_line" then
+    scene = new_scene(kind)
+    local S, W = defines.direction.south, defines.direction.west
+    put(scene, "substation", 4, 5)
+    put(scene, "substation", 14, 5)
+    local eei = put(scene, "electric-energy-interface", 4, 2)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local src = put(scene, "infinity-chest", 1.5, 10.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 2.5, 10.5, {direction = E, type = "output"})
+    local belts = {}
+    for x = 3, 17 do belts[x] = put(scene, "transport-belt", x + 0.5, 10.5, {direction = E}) end
+    for _, x in ipairs({12.5, 15.5}) do
+      local am = put(scene, "assembling-machine-1", x, 7.5)
+      am.set_recipe("iron-gear-wheel")
+      put(scene, "inserter", x, 9.5, {direction = S})
+      put(scene, "inserter", x, 5.5, {direction = S})
+      put(scene, "wooden-chest", x, 4.5)
+    end
+    if args.coal then
+      local coal = put(scene, "infinity-chest", 8.5, 19.5)
+      coal.set_infinity_container_filter(1, {name = "coal", count = 100, mode = "exactly"})
+      put(scene, "loader-1x1", 8.5, 18.5, {direction = N, type = "output"})
+      local first = nil
+      for y = 11, 17 do
+        local b = put(scene, "transport-belt", 8.5, y + 0.5, {direction = N})
+        first = first or b
+      end
+      out.entry, out.join = brief_of(first), brief_of(belts[8])
+    end
   elseif kind == "belt_dense" then
     scene = new_scene(kind)
     put(scene, "substation", 4, 8)
@@ -1571,7 +1613,7 @@ handlers.dev_scene = function(args)
     out.assembler = brief_of(am)
   else
     return {ok = false, error = "bad_args",
-            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line or belt_dense"}
+            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line, contamination_line or belt_dense"}
   end
   out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
   return out

@@ -2880,7 +2880,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def walk_to(x: Coord, y: Coord, why: Why) -> str:
         """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
         tile of it. Game time passes while you walk. finished: report.position,
-        distance_walked. blocked: no_path (nothing leads there: choose another point) or stuck
+        distance_walked. blocked: goal_uncharted (the point is in ungenerated or uncharted land;
+        report.nearest_charted is the last charted point toward it), no_path (nothing leads
+        there: choose another point) or stuck
         (something is in the way: walk around it in shorter legs). Paths go only through land
         your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
         walk to the edge of what your map shows and go on from there."""

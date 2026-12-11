@@ -225,6 +225,7 @@ function fake.new_game()
       autoplace_controls = { ["iron-ore"] = { frequency = 1, size = 1, richness = 1 } },
     } } },
   }
+  game.connected_players = {}
   game.get_player = function(i) return game.players[i] end
   -- a dedicated server unless a test sets game.multiplayer = false; server_save calls are kept
   game.multiplayer, game.saves = true, {}
@@ -1075,6 +1076,11 @@ world.surface = {
   find_non_colliding_position = function(name, pos, radius, precision)
     return world.free_spot
   end,
+  -- world.ungenerated["cx,cy"] = true: a chunk that is not generated
+  is_chunk_generated = function(c)
+    local cx, cy = c.x or c[1], c.y or c[2]
+    return not world.ungenerated[cx .. "," .. cy]
+  end,
   request_path = function(params)
     local id = world.next_path_id
     world.next_path_id = id + 1
@@ -1083,6 +1089,12 @@ world.surface = {
   end,
   find_entities_filtered = function(f)
     local out = {}
+    -- a query by collision layers (walk.lua's start check): tests set world.start_collides = true
+    -- for "something overlaps the box"
+    if f.collision_mask ~= nil then
+      if world.start_collides then out[1] = { valid = true } end
+      return out
+    end
     local types = nil
     if f.type then
       types = {}
@@ -1157,6 +1169,7 @@ world.place_checks = {}
 world.tiles, world.pollution, world.chunks = {}, {}, {}
 world.water_tiles = { water = true, deepwater = true }
 world.surface.find_tiles_filtered = function(f)
+  if f.collision_mask and f.limit then return {} end
   local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
   local x1, y1, x2, y2 = a.x or a[1], a.y or a[2], b.x or b[1], b.y or b[2]
   local out = {}
@@ -1198,6 +1211,7 @@ rawset(world.force, "get_spawn_position", function() return { x = 0, y = 0 } end
 -- The force's map: every chunk is charted except world.uncharted["cx,cy"] = true;
 -- world.chart_calls counts is_chunk_charted calls.
 world.uncharted, world.chart_calls = {}, 0
+world.ungenerated = {}
 rawset(world.force, "is_chunk_charted", function(surface, c)
   world.chart_calls = world.chart_calls + 1
   local cx, cy = c.x or c[1], c.y or c[2]

@@ -95,10 +95,12 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`) are news: act on them.
+`defences_low`, `belt_contaminated`) are news: act on them.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
+
+`belt_contaminated` (also `area_status` `contaminated`) names a belt line carrying an item that no machine, lab, boiler or chest downstream of it takes: the `item`, where the line is (`line_at`), where the item enters it (`enters_at`, `via`: a side-load, splitter or inserter; `entry_unknown` when not found) and what the line's consumers do take.
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this game; the player's rules carry the same weight as the rules above.
 
@@ -149,7 +151,7 @@ a tool.
     chunks (64 tiles) around you are revealed.
   - Beyond that is unknown land (`uncharted_chunks` in `scan`, `map` and `pollution`), not empty
     land. The planning tools don't check or route across it.
-  - `walk_to` cannot find a path into land your map doesn't show (`no_path`). For a long trip,
+  - `walk_to` to a point in an ungenerated or uncharted chunk is refused as `goal_uncharted`, with the nearest charted point toward it in the report. `walk_to` cannot find a path into land your map doesn't show (`no_path`). For a long trip,
     walk to the edge of what it shows, then on from there, leg by leg. `no_path` means no route
     was found to that point, not that there is no land beyond it.
 
@@ -362,7 +364,8 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 - `route` lays a belt or pipe between two points you choose, around what the map shows.
 - `plan_transform` moves or turns a plan; `plan_footprint` measures it.
 - `area_status` shows what is starved, full or unpowered in an area at once: use it instead of
-  opening buildings one by one.
+  opening buildings one by one; its `contaminated` lists belt lines in the area that carry an
+  item nothing downstream takes (the `belt_contaminated` alert's fields).
 - `mine_area` clears trees and rocks from a site; `pickup_many` takes buildings back.
 
 **Layout scripts:**

@@ -13,6 +13,7 @@ local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
 local crafting = require("scripts.crafting")
 local equipment = require("scripts.equipment")
+local contamination = require("scripts.contamination")
 
 local observe = {}
 
@@ -1311,7 +1312,10 @@ observe._h = {get = get, r2 = r2, json_size = json_size, belt_runs = belt_runs,
 --   inserters: {status = count};
 --   belts:     {runs_total, backed_up, empty, moving} and runs (at most MAX_RUNS, backed up first,
 --              then empty, then the longest): {state, from, to, direction, belts, fill {left,
---              right} (0..1), items {left = {item = n}, right = ...}}.
+--              right} (0..1), items {left = {item = n}, right = ...}};
+--   contaminated: (only when there are some, at most 3) belt lines in the area that carry an item
+--              no consumer along them takes, as contamination.lua found them (the belt_contaminated
+--              alert's fields), confirmed by two passes.
 function observe.area_status(force, surface, area)
   local box = {{area.x1, area.y1}, {area.x2, area.y2}}
   local found = surface.find_entities_filtered{area = box, force = force}
@@ -1366,6 +1370,8 @@ function observe.area_status(force, surface, area)
   local out = {area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2},
                machines = machines, problems = problems, problems_total = problems_total,
                inserters = inserters, belts = belt_counts, runs = runs, tick = game.tick}
+  local contaminated = contamination.in_area(area)
+  if #contaminated > 0 then out.contaminated = contaminated end
   fit_lists(out, {problems, runs})
   return out
 end
