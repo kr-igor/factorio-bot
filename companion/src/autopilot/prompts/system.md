@@ -146,7 +146,7 @@ a tool.
 
 ## Ghosts and robots
 
-- `place_ghost` places an entity ghost anywhere your map shows, out of reach and without the item, as a player does in remote view; `build_plan` with `as_ghosts` does that for a whole plan or stored plan.
+- `place_ghost` places an entity ghost anywhere your map shows, out of reach and without the item, as a player does in remote view; `build_plan` with `as_ghosts` does that for a whole plan or stored plan. A ghost is only an order: it stays unbuilt until construction robots of a network that covers it build it.
 - `deconstruct_mark` marks your buildings, trees and rocks in an area for deconstruction as the deconstruction planner does, `cancel_mark` cancels the orders and `cancel_ghosts` removes ghosts in an area.
 - Construction robots in a roboport network build ghosts from the network's storage and remove marked entities; `network` shows the networks, their robots, what waits for them and what blocks it, and `observe_self` `personal_network` the roboport network of your armour.
 
