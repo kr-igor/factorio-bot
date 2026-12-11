@@ -60,7 +60,8 @@ KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "confi
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
          "set_requests", "insert_modules", "remove_modules", "place_ghost", "deconstruct_mark",
-         "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule")
+         "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
+         "attack_base", "use_item", "grid_insert", "grid_remove")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -1114,6 +1115,15 @@ class FakeGame:
             if not nets:
                 raise _BadArgs(f"no pole of yours with unit_number {unit}")
             reply["networks"], reply["networks_total"] = nets, len(nets)
+        return {**reply, "tick": self.tick}
+
+    def _cmd_enemies(self, args: dict) -> dict:
+        self._require_run()
+        self.enemies_calls = getattr(self, "enemies_calls", []) + [dict(args)]
+        reply = json.loads(json.dumps(getattr(self, "enemies_reply", {
+            "units": [], "spawners": [], "worms": [], "others": [], "bases": [],
+            "units_total": 0, "spawners_total": 0, "worms_total": 0,
+            "evolution": {"factor": 0.0, "unit_tier": "small"}})))
         return {**reply, "tick": self.tick}
 
     def _cmd_trains(self, args: dict) -> dict:

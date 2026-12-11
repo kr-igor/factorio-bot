@@ -3401,6 +3401,8 @@ handlers.dev_roboport = function(args)
   return out
 end
 
+require("combat_dev")(handlers, test_character)
+
 for name, fn in pairs(handlers) do
   commands.add_command(name, "autopilot-devtools (RCON only)", function(cmd)
     if cmd.player_index ~= nil then

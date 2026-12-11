@@ -48,6 +48,12 @@ function equipment.gun_takes(gun, category)
   return false
 end
 
+local function try_read(f)
+  local ok, v = pcall(f)
+  if ok then return v end
+  return nil
+end
+
 local function stack_at(inv, i)
   local ok, s = pcall(function() return inv[i] end)
   if ok and s ~= nil and s.valid_for_read then return s end
@@ -61,17 +67,45 @@ local function durability_of(stack)
   return nil
 end
 
-local function grid_of(stack)
-  local ok, g = pcall(function() return stack.grid end)
-  if not ok or g == nil then return nil end
-  local out = {width = g.width, height = g.height, equipment = {}}
-  local used = 0
+-- {width, height, equipment = {name = n}, free_cells, at = [{name, x, y}] (<= MAX_AT, top
+-- left first), shield?, max_shield? (shield equipment), battery? (energy stored in batteries, J),
+-- more_at?}. `g` is a LuaEquipmentGrid.
+equipment.MAX_AT = 40
+function equipment.grid_of(g)
+  if g == nil then return nil end
+  local out = {width = g.width, height = g.height, equipment = {}, at = {}}
+  local used, rows = 0, {}
   for _, e in pairs(g.equipment) do
     out.equipment[e.name] = (out.equipment[e.name] or 0) + 1
     used = used + e.shape.width * e.shape.height
+    local p = try_read(function() return e.position end) or {x = 0, y = 0}
+    rows[#rows + 1] = {name = e.name, x = p.x, y = p.y}
   end
+  table.sort(rows, function(a, b)
+    if a.y ~= b.y then return a.y < b.y end
+    if a.x ~= b.x then return a.x < b.x end
+    return a.name < b.name
+  end)
+  for i = 1, math.min(#rows, equipment.MAX_AT) do out.at[i] = rows[i] end
+  if #rows > equipment.MAX_AT then out.more_at = #rows - equipment.MAX_AT end
   out.free_cells = g.width * g.height - used
+  local ms = try_read(function() return g.max_shield end)
+  if type(ms) == "number" and ms > 0 then
+    out.max_shield = math.floor(ms * 10 + 0.5) / 10
+    out.shield = math.floor((try_read(function() return g.shield end) or 0) * 10 + 0.5) / 10
+  end
+  local bat = try_read(function() return g.battery_capacity end)
+  if type(bat) == "number" and bat > 0 then
+    out.battery = math.floor(try_read(function() return g.available_in_batteries end) or 0)
+    out.battery_capacity = math.floor(bat)
+  end
   return out
+end
+
+local function grid_of(stack)
+  local ok, g = pcall(function() return stack.grid end)
+  if not ok or g == nil then return nil end
+  return equipment.grid_of(g)
 end
 
 -- {armor = {name, durability?} | nil, guns = [{index, name, ammo = {name, count} | nil}],

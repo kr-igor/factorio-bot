@@ -31,6 +31,9 @@
 --   train_stuck           a train in no_path, out of fuel or not moving when it should be (trains.lua):
 --                          {count, trains = [{id, reason, detail, state, minutes, position,
 --                          destination?, locomotives}]}.
+--   enemy_base_near       a known spawner within bases.NEAR_TILES of a building or in a polluted
+--                          chunk (bases.lua): {count, bases = [{place, spawners, polluted?,
+--                          nearest_building?}], more_bases?}.
 --   belt_contaminated     a belt line carries an item no consumer along it takes (contamination.lua):
 --                          {item, line_at, enters_at?, via?, entry_unknown?, consumers_on_line,
 --                          belts}; once per line and item, again after 5 minutes while it persists.
@@ -52,6 +55,7 @@ local defences = require("scripts.defences")
 local contamination = require("scripts.contamination")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
+local bases = require("scripts.bases")
 local perf = require("scripts.perf")
 
 local watch = {}
@@ -469,6 +473,7 @@ function watch.on_tick()
   supply.tick(d.supply, force, surface, events.push)
   defences.check(d, force, surface, events.push)
   trains_check(d, force, surface, events.push)
+  bases.check(d, force, surface, events.push)
   contamination_tick(d, force, surface, events.push)
   construction_tick(d, force, surface, events.push)
   if d.pass then
