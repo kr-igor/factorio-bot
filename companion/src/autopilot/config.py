@@ -172,6 +172,7 @@ class Settings:
     # off; AUTOPILOT_WIKI_LOOKUPS), and where fetched pages are kept for 7 days (None: a shared
     # wiki-cache directory under the data directory).
     wiki_lookups: int = 30
+    model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is
     wiki_cache_dir: Path | None = None
 
@@ -217,6 +218,7 @@ class Settings:
             "fresh_sessions": int(_non_negative(env, "AUTOPILOT_FRESH_SESSIONS", 3)),
             "wiki_lookups": int(_non_negative(env, "AUTOPILOT_WIKI_LOOKUPS", 30)),
             "game_speed": _game_speed(env),
+            "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

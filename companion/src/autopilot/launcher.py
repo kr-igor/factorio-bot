@@ -275,6 +275,9 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     env.update(ISOLATION_ENV)
+    if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login
+        env["ANTHROPIC_BASE_URL"] = settings.model_base_url
+        env["ANTHROPIC_AUTH_TOKEN"] = "local"
     return env
 
 

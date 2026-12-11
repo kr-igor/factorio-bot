@@ -158,3 +158,13 @@ def test_effort_is_passed_when_set(tmp_path):
     assert argv[argv.index("--effort") + 1] == "medium"
     with _pytest.raises(ValueError):
         Settings.from_env({"AUTOPILOT_EFFORT": "huge"})
+
+
+def test_a_model_base_url_points_claude_code_at_a_local_endpoint(tmp_path):
+    from autopilot.config import Settings
+    from autopilot.launcher import claude_env
+    s = Settings.from_env({"AUTOPILOT_MODEL_BASE_URL": "http://127.0.0.1:4000"})
+    env = claude_env(s, {"ANTHROPIC_AUTH_TOKEN": "mine"})
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:4000" and env["ANTHROPIC_AUTH_TOKEN"] == "local"
+    plain = claude_env(Settings.from_env({}), {"ANTHROPIC_AUTH_TOKEN": "mine"})
+    assert "ANTHROPIC_BASE_URL" not in plain and "ANTHROPIC_AUTH_TOKEN" not in plain
