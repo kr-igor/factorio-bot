@@ -1669,7 +1669,7 @@ class FactorioServer(MCPServer):
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS
-        return self._drops.notice()
+        return self._drops.notice(tick)
 
     async def _surface_names(self) -> list[str]:
         """The names of the surfaces the force has buildings on (the `surfaces` read), or [] when

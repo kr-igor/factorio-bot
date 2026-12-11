@@ -17,7 +17,17 @@ DROP_RATIO = 0.5        # the last minute under half of the ten-minute rate is a
 NOTICE = ("production has fallen: find why before building more (area_status `short`, "
           "supply, efficiency show what is missing and where; `cause` is supply's trace of "
           "the pack's shortest ingredient, force-wide)")
+REMIND_TICKS = 18000    # 5 game minutes: a drop that lasts is shown again after this
 MAX_TRACED = 2          # dropped packs traced per check (one supply call each)
+
+
+def _statuses(s: dict) -> str:
+    """The producers' statuses of a step, most common first, `working` left out."""
+    st = s.get("statuses")
+    if not isinstance(st, dict):
+        return ""
+    return ", ".join(f"{k} {v}" for k, v in sorted(st.items(), key=lambda kv: (-kv[1], kv[0]))
+                     if k != "working" and v)
 
 
 def cause(trace: dict | None) -> list[str] | None:
@@ -28,13 +38,23 @@ def cause(trace: dict | None) -> list[str] | None:
     out = []
     for s in trace["steps"]:
         if "drills" in s:
-            out.append(f"{s.get('item')}: {s.get('actual_s')}/s from {s.get('drills')} drills "
-                       f"({s.get('working', 0)} working, {s.get('depleted_drills', 0)} depleted)")
+            line = (f"{s.get('item')}: {s.get('actual_s')}/s from {s.get('drills')} drills "
+                    f"({s.get('working', 0)} working, {s.get('depleted_drills', 0)} depleted)")
+            idle = (s.get("drills") or 0) - (s.get("working") or 0)
+            why = _statuses(s)
+            if idle > 0 and why:
+                line += f"; {idle} of {s.get('drills')} drills not working: {why}"
+            out.append(line)
             continue
         lack = ", ".join(f"{k} ({v})" for k, v in (s.get("lacking") or {}).items())
         line = (f"{s.get('item')}: {s.get('actual_s')}/s of possible {s.get('possible_s')}/s, "
                 f"{s.get('starved', 0)} of {s.get('producers', 0)} producers starved")
-        out.append(line + (f", lacking {lack}" if lack else ""))
+        line += f", lacking {lack}" if lack else ""
+        idle = (s.get("producers") or 0) - (s.get("working") or 0)
+        why = _statuses(s)
+        if idle > 0 and why:
+            line += f"; {idle} of {s.get('producers')} producers not working: {why}"
+        out.append(line)
     return out
 
 
@@ -62,6 +82,8 @@ class DropWatch:
     def __init__(self) -> None:
         self.next_tick: int | None = None
         self.current: list[dict] = []
+        self._shown_items: tuple | None = None
+        self._shown_tick: int | None = None
 
     def due(self, tick: int | None) -> bool:
         return tick is not None and (self.next_tick is None or tick >= self.next_tick)
@@ -81,7 +103,16 @@ class DropWatch:
         self.current = sorted(out, key=lambda d: d["now_per_min"] - d.get("before_per_min",
                                                                           MIN_BEFORE))
 
-    def notice(self) -> dict | None:
+    def notice(self, tick: int | None = None) -> dict | None:
+        """The notice, once when a drop starts or its items change, then again at most every
+        REMIND_TICKS while it lasts; None on every other call (and once it has recovered)."""
         if not self.current:
+            self._shown_items = self._shown_tick = None
             return None
+        items = tuple(sorted((d["item"], d.get("surface") or "") for d in self.current))
+        due = (items != self._shown_items or self._shown_tick is None or tick is None
+               or tick - self._shown_tick >= REMIND_TICKS)
+        if not due:
+            return None
+        self._shown_items, self._shown_tick = items, tick if tick is not None else 0
         return {"items": self.current, "notice": NOTICE}

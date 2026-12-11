@@ -125,3 +125,16 @@ def test_scan_of_another_surface_needs_a_centre(rt):
     assert "needs x and y" in str(r)
     r = rt.invoke("ap_scan", {"radius": 20, "surface": "aquilo", "x": 40, "y": 10})
     assert "needs x and y" not in str(r)
+
+
+def test_machines_down_on_a_second_surface_names_it_and_debounces_per_surface(rt):
+    from test_machines import down, machine
+    start(rt)
+    s = other_surface(rt, turret=False)
+    for i in range(3):
+        machine(rt, 9301 + i, "stone-furnace", "furnace", 40 + 2 * i, 10).surface = s
+    for i in range(3):
+        machine(rt, 9401 + i, "stone-furnace", "furnace", 40 + 2 * i, 10)       # nauvis
+    ev = down(rt, 4)
+    assert sorted(e["surface"] for e in ev) == ["aquilo", "nauvis"]
+    assert all(e["count"] == 3 for e in ev)

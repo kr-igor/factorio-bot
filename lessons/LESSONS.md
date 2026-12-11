@@ -58,3 +58,13 @@ evidence, never about one map. The newest 8 KB are sent.
 - **A belt carrying the wrong item: stop the source first.** Find what puts the item on the
   belt (an inserter, a side-loaded belt, a splitter, a mixed lane) and fix that; then remove
   what is already on it. Waiting for a drain while the source still feeds never ends.
+- **Buffer chests are fine for science packs and basic resources.** A chest at the end of a
+  science or basic-resource line (plates, gears, circuits and the like) may collect more than
+  the consumers take now: a stock to grab by hand and a reserve for the next build or the next
+  research. It is a deliberate buffer, not waste.
+- **Build infrastructure ahead of demand.** When you extend shared capacity, build for the
+  future, not just today's need: add more power than the current demand (generation and its
+  fuel or water supply), and lay main lines (ore and plate belts, pipes) for their full
+  capacity even if only part of it is used now. Expanding later then means adding producers
+  and consumers, not rebuilding the trunk. The balance rule still applies to the machines that
+  feed and use these lines.

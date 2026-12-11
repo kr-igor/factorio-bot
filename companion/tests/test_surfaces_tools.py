@@ -150,3 +150,16 @@ async def test_the_drop_check_reads_every_surface_with_buildings(tools, fake_gam
     [d] = r["production_drop"]["items"]
     assert d["surface"] == "vulcanus"
     assert all(a.get("surface") == "vulcanus" for a in supplied)
+
+
+def test_throttling_works_per_surface_drop():
+    from autopilot.drops import REMIND_TICKS
+    w = DropWatch()
+    w.update_surfaces(0, {"nauvis": (rate(40), rate(40), rate(40)),
+                          "vulcanus": (rate(2), rate(40), rate(40))})
+    assert w.notice(0) is not None and w.notice(10) is None
+    assert w.notice(REMIND_TICKS + 1) is not None
+    # the same pack dropping on another surface too is news
+    w.update_surfaces(100, {"nauvis": (rate(2), rate(40), rate(40)),
+                            "vulcanus": (rate(2), rate(40), rate(40))})
+    assert w.notice(REMIND_TICKS + 2) is not None

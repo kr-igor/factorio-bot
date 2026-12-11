@@ -43,7 +43,7 @@ defines = {
   entity_status = { working = 1, normal = 2, no_power = 5, low_power = 9, no_ingredients = 18,
                     no_minable_resources = 21, missing_science_packs = 25,
                     waiting_for_source_items = 30, full_output = 32,
-                    waiting_for_space_in_destination = 38, no_ammo = 57, no_fuel = 59 },
+                    waiting_for_space_in_destination = 38, no_ammo = 57, low_input_fluid = 11, no_fuel = 59 },
   inventory = { character_corpse = 1, character_armor = 3, character_guns = 4,
                 character_ammo = 5, turret_ammo = 7, artillery_turret_ammo = 8 },
   flow_precision_index = { five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3 },
@@ -1141,6 +1141,10 @@ world.place_checks = {}
 -- The entities of `surface` that match a find_entities_filtered filter (an entity's `surface`
 -- field; none: nauvis, world.surface).
 function world.find_in(surface, f)
+  -- the game raises on an unknown entity name; tests list such names in world.unknown_names
+  if type(f.name) == "string" and world.unknown_names and world.unknown_names[f.name] then
+    error("Unknown entity name: " .. f.name)
+  end
     local out = {}
     -- a query by collision layers (walk.lua's start check): tests set world.start_collides = true
     -- for "something overlaps the box"
