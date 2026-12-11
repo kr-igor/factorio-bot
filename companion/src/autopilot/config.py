@@ -112,8 +112,8 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 def _player(value: str | None) -> str:
     v = (value or "claude").strip().lower()
-    if v not in ("claude", "local"):
-        raise ValueError(f"AUTOPILOT_PLAYER must be claude or local, not {value!r}")
+    if v not in ("claude", "local", "codex"):
+        raise ValueError(f"AUTOPILOT_PLAYER must be claude, local or codex, not {value!r}")
     return v
 
 
@@ -182,7 +182,9 @@ class Settings:
     # Who plays: "claude" (Claude Code, claude_bin) or "local" (autopilot.localplayer against an
     # OpenAI-compatible server; AUTOPILOT_LOCAL_* in localplayer.py). With local, the context it
     # reports is trimmed to AUTOPILOT_LOCAL_CONTEXT (60000), so set AUTOPILOT_HANDOFF_TOKENS
-    # below that (about 50000) if handoffs are wanted; the default 130000 is not forced.
+    # below that (about 50000) if handoffs are wanted; the default 130000 is not forced. "codex":
+    # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
+    # keeps and compacts its own context, so the daemon's handoff never fires for it.
     player: str = "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is

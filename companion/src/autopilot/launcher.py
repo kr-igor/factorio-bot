@@ -240,6 +240,8 @@ def verdict(text: str | None) -> dict:
 def claude_command(settings: Settings) -> list[str]:
     if settings.player == "local":  # the own agent loop (localplayer.py), same argv subset
         return [sys.executable, "-m", "autopilot.localplayer"]
+    if settings.player == "codex":  # OpenAI's Codex CLI behind the same argv (codexplayer.py)
+        return [sys.executable, "-m", "autopilot.codexplayer"]
     b = settings.claude_bin
     return [b] if isinstance(b, (str, os.PathLike)) else [str(x) for x in b]
 
