@@ -28,7 +28,14 @@ def drops(last_min: dict, last_ten: dict, last_hour: dict | None = None) -> list
         if before >= MIN_BEFORE and now < DROP_RATIO * before:
             out.append({"item": name, "now_per_min": round(now, 1),
                         "before_per_min": round(before, 1)})
-    return sorted(out, key=lambda d: d["now_per_min"] - d["before_per_min"])
+        elif before < MIN_BEFORE and now < MIN_BEFORE:
+            # stopped: made before (a lifetime total) but under MIN_BEFORE for an hour and more
+            made = max(((src or {}).get(name) or {}).get("produced_total") or 0
+                       for src in (last_min, last_ten, last_hour))
+            if made > 0:
+                out.append({"item": name, "now_per_min": round(now, 1), "stopped": True,
+                            "made_total": int(made)})
+    return sorted(out, key=lambda d: d["now_per_min"] - d.get("before_per_min", MIN_BEFORE))
 
 
 class DropWatch:

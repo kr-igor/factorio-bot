@@ -40,3 +40,13 @@ def test_a_pack_down_for_a_while_stays_reported_against_the_hour():
     d = drops({"logistic-science-pack": rate(0)}, {"logistic-science-pack": rate(2)},
               {"logistic-science-pack": rate(30)})
     assert d == [{"item": "logistic-science-pack", "now_per_min": 0, "before_per_min": 30}]
+
+
+def test_a_pack_made_before_but_stopped_for_an_hour_is_reported():
+    gone = {"produced_per_min": 0, "produced_total": 16557}
+    d = drops({"logistic-science-pack": gone}, {"logistic-science-pack": gone},
+              {"logistic-science-pack": gone})
+    assert d == [{"item": "logistic-science-pack", "now_per_min": 0, "stopped": True,
+                  "made_total": 16557}]
+    never = {"produced_per_min": 0, "produced_total": 0}
+    assert drops({"x": never}, {"x": never}, {"x": never}) == []
