@@ -43,6 +43,7 @@ OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARC
                           protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
                           protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
+                          protocol.ROCKET_SILOS, protocol.PLATFORMS, protocol.LANDING_PAD,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE,
                           protocol.NETWORK))
 
@@ -277,6 +278,33 @@ class GameClient:
                     for r in sched["records"]:
                         if isinstance(r, dict):
                             _lists(r, "wait")
+        return reply
+
+    # The lists of each space read (Lua sends an empty one as {}).
+    SPACE_READS = {
+        protocol.ROCKET_SILOS: ("silos",), protocol.LANDING_PAD: ("pads",),
+        protocol.PLATFORMS: ("platforms", "locations"),
+    }
+
+    async def read(self, name: str, args: dict) -> dict:
+        """Generic dispatch of the space reads (rocket_silos, platforms, landing_pad): the reply
+        with its list fields as lists."""
+        if name not in self.SPACE_READS:
+            raise ValueError(f"unknown read {name!r}")
+        reply = _lists(await self._call(name, args), *self.SPACE_READS[name])
+        for p in reply.get("platforms", []):
+            if isinstance(p, dict):
+                sched = p.get("schedule")
+                if isinstance(sched, dict):
+                    _lists(sched, "records")
+                    for r in sched["records"]:
+                        if isinstance(r, dict):
+                            _lists(r, "wait")
+                if isinstance(p.get("hub"), dict):
+                    _lists(p["hub"], "requests")
+        for pad in reply.get("pads", []):
+            if isinstance(pad, dict):
+                _lists(pad, "requests")
         return reply
 
     async def pollution(self, radius: int | None = None) -> dict:

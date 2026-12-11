@@ -193,7 +193,10 @@
 --     player, type (an underground belt's end), raise_built}` only after the game's own
 --     `can_place_entity` of the entity (build_check_type manual_ghost, what the cursor's ghost
 --     shows) passed and the ground is charted; with `player` the game sets last_user and the
---     undo entry as for a player's ghost. `ghost.set_recipe(recipe)` on an assembling machine's
+--     undo entry as for a player's ghost. The same on a space platform of the force (`spec.surface`:
+--     remote view shows its whole surface; the platform's hub builds the ghosts from its own
+--     inventory), and `create_entity{name = "tile-ghost", inner_name}` for a platform's
+--     foundation after `can_place_entity` of the tile ghost passed. `ghost.set_recipe(recipe)` on an assembling machine's
 --     ghost after honesty.machine_recipe passed (researched, the machine's categories: what its
 --     window offers). `entity.order_deconstruction(force, player)` and
 --     `entity.cancel_deconstruction(force, player)` on the force's own buildings and on trees and
@@ -213,6 +216,29 @@
 --     computes snapping). Reads (scripts/trains.lua: trains.read, ap_trains, the train_stuck
 --     alert) write nothing; trains.lua's `train_manager.get_trains` / `get_train_stops` and
 --     train fields are reads.
+-- 24. actions/space.lua (rocket_silo, platform_create, platform_schedule, platform_requests,
+--     landing_pad_requests, platform_build): the clicks of a rocket silo's window, the space
+--     platforms window and a hub's or landing pad's window. Instant, in the command's start; the
+--     silo and pad actions only within reach_entity of the character, the platform ones from
+--     anywhere (that GUI opens from the map). Silo: `send_to_orbit_automatically` and
+--     `use_transitional_requests` (its checkboxes); the cargo slot is the silo's own
+--     rocket_silo_rocket inventory, filled with `insert` from the character's inventory
+--     (honesty.take_items) and emptied with `remove` back into it (honesty.give_items), nothing
+--     created or lost; `launch_rocket{destination = orbit}` (its Launch button) only when the
+--     silo's status is rocket_ready, the rocket then flies by the game's own rules. Platform:
+--     `force.create_space_platform` (the New platform button: it makes the platform wait for a
+--     starter pack, the item is still launched in a rocket's cargo and the game builds the hub
+--     when it arrives; never `apply_starter_pack`), the schedule's `clear_records`, `add_record`
+--     (a stop with its wait conditions and unloading flag), `go_to_station` and `paused` (the
+--     pause button); only for space locations the force has unlocked. Requests: the first manual
+--     logistic section of a hub or pad (`add_section`, `clear_slot`, `set_slot`, as
+--     requester chests, item 22) and the hub's `request_missing_construction_materials`.
+--     platform_build places ghosts only (item G: ghosts.place / ghosts.place_tile with the
+--     platform's surface): the platform's hub builds them from its inventory by the game's rules.
+--     Reads (scripts/space.lua: space.silos, space.platforms, space.pads, the ap_rocket_silos /
+--     ap_platforms / ap_landing_pad commands and the platform_trouble and rocket_ready alerts)
+--     write nothing; space.lua's `force.platforms`, `platform.hub`, `get_schedule`, `get_records`,
+--     `get_logistic_sections` and surface counts are reads.
 -- 25. Combat and the armor grid (numbered 25: 24 is taken by the rocket / platform lane; the merge
 --     keeps both). combat.lua (the gun), actions/combat.lua (shoot, attack_base, use_item), the
 --     runner's automatic self-defence, and actions/grid.lua (grid_insert, grid_remove).

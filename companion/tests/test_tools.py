@@ -18,6 +18,9 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "insert", "take", "service", "equip", "unequip", "set_filters", "set_splitter", "set_requests",
              "insert_modules", "remove_modules", "set_train_stop", "set_schedule", "configure",
              "shoot", "attack_base", "use_item", "grid_insert", "grid_remove", "enemies",
+             "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
+             "landing_pad_requests", "platform_build", "rocket_silos", "platforms",
+             "landing_pad",
              "set_research", "wait", "trains", "rail_line",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
@@ -1298,7 +1301,7 @@ VALID = {
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
-    "trains": {}, "enemies": {"radius": 40}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
+    "trains": {}, "enemies": {"radius": 40}, "rocket_silos": {}, "platforms": {}, "landing_pad": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
@@ -1332,6 +1335,14 @@ VALID = {
     "set_train_stop": {"unit_number": 103, "name": "Iron", "limit": 2},
     "set_schedule": {"unit_number": 103, "records": [{"station": "Iron", "wait": [
         {"type": "full"}]}]},
+    "rocket_silo": {"unit_number": 103, "launch": True},
+    "platform_create": {"planet": "nauvis"},
+    "platform_schedule": {"platform": "Alpha", "records": [{"station": "vulcanus", "wait": [
+        {"type": "time", "seconds": 5}]}]},
+    "platform_requests": {"platform": 1, "requests": [{"item": "iron-plate", "count": 50}]},
+    "landing_pad_requests": {"unit_number": 103, "requests": [{"item": "coal", "count": 5}]},
+    "platform_build": {"platform": "Alpha", "tiles": [{"x1": 5, "y1": 0, "x2": 7, "y2": 2}],
+                       "entities": [{"name": "steel-chest", "x": 1, "y": 1}]},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 

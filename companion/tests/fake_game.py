@@ -61,7 +61,9 @@ KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "confi
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
          "set_requests", "insert_modules", "remove_modules", "place_ghost", "deconstruct_mark",
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
-         "attack_base", "use_item", "grid_insert", "grid_remove")
+         "attack_base", "use_item", "grid_insert", "grid_remove", "rocket_silo",
+         "platform_create", "platform_schedule", "platform_requests", "landing_pad_requests",
+         "platform_build")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -1132,6 +1134,23 @@ class FakeGame:
         reply = json.loads(json.dumps(getattr(self, "trains_reply", {
             "trains": [], "stops": [], "train_count": 0, "stop_count": 0, "states": {}})))
         return {**reply, "tick": self.tick}
+
+    def _space_read(self, name: str, empty: dict, args: dict) -> dict:
+        self._require_run()
+        calls = getattr(self, "space_calls", {})
+        calls[name] = calls.get(name, []) + [dict(args)]
+        self.space_calls = calls
+        reply = json.loads(json.dumps(getattr(self, "space_replies", {}).get(name, empty)))
+        return {**reply, "tick": self.tick}
+
+    def _cmd_rocket_silos(self, args: dict) -> dict:
+        return self._space_read("rocket_silos", {"silos": [], "count": 0}, args)
+
+    def _cmd_platforms(self, args: dict) -> dict:
+        return self._space_read("platforms", {"platforms": [], "count": 0, "locations": []}, args)
+
+    def _cmd_landing_pad(self, args: dict) -> dict:
+        return self._space_read("landing_pad", {"pads": [], "count": 0}, args)
 
     def _cmd_pollution(self, args: dict) -> dict:
         self._require_run()

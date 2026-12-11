@@ -44,7 +44,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import attacks, drops, lessons, perf, protocol, rebuild, shaping, wiki
+from autopilot import attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -64,10 +64,13 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
                 "shoot", "attack_base", "use_item", "grid_insert", "grid_remove",
+                "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
+                "landing_pad_requests", "platform_build",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks", "efficiency", "network", "trains", "enemies")
+                     "supply", "bottlenecks", "efficiency", "network", "trains", "enemies", "rocket_silos",
+                     "platforms", "landing_pad")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -605,6 +608,13 @@ class FactorioServer(MCPServer):
             "trains": self._trains, "enemies": self._enemies,
             "shoot": self._shoot, "attack_base": self._attack_base, "use_item": self._use_item,
             "grid_insert": self._grid_insert, "grid_remove": self._grid_remove,
+            "trains": self._trains, "rocket_silos": self._rocket_silos,
+            "platforms": self._platforms, "landing_pad": self._landing_pad,
+            "rocket_silo": self._rocket_silo, "platform_create": self._platform_create,
+            "platform_schedule": self._platform_schedule,
+            "platform_requests": self._platform_requests,
+            "landing_pad_requests": self._landing_pad_requests,
+            "platform_build": self._platform_build,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -1385,6 +1395,110 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", "station must be a stop's name")
             game_args["station"] = args["station"]
         return self._ok(await self.game.trains(game_args))
+
+    # ------------------------------------------------------------------ space (space_args.py)
+
+    async def _space_run(self, kind: str, game_args: dict) -> dict:
+        return self._action_result(await self.game.run_command(
+            kind, game_args, **self._wait_kwargs()))
+
+    @staticmethod
+    def _space_check(fn, *a):
+        try:
+            return fn(*a)
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+
+    async def _rocket_silos(self, args: dict) -> dict:
+        return self._ok(await self.game.read(protocol.ROCKET_SILOS, {}))
+
+    async def _landing_pad(self, args: dict) -> dict:
+        return self._ok(await self.game.read(protocol.LANDING_PAD, {}))
+
+    async def _platforms(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "name"):
+            if not isinstance(args["name"], str) or not args["name"]:
+                raise ArgError("bad_args", "name must be a platform's name")
+            game_args["name"] = args["name"]
+        for key in ("index", "limit"):
+            if _given(args, key):
+                if not _is_int(args[key]) or args[key] < 1:
+                    raise ArgError("bad_args", f"{key} must be a positive integer, got "
+                                   f"{args[key]!r}")
+                game_args[key] = args[key]
+        return self._ok(await self.game.read(protocol.PLATFORMS, game_args))
+
+    async def _rocket_silo(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        for key in ("auto_launch", "transitional_requests", "unload", "launch"):
+            if _given(args, key):
+                if not isinstance(args[key], bool):
+                    raise ArgError("bad_args", f"{key} must be true or false, got {args[key]!r}")
+                game_args[key] = args[key]
+        if _given(args, "load"):
+            game_args["load"] = self._space_check(space_args.requests, args["load"], "load")
+        if _given(args, "platform"):
+            game_args["platform"] = self._space_check(space_args.platform_ref, args["platform"])
+        if len(game_args) == 1 or (len(game_args) == 2 and "platform" in game_args):
+            raise ArgError("bad_args", "give auto_launch, transitional_requests, load, unload "
+                           "and / or launch")
+        return await self._space_run(protocol.ROCKET_SILO, game_args)
+
+    async def _platform_create(self, args: dict) -> dict:
+        planet = args.get("planet")
+        if not isinstance(planet, str) or not space_args.NAME_RE.match(planet):
+            raise ArgError("bad_args", f"planet must be a space location's name like nauvis, "
+                           f"got {planet!r}")
+        game_args: dict[str, Any] = {"planet": planet}
+        if _given(args, "name"):
+            name = args["name"]
+            if not isinstance(name, str) or not 1 <= len(name) <= 200:
+                raise ArgError("bad_args", "name must be a text of 1 to 200 characters")
+            game_args["name"] = name
+        return await self._space_run(protocol.PLATFORM_CREATE, game_args)
+
+    async def _platform_schedule(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"platform": self._space_check(space_args.platform_ref,
+                                                                   args.get("platform"))}
+        if _given(args, "records"):
+            game_args["records"] = self._space_check(space_args.records, args["records"])
+        if _given(args, "paused"):
+            if not isinstance(args["paused"], bool):
+                raise ArgError("bad_args", "paused must be true or false")
+            game_args["paused"] = args["paused"]
+        if _given(args, "go_to"):
+            if not _is_int(args["go_to"]) or args["go_to"] < 1:
+                raise ArgError("bad_args", f"go_to must be a record number from 1, got "
+                               f"{args['go_to']!r}")
+            game_args["go_to"] = args["go_to"]
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give records, paused and / or go_to")
+        return await self._space_run(protocol.PLATFORM_SCHEDULE, game_args)
+
+    async def _platform_requests(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"platform": self._space_check(space_args.platform_ref,
+                                                                   args.get("platform"))}
+        if _given(args, "requests"):
+            game_args["requests"] = self._space_check(space_args.requests, args["requests"])
+        if _given(args, "construction_requests"):
+            if not isinstance(args["construction_requests"], bool):
+                raise ArgError("bad_args", "construction_requests must be true or false")
+            game_args["construction_requests"] = args["construction_requests"]
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give requests and / or construction_requests")
+        return await self._space_run(protocol.PLATFORM_REQUESTS, game_args)
+
+    async def _landing_pad_requests(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if not _given(args, "requests"):
+            raise ArgError("bad_args", "requests is required ([{item, count}], [] clears)")
+        game_args["requests"] = self._space_check(space_args.requests, args["requests"])
+        return await self._space_run(protocol.LANDING_PAD_REQUESTS, game_args)
+
+    async def _platform_build(self, args: dict) -> dict:
+        return await self._space_run(protocol.PLATFORM_BUILD,
+                                     self._space_check(space_args.build, args))
 
     async def _take(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -3797,6 +3911,110 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("set_requests", {k: v for k, v in args.items()
                                                             if v is not None}))
 
+    async def rocket_silo(
+        unit_number: Annotated[int, Field(description="The rocket silo's unit_number.")],
+        why: Why,
+        auto_launch: Annotated[bool | None, Field(
+            description="The silo's launch-automatically box.")] = None,
+        transitional_requests: Annotated[bool | None, Field(
+            description="The silo's request-items-for-the-platform-in-orbit box.")] = None,
+        load: Annotated[list[dict] | None, Field(
+            description="[{item, count}] from your inventory into the rocket's cargo slot (the "
+                        "rocket must stand: status rocket_ready). A space-platform-starter-pack "
+                        "makes a platform that waits for it.")] = None,
+        unload: Annotated[bool | None, Field(
+            description="Take the cargo back into your inventory.")] = None,
+        launch: Annotated[bool | None, Field(
+            description="Press Launch (status rocket_ready only): the cargo flies to orbit.")] = None,
+        platform: Annotated[str | int | None, Field(
+            description="With launch: the platform (name or index) the cargo goes to: the one "
+                        "waiting for the starter pack in it (default the only one waiting), or "
+                        "the hub that requested the items; without it other cargo goes to "
+                        "orbit.")] = None,
+    ) -> str:
+        """Use a rocket silo's window: its boxes, the rocket's cargo slot and the Launch button, as clicks: instant, within reach. Applied in the order auto_launch, transitional_requests, unload, load, launch. finished: report.silo (as rocket_silos), report.loaded / unloaded / launched {cargo}. blocked (nothing changed past that step): out_of_reach, not_ready (status not rocket_ready; report.silo), no_cargo, launch_refused. bad_args: not a rocket silo."""
+        args = {"unit_number": unit_number, "auto_launch": auto_launch,
+                "transitional_requests": transitional_requests, "load": load, "unload": unload,
+                "launch": launch, "platform": platform, "why": why}
+        return dumps(await server.dispatch("rocket_silo", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def platform_create(
+        planet: Annotated[str, Field(description="The planet the platform orbits, e.g. nauvis.")],
+        why: Why,
+        name: Annotated[str | None, Field(description="The platform's name (default: random).")] = None,
+    ) -> str:
+        """Press New space platform for a planet, as in the platforms window: instant, from anywhere. The platform then waits for its space-platform-starter-pack, which you launch from a silo on that planet (rocket_silo load, launch); the game builds its hub when the pack arrives. finished: report.platform {index, name, state waiting_for_starter_pack}. blocked: locked (technology or planet). bad_args: unknown planet, name taken."""
+        args = {"planet": planet, "name": name, "why": why}
+        return dumps(await server.dispatch("platform_create", {k: v for k, v in args.items()
+                                                               if v is not None}))
+
+    async def platform_schedule(
+        platform: Annotated[str | int, Field(description="The platform's name or index.")],
+        why: Why,
+        records: Annotated[list[dict] | None, Field(
+            description="[{station, wait?: [{type, ...}], unload?}], replacing the schedule ([] "
+                        "clears it). station is a space location's name you have unlocked. wait "
+                        "conditions (joined with compare: and | or, default and): time {seconds}, "
+                        "inactivity {seconds}, full, empty, not_empty, item_count {item, "
+                        "comparator?, count}, fluid_count {fluid, comparator?, count}, "
+                        "all_requests_satisfied, any_request_not_satisfied, any_request_zero, "
+                        "passenger_present, passenger_not_present, damage_taken {damage}; comparator "
+                        "< > = >= <= != (default >=). No wait: it leaves at once. unload: allow "
+                        "unloading at the stop (default true).")] = None,
+        paused: Annotated[bool | None, Field(description="The platform's pause button; a new platform starts paused (paused false lets it go).")] = None,
+        go_to: Annotated[int | None, Field(
+            description="The record number (1-based) it heads for now.")] = None,
+    ) -> str:
+        """Set a space platform's schedule as in the platform's window: instant, from anywhere. The platform leaves for the next stop by itself when thrusters have fuel and oxidizer. finished: report.platform (as platforms). bad_args: unknown platform, a stop not unlocked, a bad record or wait condition."""
+        args = {"platform": platform, "records": records, "paused": paused, "go_to": go_to,
+                "why": why}
+        return dumps(await server.dispatch("platform_schedule", {k: v for k, v in args.items()
+                                                                 if v is not None}))
+
+    async def platform_requests(
+        platform: Annotated[str | int, Field(description="The platform's name or index.")],
+        why: Why,
+        requests: Annotated[list[dict] | None, Field(
+            description="[{item, count}] the hub requests from the planet it orbits, replacing "
+                        "its manual requests; [] clears them.")] = None,
+        construction_requests: Annotated[bool | None, Field(
+            description="The hub's request-missing-construction-materials box.")] = None,
+    ) -> str:
+        """Set a space platform hub's requests, as in the hub's window: instant, from anywhere. Requested items arrive by rockets launched from the planet (rocket_silo load, launch). finished: report.platform.hub.requests read back. blocked: no_surface (no hub yet). bad_args: unknown platform or item."""
+        args = {"platform": platform, "requests": requests,
+                "construction_requests": construction_requests, "why": why}
+        return dumps(await server.dispatch("platform_requests", {k: v for k, v in args.items()
+                                                                 if v is not None}))
+
+    async def landing_pad_requests(
+        unit_number: Annotated[int, Field(description="The cargo landing pad's unit_number.")],
+        requests: Annotated[list[dict], Field(
+            description="[{item, count}] the pad requests from platforms in orbit, replacing its "
+                        "manual requests; [] clears them.")],
+        why: Why,
+    ) -> str:
+        """Set a cargo landing pad's requests, as in its window: instant, within reach. finished: report.requests read back. blocked (nothing changed): out_of_reach. bad_args: not a cargo landing pad, unknown item."""
+        args = {"unit_number": unit_number, "requests": requests, "why": why}
+        return dumps(await server.dispatch("landing_pad_requests", {k: v for k, v in args.items()
+                                                                    if v is not None}))
+
+    async def platform_build(
+        platform: Annotated[str | int, Field(description="The platform's name or index.")],
+        why: Why,
+        entities: Annotated[list[dict] | None, Field(
+            description="[{name, x, y, direction?, recipe?}] entity ghosts on the platform "
+                        "(its own coordinates: the hub stands at 0, 0).")] = None,
+        tiles: Annotated[list[dict] | None, Field(
+            description="[{x, y} | {x1, y1, x2, y2 (exclusive)}, tile? (default "
+                        "space-platform-foundation)] tile ghosts; each must touch the platform's "
+                        "foundation or another ghost.")] = None,
+    ) -> str:
+        """Place ghosts on a space platform as in remote view: instant, from anywhere, no item. The platform's hub builds them from its own inventory (platforms shows ghosts.missing). finished: report.tiles {placed, existing, refused, first_refused}, report.ghosts, report.refused, report.platform. blocked: no_surface, cannot_place (nothing placed). bad_args: unknown platform, entity or tile."""
+        args = {"platform": platform, "entities": entities, "tiles": tiles, "why": why}
+        return dumps(await server.dispatch("platform_build", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
     async def insert_modules(
         unit_number: Annotated[int, Field(description="The machine's unit_number.")],
         module: Annotated[str, Field(description="A module you hold, e.g. speed-module.")],
@@ -4197,6 +4415,24 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "seconds": seconds}
         return dumps(await server.dispatch("efficiency", {k: v for k, v in args.items()
                                                           if v is not None}))
+
+    async def rocket_silos() -> str:
+        """Your rocket silos: unit_number, position, status (building_rocket, rocket_ready, doors_opening, rocket_flying, ...), rocket_ready, parts / parts_needed, auto_launch, transitional_requests (request items for the platform in orbit), cargo (the rocket's cargo slot, once it stands) and cargo_slots. No game time passes. Game events rocket_ready and platform_trouble come by themselves."""
+        return dumps(await server.dispatch("rocket_silos", {}))
+
+    async def landing_pad() -> str:
+        """Your cargo landing pads on this surface: unit_number, position, items (what the pad holds, delivered by rockets from platforms), free_slots and requests [{item, count}]. No game time passes."""
+        return dumps(await server.dispatch("landing_pad", {}))
+
+    async def platforms(
+        name: Annotated[str | None, Field(description="Only the platform with this name.")] = None,
+        index: Annotated[int | None, Field(description="Only the platform with this index.")] = None,
+        limit: Annotated[int | None, Field(description="Platforms listed (default and most 10).")] = None,
+    ) -> str:
+        """Your space platforms and the space locations you have unlocked (locations). Per platform: index, name, state (waiting_for_starter_pack, starter_pack_on_the_way, on_the_path, waiting_at_station, waiting_for_departure, no_path, no_schedule, paused), paused, location (where it is stopped) or route {connection, from, to, progress 0 to 1}, speed, destination, schedule {current, records [{station, wait, unload}]}, hub {unit_number, items, free_slots, requests [{item, count}], construction_requests}, thrusters {count, fuelled, fuel, oxidizer}, collectors, turrets, damaged_tiles, ghosts {count, tiles, needs, missing (what the hub lacks)}, completed_trips. No game time passes. Game event platform_trouble comes by itself."""
+        args = {"name": name, "index": index, "limit": limit}
+        return dumps(await server.dispatch("platforms", {k: v for k, v in args.items()
+                                                         if v is not None}))
 
     async def trains(
         id: Annotated[int | None, Field(description="Only this train (its id).")] = None,
@@ -4811,7 +5047,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     return [observe_self, scan, research, entity, data, production, area_status, power,
-            supply, bottlenecks, efficiency, trains, enemies, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
+            supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
@@ -4820,6 +5056,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
+            set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
+            platform_requests, landing_pad_requests, platform_build,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
