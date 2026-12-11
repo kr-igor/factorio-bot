@@ -220,12 +220,13 @@ end
 -- trees / rocks) only those. Returns list (capped), total, or nil, why.
 local function select_entities(ctx, args, kinds)
   local c = ctx.character
-  local force, surface = c.force, c.surface
+  local force, surface = c.force, args.surface or c.surface
   local sight = honesty.sight(force, surface)
   local list
   if args.unit_number ~= nil then
     local n = args.unit_number
     local e = targets.finite(n) and targets.by_unit_number(c, n) or nil
+    if e ~= nil and e.surface ~= surface then e = nil end
     if e == nil then
       return nil, "no entity with unit_number " .. tostring(n)
     end
@@ -299,8 +300,9 @@ function ghosts.cancel(ctx, args)
   local area, why = ghosts.area_of(args)
   if area == nil then return {error = "bad_args", detail = why} end
   local c = ctx.character
-  local sight = honesty.sight(c.force, c.surface)
-  local list = c.surface.find_entities_filtered{area = area_filter(area), force = c.force,
+  local surface = args.surface or c.surface
+  local sight = honesty.sight(c.force, surface)
+  local list = surface.find_entities_filtered{area = area_filter(area), force = c.force,
                                                 type = {"entity-ghost", "tile-ghost"}}
   local out = {removed = 0, by_name = {}}
   for _, g in ipairs(list) do

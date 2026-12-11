@@ -114,6 +114,10 @@
 --     and energy buffer). So does machines.lua (machines_down, power_short: find_entities_filtered of the force's machines, their status, the networks' flow_last_tick). So does contamination.lua (belt_contaminated, area_status's
 --     contaminated: find_entities_filtered of the force's inserters, their pickup / drop targets,
 --     the belts' neighbours and transport-line contents, machine recipes).
+--     surfaces.lua / watch.lua / events.lua read every surface the force has buildings on (nauvis, a
+--     landed planet, a platform) the same way, and the commands' optional `surface` argument reads
+--     another such surface in remote view (the same sight rules: its charted ground and the force's
+--     own buildings); a surface with none of the force's buildings is refused. None of it writes.
 -- 13. actions/place_line.lua writes nothing itself: it runs walk.lua's steps (item 1: the
 --     character walks at walking speed along a path the game finds, never teleported) until the
 --     next tile is within build reach and the character is not standing on it (in_the_way below),

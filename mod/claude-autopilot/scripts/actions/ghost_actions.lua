@@ -10,10 +10,26 @@
 --   cancel_mark {same}   cancels those orders. Report {cancelled, by_name, found, capped?}.
 --   cancel_ghosts {x1, y1, x2, y2}   removes the force's ghosts in the area. Report {removed,
 --       by_name, capped?}.
--- Areas are at most 64 tiles per side; at most 500 entities per call.
+-- Areas are at most 64 tiles per side; at most 500 entities per call. Every one takes surface?
+-- (a surface name, a platform name or index of a surface the force has buildings on; default the
+-- character's).
 
 local ghosts = require("scripts.ghosts")
 local targets = require("scripts.target")
+local surfaces = require("scripts.surfaces")
+
+-- args.surface (a surface name, a platform name or index) -> args as a copy with the LuaSurface in
+-- `surface` (the character's own: none), or nil, the refusal. Ghosts and marks are orders from
+-- anywhere on the map (remote view), on any surface the force has buildings on.
+local function with_surface(ctx, args)
+  if args.surface == nil then return args end
+  local s, why = surfaces.lookup(ctx.character.force, args.surface, ctx.character)
+  if s == nil then return nil, why end
+  local out = {}
+  for k, v in pairs(args) do out[k] = v end
+  out.surface = s
+  return out
+end
 
 local DIRECTIONS = {north = true, east = true, south = true, west = true}
 
@@ -45,6 +61,9 @@ end
 
 local place_ghost = module()
 function place_ghost.start(ctx, args)
+  local why_surface
+  args, why_surface = with_surface(ctx, args)
+  if args == nil then return {error = "bad_args", detail = why_surface} end
   if type(args.name) ~= "string" or args.name == "" then
     return {error = "bad_args", detail = "name (an entity name, e.g. assembling-machine-2) is required"}
   end
@@ -62,7 +81,7 @@ function place_ghost.start(ctx, args)
     return {error = "bad_args", detail = "recipe must be a recipe name"}
   end
   local r = ghosts.place(ctx, {name = args.name, x = args.x, y = args.y, direction = direction,
-                               recipe = args.recipe})
+                               recipe = args.recipe, surface = args.surface})
   if r.error or r.reason then return refuse(ctx.slot, r) end
   return finish(ctx.slot, r)
 end
@@ -70,6 +89,9 @@ end
 local function marker(fn_name, empty_reason)
   local m = module()
   function m.start(ctx, args)
+    local why_surface
+    args, why_surface = with_surface(ctx, args)
+    if args == nil then return {error = "bad_args", detail = why_surface} end
     local kinds, why = ghosts.kinds_of(args.kinds)
     if why then return {error = "bad_args", detail = why} end
     local r = ghosts[fn_name](ctx, with_area(args), kinds)
@@ -86,6 +108,9 @@ end
 
 local cancel_ghosts = module()
 function cancel_ghosts.start(ctx, args)
+  local why_surface
+  args, why_surface = with_surface(ctx, args)
+  if args == nil then return {error = "bad_args", detail = why_surface} end
   local r = ghosts.cancel(ctx, args)
   if r.error then return {error = r.error, detail = r.detail} end
   return finish(ctx.slot, r)

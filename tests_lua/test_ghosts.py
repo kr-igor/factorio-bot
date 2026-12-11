@@ -249,3 +249,27 @@ def test_cancel_ghosts_removes_the_forces_ghosts_in_the_area(g):
     assert s["status"] == "finished" and s["report"]["removed"] == 1
     assert s["report"]["by_name"] == {"stone-furnace": 1}
     assert len(ghosts(g)) == 1
+
+
+# ------------------------------------------------------------------ surface
+
+def test_place_ghost_takes_a_surface_of_the_force(g):
+    other = g.world.new_surface("aquilo", 2)
+    g.game.surfaces["aquilo"] = other
+    gun = g.add_entity(name="gun-turret", type="ammo-turret", x=5, y=5, unit_number=777)
+    gun.surface = other                                   # the force has a building there
+    s = act(g, "place_ghost", {"name": "stone-furnace", "x": 90, "y": 40, "surface": "aquilo"})
+    assert s["status"] == "finished", s
+    [e] = ghosts(g)
+    assert e.surface.name == "aquilo" and e.ghost_name == "stone-furnace"
+    assert len(g.world.find_in(g.world.surface, g.lua.table_from({"type": "entity-ghost"}))) == 0
+
+
+def test_place_ghost_and_marks_refuse_a_surface_without_buildings(g):
+    for kind, args in (("place_ghost", {"name": "stone-furnace", "x": 1, "y": 1}),
+                       ("deconstruct_mark", {"x1": 0, "y1": 0, "x2": 5, "y2": 5}),
+                       ("cancel_mark", {"x1": 0, "y1": 0, "x2": 5, "y2": 5}),
+                       ("cancel_ghosts", {"x1": 0, "y1": 0, "x2": 5, "y2": 5})):
+        out = g.act("S", kind, {**args, "surface": "nowhere"})
+        assert out["ok"] is False and out["error"] == "bad_args" and "no surface" in out["detail"], out
+        assert ghosts(g) == []

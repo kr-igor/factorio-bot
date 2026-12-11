@@ -171,8 +171,9 @@ class GameClient:
                 gun.setdefault("ammo", None)
         return reply
 
-    async def scan(self, radius: int, types: list[str] | None = None) -> dict:
-        args: dict[str, Any] = {"radius": radius}
+    async def scan(self, radius: int, types: list[str] | None = None,
+                   extra: dict | None = None) -> dict:
+        args: dict[str, Any] = {"radius": radius, **(extra or {})}
         if types is not None:
             args["types"] = types
         reply = _lists(await self._call(protocol.SCAN, args), "entities", "resources")
@@ -235,9 +236,20 @@ class GameClient:
                         items[lane] = {}
         return reply
 
-    async def power(self, unit_number: int | None = None) -> dict:
+    async def surfaces(self) -> dict:
+        """Every surface the force has buildings on: buildings, power, labs, alerts, the
+        character's surface, platforms with their location."""
+        reply = _lists(await self._call(protocol.SURFACES, {}), "surfaces")
+        for row in reply["surfaces"]:
+            if isinstance(row, dict) and row.get("power") == []:
+                row["power"] = {}
+        return reply
+
+    async def power(self, unit_number: int | None = None, surface: str | int | None = None) -> dict:
         """Every electric network with a pole of the force, or that pole's."""
-        args = {} if unit_number is None else {"unit_number": unit_number}
+        args: dict[str, Any] = {} if unit_number is None else {"unit_number": unit_number}
+        if surface is not None:
+            args["surface"] = surface
         reply = _lists(await self._call(protocol.POWER, args), "networks")
         for net in reply.get("networks") or []:
             if isinstance(net, dict) and isinstance(net.get("minute"), dict):

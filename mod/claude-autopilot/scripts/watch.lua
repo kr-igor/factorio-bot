@@ -1,7 +1,10 @@
 -- Proactive map alerts, as game events (events.lua's buffer): what Claude would learn only by
 -- polling. Reads only; it changes nothing (honesty.lua's audit list, item 12). Only while a run
--- is running, for the run's force, on the run's character's surface; and only what the force has
--- charted (honesty.sight): Claude sees only what its map shows.
+-- is running, for the run's force, on every surface it has buildings on (surfaces.lua); every event
+-- carries `surface` (its name). Only what the force has charted (honesty.sight): Claude sees only
+-- what its map shows. The map scan (resources, enemies, pollution) is of the home surface, the
+-- character's when the run started; defences, construction, trains, supply and contamination
+-- are checked on every surface, each with its own state, one other surface per tick in turn.
 --
 --   resources_charted      newly charted chunks hold ore patches not seen before:
 --                          {patches = [{resource, position (centre), tiles, amount, distance
@@ -72,6 +75,7 @@ local trains = require("scripts.trains")
 local bases = require("scripts.bases")
 local perf = require("scripts.perf")
 local space = require("scripts.space")
+local surfaces = require("scripts.surfaces")
 
 local watch = {}
 
@@ -112,12 +116,21 @@ local function data()
   return d
 end
 
--- The run's force, surface and character, or nil.
+-- The run's force, its home surface and character, or nil. The home surface is the character's
+-- surface when the run started (nauvis): the map scan, the enemy bases and the pollution check
+-- stay on it however far the character travels. The other checks follow the force's buildings
+-- (surfaces.lua): the home surface every tick, every other surface one per tick in turn.
 local function context()
   if run.state() ~= "running" then return nil end
   local _, character = runner.resolve()
   if character == nil or not character.valid then return nil end
-  return character.force, character.surface, character
+  local d = data()
+  local home = d.home ~= nil and game.surfaces[d.home] or nil
+  if home == nil or home.valid == false then
+    home = character.surface
+    d.home = home.name
+  end
+  return character.force, home, character
 end
 
 local function enqueue(d, cx, cy, silent)
@@ -303,6 +316,7 @@ local function report_resources(d, force, surface)
     end
   end
   if more > 0 then e.more, e.more_by_resource = more, by end
+  e.surface = surface.name
   events.push(e)
 end
 
@@ -350,7 +364,7 @@ local function report_enemies(d, force, surface)
   else  -- no building of the force yet: the one nearest the spawn
     n = {name = list[1].name, position = pos_of(list[1].position)}
   end
-  events.push({event = "enemies_charted", count = #list, spawners = spawners, worms = worms,
+  events.push({event = "enemies_charted", surface = surface.name, count = #list, spawners = spawners, worms = worms,
                nearest = n})
 end
 
@@ -412,7 +426,7 @@ local function finish_pass(d)
   local more = p.best.band == 0 and p.touching > (prev.touching or 0)
   if not (closer or more) then return end
   local s = p.best.spawner
-  events.push({event = "pollution_near_spawners", distance_chunks = p.best.band,
+  events.push({event = "pollution_near_spawners", surface = d.home, distance_chunks = p.best.band,
                touching = p.touching,
                nearest = {name = s.name, position = pos_of(s.position), unit_number = s.unit_number}})
 end
@@ -464,6 +478,49 @@ local function baseline_step(d, force, surface)
   if b.i > #b.list then b.done, b.list = true, nil end
 end
 
+-- events.push with the surface's name on every event (an event that has one keeps it).
+local pushers = {}
+local function surface_push(name)
+  local f = pushers[name]
+  if f == nil then
+    f = function(e)
+      if e.surface == nil then e.surface = name end
+      events.push(e)
+    end
+    pushers[name] = f
+  end
+  return f
+end
+
+-- The checks of the force's other surfaces (landed planets, platforms): one surface per tick, in
+-- turn, each with its own debounce state (d.by_surface[name]). They read only the force's
+-- buildings there; what the chunk scan finds (ore, enemies) stays on the home surface.
+local function other_surface_tick(d, force, home)
+  local rows = surfaces.watched(force)
+  local list = {}
+  for _, r in ipairs(rows) do
+    if r.surface ~= home then list[#list + 1] = r end
+  end
+  if #list == 0 then return end
+  d.cursor = ((d.cursor or 0) % #list) + 1
+  local r = list[d.cursor]
+  d.by_surface = d.by_surface or {}
+  local x = d.by_surface[r.name]
+  if x == nil then
+    x = {}
+    d.by_surface[r.name] = x
+  end
+  local push = surface_push(r.name)
+  x.supply = x.supply or supply.new_state()
+  supply.tick(x.supply, force, r.surface, push)
+  defences.check(x, force, r.surface, push)
+  trains_check(x, force, r.surface, push)
+  contamination_tick(x, force, r.surface, push)
+  construction_tick(x, force, r.surface, push)
+  machines_tick(x, force, r.surface, push)
+end
+local other_surface = perf.wrap("tick_other_surfaces", other_surface_tick)
+
 function watch.on_tick()
   local force, surface = context()
   if force == nil then return end
@@ -486,15 +543,17 @@ function watch.on_tick()
     if next(d.pending_patches) ~= nil then report_resources(d, force, surface) end
     if #d.pending_enemies > 0 then report_enemies(d, force, surface) end
   end
+  local push = surface_push(surface.name)
   d.supply = d.supply or supply.new_state()
-  supply.tick(d.supply, force, surface, events.push)
-  defences.check(d, force, surface, events.push)
-  trains_check(d, force, surface, events.push)
-  bases.check(d, force, surface, events.push)
-  space_check(d, force, surface, events.push)
-  contamination_tick(d, force, surface, events.push)
-  construction_tick(d, force, surface, events.push)
-  machines_tick(d, force, surface, events.push)
+  supply.tick(d.supply, force, surface, push)
+  defences.check(d, force, surface, push)
+  trains_check(d, force, surface, push)
+  bases.check(d, force, surface, push)
+  space_check(d, force, surface, push)
+  contamination_tick(d, force, surface, push)
+  construction_tick(d, force, surface, push)
+  machines_tick(d, force, surface, push)
+  other_surface(d, force, surface)
   if d.pass then
     step_pass(d, force, surface)
   elseif t % watch.POLLUTION_TICKS == 0 then
