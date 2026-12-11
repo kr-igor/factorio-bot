@@ -60,6 +60,7 @@ log = logging.getLogger(__name__)
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
+                "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "configure", "set_research", "wait", "continue_command", "cancel")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
@@ -139,6 +140,11 @@ MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
 MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
 EQUIP_SLOTS = ("armor", "gun", "ammo")
+FILTER_MODES = ("whitelist", "blacklist")
+SPLITTER_PRIORITIES = ("left", "right", "none")
+MAX_FILTER_ITEMS = 5
+MAX_REQUESTS = 40
+MAX_REQUEST_COUNT = 1_000_000
 MAX_SERVICE_ITEMS = 20  # service: insert / take / keep entries
 SERVICE_REMAINING_LISTED = 100  # service: report.remaining unit_numbers listed
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
@@ -574,6 +580,9 @@ class FactorioServer(MCPServer):
             "build_plan": self._build_plan, "pickup": self._pickup,
             "insert": self._insert, "take": self._take, "service": self._service,
             "equip": self._equip, "unequip": self._unequip,
+            "set_filters": self._set_filters, "set_splitter": self._set_splitter,
+            "set_requests": self._set_requests, "insert_modules": self._insert_modules,
+            "remove_modules": self._remove_modules,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production,
@@ -1024,6 +1033,94 @@ class FactorioServer(MCPServer):
             game_args["index"] = index
         return self._action_result(await self.game.run_command(
             protocol.UNEQUIP, game_args, **self._wait_kwargs()))
+
+    async def _set_filters(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if _given(args, "items"):
+            items = args["items"]
+            if not isinstance(items, list) or len(items) > MAX_FILTER_ITEMS:
+                raise ArgError("bad_args", f"items must be a list of 0 to {MAX_FILTER_ITEMS} "
+                               "item names ([] clears the filters)")
+            game_args["items"] = [_item_name(v, "an item in items") for v in items]
+        if _given(args, "mode"):
+            if args["mode"] not in FILTER_MODES:
+                raise ArgError("bad_args", f"mode must be whitelist or blacklist, got "
+                               f"{args['mode']!r}")
+            game_args["mode"] = args["mode"]
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give items and / or mode")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_FILTERS, game_args, **self._wait_kwargs()))
+
+    async def _set_splitter(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        for key in ("input_priority", "output_priority"):
+            if _given(args, key):
+                if args[key] not in SPLITTER_PRIORITIES:
+                    raise ArgError("bad_args", f"{key} must be left, right or none, got "
+                                   f"{args[key]!r}")
+                game_args[key] = args[key]
+        if _given(args, "filter"):
+            f = args["filter"]
+            game_args["filter"] = "" if f == "" else _item_name(f, "filter")
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give input_priority, output_priority and / or filter "
+                           "(\"\" clears the filter)")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_SPLITTER, game_args, **self._wait_kwargs()))
+
+    async def _set_requests(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if _given(args, "requests"):
+            reqs = args["requests"]
+            if not isinstance(reqs, list) or len(reqs) > MAX_REQUESTS:
+                raise ArgError("bad_args", f"requests must be a list of 0 to {MAX_REQUESTS} "
+                               "{item, count} ([] clears them)")
+            out = []
+            for r in reqs:
+                if not isinstance(r, dict):
+                    raise ArgError("bad_args", f"each request is {{item, count}}, got {r!r}")
+                count = r.get("count")
+                if not _is_int(count) or not 1 <= count <= MAX_REQUEST_COUNT:
+                    raise ArgError("bad_args", f"request count must be an integer from 1 to "
+                                   f"{MAX_REQUEST_COUNT}, got {count!r}")
+                out.append({"item": _item_name(r.get("item"), "a request's item"),
+                            "count": count})
+            game_args["requests"] = out
+        if _given(args, "request_from_buffers"):
+            if not isinstance(args["request_from_buffers"], bool):
+                raise ArgError("bad_args", "request_from_buffers must be true or false")
+            game_args["request_from_buffers"] = args["request_from_buffers"]
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give requests and / or request_from_buffers")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_REQUESTS, game_args, **self._wait_kwargs()))
+
+    async def _insert_modules(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args),
+                                     "module": _item(args, "module", required=True)}
+        if _given(args, "count"):
+            count = args["count"]
+            if not _is_int(count) or not 1 <= count <= 100:
+                raise ArgError("bad_args", f"count must be an integer from 1 to 100, got "
+                               f"{count!r}")
+            game_args["count"] = count
+        return self._action_result(await self.game.run_command(
+            protocol.INSERT_MODULES, game_args, **self._wait_kwargs()))
+
+    async def _remove_modules(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        module = _item(args, "module", required=False)
+        if module is not None:
+            game_args["module"] = module
+        if _given(args, "count"):
+            count = args["count"]
+            if not _is_int(count) or not 1 <= count <= 100:
+                raise ArgError("bad_args", f"count must be an integer from 1 to 100, got "
+                               f"{count!r}")
+            game_args["count"] = count
+        return self._action_result(await self.game.run_command(
+            protocol.REMOVE_MODULES, game_args, **self._wait_kwargs()))
 
     async def _take(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -3176,6 +3273,77 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("unequip", {k: v for k, v in args.items()
                                                        if v is not None}))
 
+    async def set_filters(
+        unit_number: Annotated[int, Field(description="The inserter's or storage chest's "
+                                                      "unit_number.")],
+        why: Why,
+        items: Annotated[list[str] | None, Field(
+            description="Filter items, replacing all the filter slots; [] clears them. A storage "
+                        "chest takes one.")] = None,
+        mode: Annotated[str | None, Field(description="Inserters: whitelist or "
+                                                      "blacklist.")] = None,
+    ) -> str:
+        """Set a filter inserter's filter items and / or mode, or a storage chest's filter, as clicks in its window: instant, within reach (10 tiles to the edge). finished: report.settings (filters, filter_mode, filter_slots / storage_filter). blocked (nothing changed): out_of_reach. bad_args: a building without filter slots."""
+        args = {"unit_number": unit_number, "items": items, "mode": mode, "why": why}
+        return dumps(await server.dispatch("set_filters", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def set_splitter(
+        unit_number: Annotated[int, Field(description="The splitter's unit_number.")],
+        why: Why,
+        input_priority: Annotated[str | None, Field(description="left, right or "
+                                                                "none.")] = None,
+        output_priority: Annotated[str | None, Field(description="left, right or "
+                                                                 "none.")] = None,
+        filter: Annotated[str | None, Field(
+            description="Output filter item; empty string clears it.")] = None,
+    ) -> str:
+        """Set a splitter's input priority, output priority and / or output filter item, as clicks in its window: instant, within reach. finished: report.settings.splitter {input_priority, output_priority, filter}. blocked (nothing changed): out_of_reach."""
+        args = {"unit_number": unit_number, "input_priority": input_priority,
+                "output_priority": output_priority, "filter": filter, "why": why}
+        return dumps(await server.dispatch("set_splitter", {k: v for k, v in args.items()
+                                                            if v is not None}))
+
+    async def set_requests(
+        unit_number: Annotated[int, Field(description="The requester or buffer chest's "
+                                                      "unit_number.")],
+        why: Why,
+        requests: Annotated[list[dict] | None, Field(
+            description="[{item, count}], replacing the chest's request slots; [] clears "
+                        "them.")] = None,
+        request_from_buffers: Annotated[bool | None, Field(
+            description="Requester chests: also request from buffer chests.")] = None,
+    ) -> str:
+        """Set a requester or buffer chest's requests and / or a requester chest's request-from-buffers box, as clicks in its window: instant, within reach. finished: report.settings.requests [{item, count}] read back. blocked (nothing changed): out_of_reach. bad_args: not a requester or buffer chest."""
+        args = {"unit_number": unit_number, "requests": requests,
+                "request_from_buffers": request_from_buffers, "why": why}
+        return dumps(await server.dispatch("set_requests", {k: v for k, v in args.items()
+                                                            if v is not None}))
+
+    async def insert_modules(
+        unit_number: Annotated[int, Field(description="The machine's unit_number.")],
+        module: Annotated[str, Field(description="A module you hold, e.g. speed-module.")],
+        why: Why,
+        count: Annotated[int | None, Field(description="How many (default 1).")] = None,
+    ) -> str:
+        """Put modules from your inventory into the module slots of an assembler, furnace, drill, lab or beacon, as clicks: instant, within reach. finished: report.moved, report.slots (index, module), report.settings.modules. blocked (nothing changed): out_of_reach, no_item (report.have), slots_full (report.free), module_not_allowed (the machine or its recipe takes no such module, e.g. productivity)."""
+        args = {"unit_number": unit_number, "module": module, "count": count, "why": why}
+        return dumps(await server.dispatch("insert_modules", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
+    async def remove_modules(
+        unit_number: Annotated[int, Field(description="The machine's unit_number.")],
+        why: Why,
+        module: Annotated[str | None, Field(
+            description="Only this module (default: all modules).")] = None,
+        count: Annotated[int | None, Field(
+            description="How many of that module (default: all of it).")] = None,
+    ) -> str:
+        """Take modules out of a machine's module slots into your inventory: instant, within reach. finished: report.moved, report.slots left. blocked (nothing changed): out_of_reach, no_modules, inventory_full."""
+        args = {"unit_number": unit_number, "module": module, "count": count, "why": why}
+        return dumps(await server.dispatch("remove_modules", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
     async def take(
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
@@ -4006,6 +4174,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             place,
             place_line, build_plan, pickup, pickup_many,
             insert, take, service, equip, unequip,
+            set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             configure, set_research, wait, continue_command, cancel,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 

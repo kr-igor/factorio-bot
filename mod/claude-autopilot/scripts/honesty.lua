@@ -173,6 +173,18 @@
 --     whose gun fires the ammunition's category). The sums of main + slots are equal before and
 --     after (tests). Nothing goes on the ground. scripts/equipment.lua only reads. Armor slots
 --     were not reachable before: item counts cover the main inventory only (item_count).
+-- 22. actions/settings.lua (set_filters, set_splitter, set_requests, insert_modules,
+--     remove_modules): the clicks of a building's window, all at once in the command's start
+--     (instant, as clicks are). Settings: `entity.set_filter`, `inserter_filter_mode`,
+--     `storage_filter`, `splitter_filter`, `splitter_input_priority`, `splitter_output_priority`,
+--     `request_from_buffers`, and the first logistic section's `add_section`, `clear_slot`,
+--     `set_slot`, on a building of the character's force within reach_entity; no item is
+--     involved. Modules: `take_items` from the character's main inventory and `insert` into the
+--     machine's module inventory (the game's own check decides: productivity limits by machine
+--     and recipe, module slots; what does not go in is `give_items` back); `remove` out of the
+--     module inventory and `give_items` into main (refused first when it does not fit). Nothing
+--     is created, lost or spilled: main + module slots stay equal (tests). Reads
+--     (settings.read, shown by ap_entity) write nothing.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

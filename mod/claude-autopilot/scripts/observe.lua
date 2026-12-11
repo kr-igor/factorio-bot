@@ -13,6 +13,7 @@ local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
 local crafting = require("scripts.crafting")
 local equipment = require("scripts.equipment")
+local building_settings = require("scripts.actions.settings")
 local contamination = require("scripts.contamination")
 
 local observe = {}
@@ -570,7 +571,10 @@ function observe.entity(character, e)
     end
     out.on_belt = items
   end
-  if ours then out.inventories = observe.contents(e) end
+  if ours then
+    out.inventories = observe.contents(e)
+    out.settings = get(function() return building_settings.read(e) end)
+  end
   return out
 end
 

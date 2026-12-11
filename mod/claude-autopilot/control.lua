@@ -29,6 +29,7 @@ local equip = require("scripts.actions.equip")
 runner.register("equip", equip)
 runner.register("unequip", equip.unequip)
 runner.register("configure", require("scripts.actions.configure"))
+for kind, act in pairs(require("scripts.actions.settings").actions) do runner.register(kind, act) end
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
