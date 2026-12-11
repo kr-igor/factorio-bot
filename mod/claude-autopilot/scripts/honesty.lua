@@ -216,8 +216,10 @@
 -- 25. Combat and the armor grid (numbered 25: 24 is taken by the rocket / platform lane; the merge
 --     keeps both). combat.lua (the gun), actions/combat.lua (shoot, attack_base, use_item), the
 --     runner's automatic self-defence, and actions/grid.lua (grid_insert, grid_remove).
---     Shooting is the player's shoot key: `character.shooting_state = {state =
---     shooting_selected, position}` every tick it fires (not_shooting to let go), and
+--     Shooting is the player's shoot key with the mouse over the target:
+--     `character.selected = enemy` (hover; `clear_selected_entity` at the end) and
+--     `character.shooting_state = {state = shooting_selected, position}` every tick it fires
+--     (not_shooting to let go), and
 --     `character.selected_gun_index` to a gun slot of the character's own that holds ammunition
 --     the gun fires (the Q key). The game applies the gun's range, reloading from the ammo slot,
 --     ammunition use and damage; the mod never damages, kills or creates anything. Only the

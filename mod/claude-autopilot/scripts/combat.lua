@@ -139,12 +139,15 @@ function combat.in_range(c, e, gun)
   return combat.gap(c, e) <= gun.range - combat.RANGE_MARGIN
 end
 
--- Fire at `target` this tick (selected_gun_index to the usable gun first).
+-- Fire at `target` this tick: the enemy under the cursor (`selected`, as when the mouse hovers
+-- it) and the shoot key held (shooting_selected; measured on 2.1.25: without `selected` the
+-- game fires nothing), selected_gun_index to the usable gun first.
 function combat.fire(c, gun, target)
   local sel = try(function() return c.selected_gun_index end)
   if sel ~= gun.index then
     c.selected_gun_index = gun.index  -- audit: 25
   end
+  c.selected = target  -- audit: 25
   c.shooting_state = {state = defines.shooting.shooting_selected,  -- audit: 25
                       position = {x = target.position.x, y = target.position.y}}
 end
@@ -152,6 +155,9 @@ end
 function combat.cease(c)
   if c and c.valid then
     c.shooting_state = {state = defines.shooting.not_shooting}  -- audit: 25
+    local sel = try(function() return c.selected end)
+    local f = sel and try(function() return sel.force.name end)
+    if f == "enemy" then c.clear_selected_entity() end  -- audit: 25
   end
 end
 

@@ -83,7 +83,16 @@ local MAX_DURATION_S, DEFAULT_DURATION_S = 120, 10
 local function find_target(c, args)
   if args.unit_number ~= nil then
     local e = try(function() return game.get_entity_by_unit_number(args.unit_number) end)
-    return e
+    if e ~= nil and e.valid then return e end
+    -- the game's lookup does not find every enemy unit: look among the enemies near the character
+    local list = try(function()
+      return c.surface.find_entities_filtered{position = c.position, radius = bases.MAX_RADIUS,
+                                              force = "enemy", type = combat.ENEMY_TYPES}
+    end)
+    for _, x in ipairs(list or {}) do
+      if x.valid and x.unit_number == args.unit_number then return x end
+    end
+    return nil
   end
   local list = try(function()
     return c.surface.find_entities_filtered{position = {x = args.x, y = args.y}, radius = 3,
