@@ -884,7 +884,8 @@ AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_e
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains",
                "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
                "ap_goal", "ap_world_context", "ap_can_place", "ap_ore_tiles",
-               "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network"}
+               "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network",
+               "ap_rocket_silos", "ap_platforms", "ap_landing_pad"}
 
 # arguments that would change something if the command ran
 CHAT_ARGS = {
@@ -989,7 +990,7 @@ DEFINITION = re.compile(r"^\s*(?:local\s+)?function\b")
 
 
 def audit_items(text=None):
-    """The audit list in honesty.lua: {key: text} for items 1-23, P and R."""
+    """The audit list in honesty.lua: {key: text} for items 1-24, P and R."""
     text = HONESTY.read_text() if text is None else text
     block = text.split("AUDIT LIST", 1)[1].split("-- ====", 1)[0]
     items, key = {}, None
@@ -1047,7 +1048,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 24)} | {"G", "P", "R"}
+    assert set(items) == {str(i) for i in range(1, 25)} | {"G", "P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

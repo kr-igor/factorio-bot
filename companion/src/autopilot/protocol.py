@@ -32,6 +32,7 @@ SUPPLY = "supply"
 BOTTLENECKS = "bottlenecks"
 EFFICIENCY = "efficiency"
 TRAINS = "trains"
+ROCKET_SILOS, PLATFORMS, LANDING_PAD = "rocket_silos", "platforms", "landing_pad"
 SAVE = "save"
 SPEED = "speed"  # the game speed the companion sets at a run start (never a Claude tool)
 DUMP = "dump"
@@ -43,7 +44,7 @@ ORE_TILES = "ore_tiles"  # one resource's tiles in an area, as run-length rows
 NETWORK = "network"  # logistic networks, robots, what waits for them and what blocks it
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
-            SUPPLY, BOTTLENECKS, TRAINS,
+            SUPPLY, BOTTLENECKS, TRAINS, ROCKET_SILOS, PLATFORMS, LANDING_PAD,
             SAVE, SPEED, DUMP, MAP, GOAL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES, NETWORK)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
@@ -61,6 +62,9 @@ EQUIP, UNEQUIP = "equip", "unequip"
 SET_FILTERS, SET_SPLITTER, SET_REQUESTS = "set_filters", "set_splitter", "set_requests"
 INSERT_MODULES, REMOVE_MODULES = "insert_modules", "remove_modules"
 SET_TRAIN_STOP, SET_SCHEDULE = "set_train_stop", "set_schedule"
+ROCKET_SILO, PLATFORM_CREATE = "rocket_silo", "platform_create"
+PLATFORM_SCHEDULE, PLATFORM_REQUESTS = "platform_schedule", "platform_requests"
+LANDING_PAD_REQUESTS, PLATFORM_BUILD = "landing_pad_requests", "platform_build"
 CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"
 BUILD_PLAN = "build_plan"

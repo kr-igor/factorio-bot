@@ -16,6 +16,7 @@ local supply = require("scripts.supply")
 local efficiency = require("scripts.efficiency")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
+local space = require("scripts.space")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -33,6 +34,7 @@ runner.register("unequip", equip.unequip)
 runner.register("configure", require("scripts.actions.configure"))
 for kind, act in pairs(require("scripts.actions.settings").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.trains").actions) do runner.register(kind, act) end
+for kind, act in pairs(require("scripts.actions.space").actions) do runner.register(kind, act) end
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
@@ -636,6 +638,35 @@ bridge.register("ap_trains", function(args)
   end
   local _, force, surface = observer()
   return trains.read(force, surface, args)
+end)
+
+-- The force's rocket silos on the observer's surface (space.silos): status, parts, auto-launch,
+-- cargo.
+bridge.register("ap_rocket_silos", function(args)
+  local _, force, surface = observer()
+  return space.silos(force, surface)
+end)
+
+-- {name? | index?, limit?}: the force's space platforms (space.platforms): state, route, speed,
+-- schedule, hub inventory and requests, thrusters, damage, ghosts.
+bridge.register("ap_platforms", function(args)
+  if args.name ~= nil and (type(args.name) ~= "string" or args.name == "") then
+    bridge.fail("bad_args", "name must be a platform's name")
+  end
+  for _, k in ipairs({"index", "limit"}) do
+    local v = args[k]
+    if v ~= nil and (not targets.finite(v) or v ~= math.floor(v) or v <= 0) then
+      bridge.fail("bad_args", k .. " must be a positive integer")
+    end
+  end
+  local _, force = observer()
+  return space.platforms(force, args)
+end)
+
+-- The force's cargo landing pads on the observer's surface (space.pads).
+bridge.register("ap_landing_pad", function(args)
+  local _, force, surface = observer()
+  return space.pads(force, surface)
 end)
 
 -- {x1, y1, x2, y2} (whole tiles, at most 64 per side): terrain, resources and entities for the

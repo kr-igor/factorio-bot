@@ -42,8 +42,15 @@ local function player_of(ctx)
   return nil
 end
 
+-- A platform of the force: its surface is the force's own, seen whole in remote view.
+local function own_platform(force, surface)
+  local p = try(function() return surface.platform end)
+  return p ~= nil and try(function() return p.force == force end) == true
+end
+
 -- Every chunk the box touches is charted for the force.
 local function box_charted(force, surface, box)
+  if own_platform(force, surface) then return true end
   local sight = honesty.sight(force, surface)
   for _, x in ipairs({box.left_top.x, box.right_bottom.x - 0.01}) do
     for _, y in ipairs({box.left_top.y, box.right_bottom.y - 0.01}) do
@@ -67,10 +74,11 @@ end
 -- Place one entity ghost. spec {name, x, y, direction (defines value)?, recipe?}; returns
 -- {ghost = {name, position, direction, unit_number, recipe?}, unchanged?, recipe_failed?} or
 -- {error, detail} (bad_args) or {reason, detail, position} (blocked). spec.type: an underground
--- belt's end (input / output), as for place.
+-- belt's end (input / output), as for place. spec.surface: another surface of the force (a space
+-- platform's, as in remote view); default the character's.
 function ghosts.place(ctx, spec)
   local c = ctx.character
-  local force, surface = c.force, c.surface
+  local force, surface = c.force, spec.surface or c.surface
   local proto = try(function() return prototypes.entity[spec.name] end)
   if proto == nil then return {error = "bad_args", detail = "unknown entity " .. tostring(spec.name)} end
   local items = try(function() return proto.items_to_place_this end)
@@ -123,6 +131,45 @@ function ghosts.place(ctx, spec)
     end
   end
   return out
+end
+
+-- Place one tile ghost (a platform's foundation, as the cursor's tile ghost). spec {name, x, y,
+-- surface?}; the tile at floor(x), floor(y). Returns {tile = {name, x, y}, unchanged?} or {error,
+-- detail} (bad_args) or {reason, detail, position}.
+function ghosts.place_tile(ctx, spec)
+  local c = ctx.character
+  local force, surface = c.force, spec.surface or c.surface
+  local proto = try(function() return prototypes.tile[spec.name] end)
+  if proto == nil then return {error = "bad_args", detail = "unknown tile " .. tostring(spec.name)} end
+  local items = try(function() return proto.items_to_place_this end)
+  if items == nil or #items == 0 then
+    return {error = "bad_args", detail = spec.name .. " is not built from an item: no ghost"}
+  end
+  local x, y = math.floor(spec.x), math.floor(spec.y)
+  local pos = {x = x + 0.5, y = y + 0.5}
+  local box = {left_top = {x = x, y = y}, right_bottom = {x = x + 1, y = y + 1}}
+  if not box_charted(force, surface, box) then
+    return {reason = "uncharted", detail = "the ground there is not on your map (not charted)",
+            position = pos}
+  end
+  local cur = try(function() return surface.get_tile(x, y).name end)
+  if cur == spec.name then return {tile = {name = spec.name, x = x, y = y}, unchanged = true} end
+  local ok = try(function()
+    return surface.can_place_entity{name = "tile-ghost", inner_name = spec.name, position = pos,
+                                    force = force}
+  end)
+  if not ok then
+    return {reason = "cannot_place", detail = spec.name .. " cannot be placed as a ghost there "
+            .. "(the game's check refused it: not next to the platform, or something in the way)",
+            position = pos}
+  end
+  local g = surface.create_entity{name = "tile-ghost", inner_name = spec.name, position = pos,  -- audit: G
+                                  force = force, player = player_of(ctx), raise_built = true}
+  if g == nil or not g.valid then
+    return {reason = "cannot_place", detail = spec.name .. " ghost could not be created there",
+            position = pos}
+  end
+  return {tile = {name = spec.name, x = x, y = y}}
 end
 
 ---------------------------------------------------------------------------- areas

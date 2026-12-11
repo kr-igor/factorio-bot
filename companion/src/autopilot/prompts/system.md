@@ -95,13 +95,15 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`) are news: act on them.
+`defences_low`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `platform_trouble`, `rocket_ready`) are news: act on them.
 
 `defences_low` lists turrets of any kind (ammo, fluid, electric, artillery) that stayed empty or under a quarter full
 for two checks, grouped by place with the prototype and type, the lowest positions, and the ammo, fluid or power each takes.
 
 `construction_stalled` lists ghosts that waited three minutes or more with the same reason, grouped by reason (`no_coverage`: no roboport's construction area reaches them; `no_robots`: a network covers them but has no construction robots; `missing_items`: the network holds fewer of the `item` than the ghosts need), with counts, places and the oldest age.
 `train_stuck` names trains in `no_path`, out of fuel, or not moving for 3 minutes while on their way or held at a signal: each with its `id`, `reason`, `detail`, `state`, `minutes`, `position`, `destination` and `locomotives`.
+`platform_trouble` names space platforms with a damaged hull (`hull_damaged`), thrusters without fuel (`out_of_fuel`) or none (`no_thrusters`), a stuck schedule (`schedule_stuck`: no path, not moving, or 10 minutes at one stop) or ghosts the hub has not built in 5 minutes (`ghosts_unbuilt`): each with its `reason`, `detail` and `minutes`.
+`rocket_ready` names rocket silos holding a finished rocket with auto-launch off, with their cargo.
 
 `belt_contaminated` (also `area_status` `contaminated`) names a belt line carrying an item that no machine, lab, boiler or chest downstream of it takes: the `item`, where the line is (`line_at`), where the item enters it (`enters_at`, `via`: a side-load, splitter or inserter; `entry_unknown` when not found) and what the line's consumers do take.
 
@@ -118,7 +120,7 @@ a tool.
 - {pacing}
 - **No game time:**
   - observations: `observe_self`, `scan`, `map`, `entity`, `data`, `research`, `production`,
-    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`;
+    `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`, `can_place`, `network`, `trains`, `rocket_silos`, `platforms`, `landing_pad`;
   - the planning tools and the notebook.
 
   Each result carries the `tick` it was taken at.
@@ -126,10 +128,10 @@ a tool.
   `service`, `place_line`, `build_plan`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`,
-  `set_train_stop`, `set_schedule`, `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
+  `set_train_stop`, `set_schedule`, `rocket_silo`, `platform_create`, `platform_schedule`, `platform_requests`, `landing_pad_requests`, `platform_build`, `set_research`, `craft_cancel`, `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `set_filters` sets a filter inserter's items and mode or a
   storage chest's filter; `set_splitter` a splitter's priorities and filter item; `set_requests` a
   requester or buffer chest's requests; `insert_modules` and `remove_modules` move modules between
-  your inventory and a machine's module slots; `entity` shows all of these under `settings`. `set_train_stop` sets a train stop's name and train limit; `set_schedule` replaces a locomotive's train's schedule and puts it in automatic mode; `trains` lists trains with their state, station, schedule, cargo, fuel, speed and position, and the train stops with their limits and trains on their way. `observe_self` `equipment` shows what the character wears and
+  your inventory and a machine's module slots; `entity` shows all of these under `settings`. `set_train_stop` sets a train stop's name and train limit; `set_schedule` replaces a locomotive's train's schedule and puts it in automatic mode; `rocket_silos` lists silos with status, parts, auto-launch and cargo; `rocket_silo` sets a silo's boxes, loads or empties its cargo slot and launches a ready rocket; `platform_create` makes a platform that waits for a `space-platform-starter-pack` launched from a silo on its planet; `platforms` lists platforms with state, route, speed, schedule, hub inventory and requests, thrusters, damage and unbuilt ghosts; `platform_schedule` sets a platform's stops and wait conditions; `platform_requests` and `landing_pad_requests` set the hub's and a cargo landing pad's requests; `landing_pad` lists pads with their contents; `platform_build` places ghosts and foundation on a platform's surface, which its hub builds from its inventory. `trains` lists trains with their state, station, schedule, cargo, fuel, speed and position, and the train stops with their limits and trains on their way. `observe_self` `equipment` shows what the character wears and
   carries (armor, guns with their ammo).
 - **Crafting:** `craft` puts crafts in your crafting queue and returns at once (`wait: true`
   runs the game until they are done instead). The queue works at your crafting speed whenever
