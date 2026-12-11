@@ -43,7 +43,8 @@ OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARC
                           protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
                           protocol.SUPPLY, protocol.BOTTLENECKS,
-                          protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE))
+                          protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE,
+                          protocol.NETWORK))
 
 
 class GameClient:
@@ -143,6 +144,9 @@ class GameClient:
 
     async def observe_self(self) -> dict:
         reply = _lists(await self._call(protocol.OBSERVE_SELF, {}), "crafting_queue")
+        pn = reply.get("personal_network")
+        if isinstance(pn, dict):
+            _lists(pn, "storage_top")
         eq = reply.get("equipment")
         if isinstance(eq, dict):  # armor / ammo are null when empty (Lua drops nil keys)
             _lists(eq, "guns", "spare_ammo")
@@ -369,6 +373,27 @@ class GameClient:
         """ap_can_place {name, direction?, positions}: the game's manual placement check at
         each position (placeable, refused, counts)."""
         return _lists(await self._call(protocol.CAN_PLACE, args), "placeable", "refused")
+
+    async def network(self, args: dict) -> dict:
+        """ap_network {x?, y?, radius?}: the force's logistic networks (near a point, else all)
+        with their robots and storage, what waits for robots and what blocks it."""
+        reply = _lists(await self._call(protocol.NETWORK, args), "networks")
+        for n in reply["networks"]:
+            _lists(n, "positions")
+            if isinstance(n.get("storage"), dict):
+                _lists(n["storage"], "top")
+        pend = reply.get("pending")
+        if isinstance(pend, dict):
+            _lists(pend, "by_name", "deconstruct_by_name")
+        blocked = reply.get("blocked")
+        if isinstance(blocked, dict):
+            for v in blocked.values():
+                if isinstance(v, dict):
+                    _lists(v, "sample")
+        personal = reply.get("personal")
+        if isinstance(personal, dict):
+            _lists(personal, "storage_top")
+        return reply
 
     async def ore_tiles(self, args: dict) -> dict:
         """ap_ore_tiles {resource, x1, y1, x2, y2}: that resource's tiles in the charted part of

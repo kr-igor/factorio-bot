@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-20, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-21, G, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -173,6 +173,22 @@
 --     whose gun fires the ammunition's category). The sums of main + slots are equal before and
 --     after (tests). Nothing goes on the ground. scripts/equipment.lua only reads. Armor slots
 --     were not reachable before: item counts cover the main inventory only (item_count).
+--  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
+--     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
+--     orders a player gives with the cursor and the planner, from anywhere the force's map is
+--     charted (remote view: no reach, no item needed; ghosts are orders, robots do the work).
+--     `surface.create_entity{name = "entity-ghost", inner_name, position, direction, force,
+--     player, type (an underground belt's end), raise_built}` only after the game's own
+--     `can_place_entity` of the entity (build_check_type manual_ghost, what the cursor's ghost
+--     shows) passed and the ground is charted; with `player` the game sets last_user and the
+--     undo entry as for a player's ghost. `ghost.set_recipe(recipe)` on an assembling machine's
+--     ghost after honesty.machine_recipe passed (researched, the machine's categories: what its
+--     window offers). `entity.order_deconstruction(force, player)` and
+--     `entity.cancel_deconstruction(force, player)` on the force's own buildings and on trees and
+--     rocks in charted chunks (what the deconstruction planner marks; never a ghost, resource or
+--     enemy), at most 500 per call, areas at most 64 tiles per side; `ghost.destroy()` on the
+--     force's ghosts in charted chunks (the planner's removal of a ghost; cancel_ghosts). Nothing
+--     is built, mined or moved by the mod: robots do it from the network's storage.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and
@@ -195,7 +211,10 @@
 --     player's queue works while they walk; nothing but craft_cancel, the player and the game
 --     touches it after that. `recipe_available` / `craft_shortfall` below are the checks before
 --     it.
---  R. Not world changes: observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
+--  R. Not world changes: construction.lua (ap_network, observe_self's personal_network and the
+--     construction_stalled alert: the force's logistic networks, cells, robots, network contents,
+--     ghosts and deconstruction orders, find_logistic_networks_by_construction_area; reads only,
+--     the alert keeps its own mod storage); observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
 --     ap_production and ap_dump read an entity, prototypes (ap_dump: every recipe, item,
 --     placeable entity and technology, with the force's enabled / researched flags) and the
 --     force's production statistics; ap_area_status, ap_power, ap_pollution, ap_tiles and

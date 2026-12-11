@@ -48,6 +48,9 @@
 -- tile over doesn't). Colliding entries -> bad_args naming both. (Only the plan against itself:
 -- what is already in the world is place's check, made per entity when it is built.)
 --
+-- as_ghosts = true: the whole plan is placed as ghosts instead (build_plan_ghosts.lua): no items,
+-- no walking, anywhere charted; construction robots build them.
+--
 -- Items: need = one item-to-place per entry, per item, against the character's main inventory.
 -- Short of any -> blocked / no_item at once (ticks 0) with missing_items {item = short}, need,
 -- have, and nothing built; unless partial = true: then entries are given the items in plan order
@@ -88,6 +91,7 @@ local walk = require("scripts.actions.walk")
 local place = require("scripts.actions.place")
 local place_line = require("scripts.actions.place_line")
 local configure = require("scripts.actions.configure")
+local build_plan_ghosts = require("scripts.actions.build_plan_ghosts")
 
 local build_plan = {interrupt_on = {"damaged"}}
 
@@ -291,6 +295,9 @@ local function parse(ctx, args)
   end
   if args.skip_built ~= nil and type(args.skip_built) ~= "boolean" then
     return nil, "skip_built must be true or false"
+  end
+  if args.as_ghosts ~= nil and type(args.as_ghosts) ~= "boolean" then
+    return nil, "as_ghosts must be true or false"
   end
   local ents, why = list_of(args.entities, "entities")
   if ents == nil then return nil, why end
@@ -653,6 +660,10 @@ function build_plan.start(ctx, args)
   local plan, why = parse(ctx, args)
   if plan == nil then return {error = "bad_args", detail = why} end
   local slot = ctx.slot
+  if args.as_ghosts == true then  -- ghosts, not buildings (build_plan_ghosts.lua)
+    slot.as_ghosts = true
+    return build_plan_ghosts.start(ctx, plan, existing)
+  end
   slot.lines, slot.footprint, slot.total = plan.lines, plan.footprint, #plan.entries
   slot.next, slot.built, slot.walks, slot.walked = 1, {}, {}, 0
   slot.path = {player = 0, fallback = 0}
@@ -732,6 +743,7 @@ end
 
 function build_plan.report(ctx)
   local slot = ctx.slot
+  if slot.as_ghosts then return slot.report or {} end
   if slot.order == nil then return {} end
   local walked = slot.walked or 0
   if slot.walk then

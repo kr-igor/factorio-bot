@@ -18,7 +18,8 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "insert", "take", "service", "equip", "unequip", "configure", "set_research", "wait",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
-             "supply", "bottlenecks", "efficiency",
+             "supply", "bottlenecks", "efficiency", "network",
+             "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts",
              "continue_command", "cancel",
              "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
@@ -591,7 +592,7 @@ async def test_build_plan_schema(tools):
     schema = listed["build_plan"].input_schema
     assert set(schema["required"]) == {"why"}
     assert set(schema["properties"]) == {"why", "entities", "lines", "partial", "skip_built",
-                                         "plan_name"}
+                                         "plan_name", "as_ghosts"}
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
     assert "partial" in d and "your own design" in d  # no example layout (no templates)
@@ -1311,6 +1312,10 @@ VALID = {
     "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
     "service": {"targets": [103], "insert": {"iron-plate": 2}},
     "equip": {"item": "heavy-armor"}, "unequip": {"slot": "armor"},
+    "network": {}, "place_ghost": {"name": "assembling-machine-2", "x": 3, "y": 4},
+    "deconstruct_mark": {"x1": 0, "y1": 0, "x2": 5, "y2": 5},
+    "cancel_mark": {"x1": 0, "y1": 0, "x2": 5, "y2": 5},
+    "cancel_ghosts": {"x1": 0, "y1": 0, "x2": 5, "y2": 5},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 

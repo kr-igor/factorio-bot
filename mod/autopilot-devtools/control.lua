@@ -3344,6 +3344,63 @@ handlers.dev_log = function(args)
   return {}
 end
 
+-- {robots? = 2, clear? = false, items? = {name = n}}: the test character wears power armour with a
+-- personal roboport and a battery (charged), and holds `robots` construction robots and `items` in
+-- its inventory (test set-up for the personal roboport; the robots build ghosts near it from the
+-- inventory). `clear` removes the armour (and its grid) instead.
+handlers.dev_personal_roboport = function(args)
+  local c = need_test_character()
+  local armor = c.get_inventory(defines.inventory.character_armor)
+  armor.clear()
+  if args.clear then return {cleared = true} end
+  armor.insert{name = "power-armor", count = 1}
+  local grid = armor[1].grid
+  if not grid then return {ok = false, error = "no_grid", detail = "power-armor has no grid"} end
+  local port = grid.put{name = "personal-roboport-equipment"}
+  grid.put{name = "battery-equipment"}
+  grid.put{name = "battery-equipment"}
+  for _, eq in pairs(grid.equipment) do eq.energy = eq.max_energy end
+  local inv = c.get_main_inventory()
+  inv.insert{name = "construction-robot", count = args.robots or 2}
+  for name, n in pairs(args.items or {}) do inv.insert{name = name, count = n} end
+  return {roboport_equipment = port ~= nil, equipment = #grid.equipment}
+end
+
+-- {x, y, robots? = 4, items? = {name = n}, power? = true}: a roboport with construction robots in
+-- it, a passive provider chest holding `items` beside it, and power for it (an electric energy
+-- interface and a medium pole), all of the player force (test set-up for ghosts and robots; the
+-- robots then build ghosts from the chest). Returns the unit numbers and the network id.
+handlers.dev_roboport = function(args)
+  local s = game.surfaces["nauvis"]
+  local function make(name, px, py)
+    return s.create_entity{name = name, position = {x = px, y = py}, force = "player"}
+  end
+  local port = make("roboport", args.x, args.y)
+  if not port then return {ok = false, error = "cannot_place", detail = "roboport"} end
+  local n_robots = args.robots or 4
+  if n_robots > 0 then
+    port.get_inventory(defines.inventory.roboport_robot).insert{name = "construction-robot",
+                                                                count = n_robots}
+  end
+  local chest = make("passive-provider-chest", args.x + 4.5, args.y + 0.5)
+  for name, n in pairs(args.items or {}) do chest.insert{name = name, count = n} end
+  local out = {roboport = port.unit_number, chest = chest and chest.unit_number}
+  if args.power ~= false then
+    local pole = make("medium-electric-pole", args.x + 3.5, args.y - 2.5)
+    local eei = make("electric-energy-interface", args.x + 6.5, args.y - 2.5)
+    if eei then
+      eei.power_production = 100000
+      eei.electric_buffer_size = 100000000
+      eei.energy = 100000000
+      out.eei = eei.unit_number
+    end
+    out.pole = pole and pole.unit_number
+  end
+  local net = port.logistic_network
+  out.network = net and net.network_id or nil
+  return out
+end
+
 for name, fn in pairs(handlers) do
   commands.add_command(name, "autopilot-devtools (RCON only)", function(cmd)
     if cmd.player_index ~= nil then

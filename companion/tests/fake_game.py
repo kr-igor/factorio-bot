@@ -58,7 +58,8 @@ TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
-         "service", "craft_cancel", "equip", "unequip")
+         "service", "craft_cancel", "equip", "unequip", "place_ghost", "deconstruct_mark",
+         "cancel_mark", "cancel_ghosts")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -154,6 +155,11 @@ class FakeGame:
         # ap_supply / ap_bottlenecks: canned replies (tests set them), supply_calls the args
         self.supply_reply: dict = {"items": []}
         self.bottlenecks_reply: dict = {"entries": []}
+        # ap_network: a canned reply (tests set it), network_calls the args
+        self.network_reply: dict = {"networks": {}, "pending": {
+            "ghosts": 0, "by_name": {}, "deconstruct": 0, "deconstruct_by_name": {}},
+            "blocked": {"examined": 0}}
+        self.network_calls: list[dict] = []
         self.supply_calls: list[dict] = []
         self.efficiency_reply: dict = {"groups": [], "belts": [], "imports": {}, "exports": {}}
         self.area_status_reply: dict = {
@@ -703,6 +709,46 @@ class FakeGame:
             rep.setdefault("walks", {})
             rep.setdefault("walked", 0)
             rep.setdefault("path", {"player": 0, "fallback": n})
+        elif kind == "place_ghost" and isinstance(args.get("name"), str):
+            # a ghost entity at the position (no snapping, no checks); nothing is consumed
+            unit = max([e.get("unit_number", 0) for e in self.entities] + [100]) + 1
+            pos = {"x": args.get("x"), "y": args.get("y")}
+            direction = args.get("direction", "north")
+            self.entities.append({"unit_number": unit, "name": args["name"], "type": "entity-ghost",
+                                  "position": pos, "direction": direction})
+            ghost = {"name": args["name"], "position": pos, "direction": direction,
+                     "unit_number": unit}
+            if args.get("recipe"):
+                ghost["recipe"] = args["recipe"]
+            cmd["report"].setdefault("ghost", ghost)
+        elif kind == "cancel_ghosts" and all(_num(args.get(k)) for k in ("x1", "y1", "x2", "y2")):
+            gone = [e for e in self.entities if e["type"] == "entity-ghost" and
+                    args["x1"] <= e["position"]["x"] <= args["x2"] and
+                    args["y1"] <= e["position"]["y"] <= args["y2"]]
+            for e in gone:
+                self.entities.remove(e)
+            cmd["report"].setdefault("removed", len(gone))
+            cmd["report"].setdefault("by_name", {e["name"]: 1 for e in gone})
+        elif kind == "build_plan" and args.get("as_ghosts") and isinstance(
+                args.get("entities") or args.get("lines"), list):
+            # every entity (lines count one ghost per call, their tiles are not expanded here)
+            placed, by_name, need = [], {}, {}
+            for i, e in enumerate(args.get("entities") or [], 1):
+                unit = max([x.get("unit_number", 0) for x in self.entities] + [100]) + 1
+                pos = {"x": e.get("x"), "y": e.get("y")}
+                self.entities.append({"unit_number": unit, "name": e.get("name"),
+                                      "type": "entity-ghost", "position": pos,
+                                      "direction": e.get("direction", "north")})
+                placed.append({"index": i, "name": e.get("name"), "position": pos})
+                by_name[e.get("name")] = by_name.get(e.get("name"), 0) + 1
+                item = e.get("item") or e.get("name")
+                need[item] = need.get(item, 0) + 1
+            rep = cmd["report"]
+            rep.setdefault("total", len(placed))
+            rep.setdefault("ghost_count", len(placed))
+            rep.setdefault("by_name", by_name or {})
+            rep.setdefault("need", need or {})
+            rep.setdefault("placed", placed or {})
         elif kind == "build_plan" and isinstance(args.get("entities"), list):
             # every entity in list order (no snapping, no ordering, lines ignored); the items are
             # the entities' names. skip_built (default true): an entity already there (name,
@@ -1041,6 +1087,11 @@ class FakeGame:
         self._require_run()
         self.supply_calls.append(dict(args))
         return {**json.loads(json.dumps(self.supply_reply)), "tick": self.tick}
+
+    def _cmd_network(self, args: dict) -> dict:
+        self._require_run()
+        self.network_calls.append(dict(args))
+        return {**json.loads(json.dumps(self.network_reply)), "tick": self.tick}
 
     def _cmd_bottlenecks(self, args: dict) -> dict:
         self._require_run()

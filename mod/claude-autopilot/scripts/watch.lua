@@ -24,6 +24,10 @@
 --   defences_low          turrets of any kind (ammo, fluid, electric, artillery) empty or low on
 --                          supply, grouped by place and kind (defences.lua): {count, empty,
 --                          groups = [{place, count, empty, kind, worst, needs}]}.
+--   construction_stalled  ghosts that waited 3 minutes or more with the same reason (no roboport
+--                          covers them, no construction robots, items missing in the network),
+--                          grouped by reason (construction.lua): {count, oldest_minutes, groups =
+--                          [{reason, item?, count, oldest_minutes, places, example}]}.
 --   belt_contaminated     a belt line carries an item no consumer along it takes (contamination.lua):
 --                          {item, line_at, enters_at?, via?, entry_unknown?, consumers_on_line,
 --                          belts}; once per line and item, again after 5 minutes while it persists.
@@ -43,11 +47,13 @@ local events = require("scripts.events")
 local supply = require("scripts.supply")
 local defences = require("scripts.defences")
 local contamination = require("scripts.contamination")
+local construction = require("scripts.construction")
 local perf = require("scripts.perf")
 
 local watch = {}
 
 local contamination_tick = perf.wrap("tick_contamination", contamination.tick)
+local construction_tick = perf.wrap("tick_construction", construction.tick)
 
 watch.SCAN_PER_TICK = 2
 watch.BASELINE_PER_TICK = 100     -- chunks looked at per tick to queue the already charted map
@@ -458,6 +464,7 @@ function watch.on_tick()
   supply.tick(d.supply, force, surface, events.push)
   defences.check(d, force, surface, events.push)
   contamination_tick(d, force, surface, events.push)
+  construction_tick(d, force, surface, events.push)
   if d.pass then
     step_pass(d, force, surface)
   elseif t % watch.POLLUTION_TICKS == 0 then
