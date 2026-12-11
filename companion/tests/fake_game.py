@@ -210,6 +210,8 @@ class FakeGame:
         # the panel's display-only lines: ap_act's why per command, ap_goal, ap_poll's thinking_s
         self.whys: list[str | None] = []
         self.goal: str | None = None
+        self.model: str | None = None  # the panel's model line (ap_start / ap_model)
+        self.model_player: str | None = None
         self.thinking: list[int] = []
         self.objective_rates: list[dict] = []  # ap_poll's objective_rate (the progress row)
         # called with the number of finished `wait`s so far after each one's effects (tests of
@@ -484,6 +486,13 @@ class FakeGame:
             "command": summary, "last_ended": self.last_ended, "paused": self.paused,
             "tick": self.tick, "notes": pending or None, "lineage_id": self.lineage_id})
 
+    def _cmd_model(self, args: dict) -> dict:
+        if self.state == "idle":
+            raise _Error("no_run", "no run")
+        self.model = args.get("model")
+        self.model_player = args.get("player")
+        return {"model": self.model}
+
     def _cmd_start(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")
         if self.state != "requested" or run_id != self.run_id:
@@ -492,6 +501,8 @@ class FakeGame:
         if pause is not None and not isinstance(pause, bool):
             raise _BadArgs("pause_while_thinking must be true or false")
         self.pause_options.append(pause)
+        self.model = args.get("model")
+        self.model_player = args.get("player")
         self.state = "running"
         self.pause_while_thinking = pause is not False
         self.paused = self.pause_while_thinking

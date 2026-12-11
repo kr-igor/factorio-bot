@@ -1,5 +1,5 @@
 """The Autopilot panel's status lines (scripts/panel.lua, gui.lua): Goal, Now / Last, the
-Thinking chip and the objective's progress row. Display only: what Claude can see and do is
+Thinking chip and the objective's progress row. Display only: what the player can see and do is
 unchanged."""
 import json
 
@@ -66,7 +66,7 @@ def test_now_shows_the_command_and_its_why_then_last_and_thinking(rt):
                          "thinking": "Thinking"}
     wait_cmd(rt, "w1", "Let the furnaces smelt")
     assert lines(rt)["now"] == "Now: wait: Let the furnaces smelt"
-    assert lines(rt)["thinking"] is None  # running: the game runs, Claude is not waited for
+    assert lines(rt)["thinking"] is None  # running: the game runs, the player is not waited for
     rt.run_ticks(20)
     assert rt.status("w1")["status"] == "finished"
     assert lines(rt)["now"] == "Last: wait: Let the furnaces smelt"
@@ -95,24 +95,24 @@ def test_goal_wraps_onto_two_lines_and_now_is_one_short_line(rt):
     wait_cmd(rt, "w1", why)
     f = panel(rt)
     g = f.autopilot_goal
-    # the goal wraps (no cut at this length: up to two lines of the 356-px label)
+    # the goal wraps (no cut at this length: up to two lines of the 536-px label)
     assert g.caption == "Goal: " + goal and g.tooltip == "Goal: " + goal
-    assert g.style.single_line is False and g.style.maximal_width == 356
+    assert g.style.single_line is False and g.style.maximal_width == 536
     assert g.style.name == "bold_label"
     n = f.autopilot_now
     full = "Now: wait: " + why
-    assert n.caption.endswith("…") and len(n.caption) == 62, n.caption
+    assert n.caption.endswith("…") and len(n.caption) == 70, n.caption
     assert full.startswith(n.caption[:-1]) and n.tooltip == full
-    assert n.style.single_line is True and n.style.font == "default-small"
+    assert n.style.single_line is True
 
 
-def test_goal_past_two_lines_gets_an_ellipsis(rt):
+def test_longest_goal_still_fits_two_lines_uncut(rt):
     goal = ("Build a second smelting column of twenty-four stone furnaces fed by burner drills "
             "on the east iron patch, then belt it")
     assert len(goal) <= 120
     rt.invoke("ap_goal", {"text": goal})
     g = panel(rt).autopilot_goal
-    assert g.caption.endswith("…") and len(g.caption) == 96
+    assert g.caption == "Goal: " + goal  # the 120-character cap fits the window: no cut
     assert g.tooltip == "Goal: " + goal
 
 

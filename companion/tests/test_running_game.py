@@ -92,3 +92,16 @@ async def test_a_window_the_game_overran_is_judged_on_its_own_length():
     w = check["windows"][0]
     assert w["ticks"] == 3630 and w["status"] == "passed"
     assert w["needed"] == pytest.approx(60.5 * 0.95, abs=0.01)
+
+
+async def test_start_sends_the_model_only_when_given(game, fake_game):
+    fake_game.press_take_over("x", run_id="r1")
+    await game.start("r1", model="gpt-6.2-sol", player="codex")
+    sent = fake_game.received[-1]
+    assert '"model":"gpt-6.2-sol"' in sent and '"player":"codex"' in sent
+    assert (fake_game.model, fake_game.model_player) == ("gpt-6.2-sol", "codex")
+    await game.end("r1", "x")
+    fake_game.press_take_over("x", run_id="r2")
+    await game.start("r2")
+    assert "model" not in fake_game.received[-1] and fake_game.model is None
+    assert (await game.set_model("m", "local")) == {"ok": True, "model": "m"}

@@ -1,13 +1,13 @@
--- The status lines of the Autopilot panel, for the player watching Claude play. Display only:
+-- The status lines of the Autopilot panel, for the player watching the model play. Display only:
 -- nothing here is read by any observation or action, and it writes mod storage only
 -- (storage.panel; honesty.lua's audit list, item R).
 --
---   Goal:      Claude's current short-term goal, one sentence (ap_goal, from the companion's
+--   Goal:      the player's current short-term goal, one sentence (ap_goal, from the companion's
 --              `goal` tool). Kept until changed, across runs of this game (the companion keeps
 --              it too, per game lineage, and sends it again when a session starts).
 --   Now:       the running command and its `why` ("walk_to: Go to the labs ..."), set when each
 --              command starts (ap_act's display-only `why`). Once it ended: "Last: ...".
---   Thinking:  while the run waits for Claude between commands (no command running; the game
+--   Thinking:  while the run waits for the player between commands (no command running; the game
 --              paused or, without the run's pause_while_thinking, running on): "Thinking…", with
 --              the seconds the companion counted ("Thinking… 40 s"). Real time does not pass in
 --              the mod while paused, so the seconds come from the companion (ap_poll's
@@ -26,14 +26,14 @@ local panel = {}
 
 panel.GOAL_MAX = 120  -- characters; the companion refuses longer goals
 panel.WHY_MAX = 200   -- characters kept of a command's why (the label truncates further)
--- Characters a line shows at the window's 356 px of text width (default UI scale): the goal
--- (default-bold, ~50 a line) wraps onto two lines, the Now line (default-small) is one line, the
+-- Characters a line shows at the window's 536 px of text width (default UI scale): the goal
+-- (default-bold, ~75 a line) wraps onto two lines, the Now line is one line, the
 -- collapsed objective one line beside its toggle. Past that: an ellipsis, the whole text in the
 -- tooltip.
-panel.GOAL_CUT = 96
-panel.NOW_CUT = 62
-panel.OBJECTIVE_CUT = 50
-panel.LAST_CUT = 60
+panel.GOAL_CUT = 144
+panel.NOW_CUT = 70
+panel.OBJECTIVE_CUT = 75
+panel.LAST_CUT = 90
 panel.RATE_EVERY = 300  -- ticks between production-statistics reads for the progress row
 panel.ELLIPSIS = "…"
 
@@ -86,14 +86,42 @@ function panel.command_started(kind, why)
   d.thinking_s = nil
 end
 
--- A command ended: the wait for Claude starts; seconds come from the companion again.
+-- A command ended: the wait for the player starts; seconds come from the companion again.
 function panel.command_ended()
   data().thinking_s = nil
 end
 
--- The companion's count of seconds Claude has been thinking (display only).
+-- The companion's count of seconds the player has been thinking (display only).
 function panel.set_thinking(seconds)
   data().thinking_s = math.floor(seconds)
+end
+
+------------------------------------------------------------------------------ model
+
+panel.PLAYER_NAMES = {claude = "Claude", ["local"] = "local", codex = "Codex"}
+panel.MODEL_MAX = 80
+
+-- The model the run's player uses (display only; the companion sends it with ap_start / ap_model):
+-- `model` a string or nil, `player` "claude" | "local" | "codex" or nil. nil/"" model: none.
+function panel.set_model(model, player)
+  local d = data()
+  if type(model) ~= "string" or trim(model) == "" then
+    d.model = nil
+    return nil
+  end
+  local name = type(player) == "string" and panel.PLAYER_NAMES[player] or nil
+  d.model = {model = panel.shorten(trim(model), panel.MODEL_MAX), player = name}
+  return d.model
+end
+
+-- The model line: {caption, tooltip}, or nil when no model is known. `live`: a run is live
+-- ("Model: x (Codex)"); idle shows the last run's ("Last model: x").
+function panel.model_line(live)
+  local m = data().model
+  if m == nil then return nil end
+  local text = m.model .. (m.player and (" (" .. m.player .. ")") or "")
+  return {caption = (live and "Model: " or "Last model: ") .. text,
+          tooltip = live and "The model playing this run." or "The model of the last run."}
 end
 
 -- A new run: no command yet, no thinking count, no rate target until the companion sends this
@@ -107,7 +135,7 @@ function panel.reset_run()
 end
 
 -- The three lines for a live run: {goal, now, thinking} (each {caption, tooltip}; thinking is
--- nil when Claude is not being waited for). `running`: a command is running now; `paused`: the
+-- nil when the player is not being waited for). `running`: a command is running now; `paused`: the
 -- game is paused (the tooltip says whether the game waits or runs on meanwhile).
 function panel.lines(running, paused)
   local d = data()
@@ -125,7 +153,7 @@ function panel.lines(running, paused)
   if not running then
     local t = "Thinking" .. panel.ELLIPSIS
     if d.thinking_s then t = t .. " " .. d.thinking_s .. " s" end
-    out.thinking = {caption = t, tooltip = "Claude is deciding what to do next; "
+    out.thinking = {caption = t, tooltip = "The player is deciding what to do next; "
                                            .. panel.meanwhile(paused)}
   end
   return out
@@ -142,7 +170,7 @@ local COLORS = {
 }
 panel.COLORS = COLORS
 
--- What the game does while Claude thinks: paused, or running on (no pause_while_thinking).
+-- What the game does while the player thinks: paused, or running on (no pause_while_thinking).
 function panel.meanwhile(paused)
   if paused then return "the game is paused meanwhile" end
   return "the game runs on meanwhile and your character stands still"
@@ -150,14 +178,14 @@ end
 
 -- The header's status chip for run state `state` (run.lua: idle / requested / running /
 -- take_back): {key, caption, tooltip, color}. `running`: a command runs now (while the run is
--- live and none runs: Claude is thinking, paused or not); `paused`: the game is paused.
+-- live and none runs: the player is thinking, paused or not); `paused`: the game is paused.
 function panel.status(state, running, paused)
   if state == "idle" then
     return {key = "idle", caption = "Idle", color = COLORS.idle,
             tooltip = "You are playing. Type an objective and press Take over."}
   elseif state == "requested" then
     return {key = "starting", caption = "Starting", color = COLORS.starting,
-            tooltip = "Take over requested: waiting for the companion to start Claude."}
+            tooltip = "Take over requested: waiting for the companion to start the player."}
   elseif state == "take_back" then
     return {key = "handing_back", caption = "Handing back", color = COLORS.handing_back,
             tooltip = "Taking back: waiting for the companion to end the run."}
@@ -167,11 +195,11 @@ function panel.status(state, running, paused)
     local s = data().thinking_s
     return {key = "thinking", caption = "Thinking" .. (s and (" " .. s .. " s") or ""),
             color = COLORS.thinking,
-            tooltip = "Claude is deciding what to do next; " .. panel.meanwhile(paused) .. "."
+            tooltip = "The player is deciding what to do next; " .. panel.meanwhile(paused) .. "."
                       .. back}
   end
   return {key = "playing", caption = "Playing", color = COLORS.playing,
-          tooltip = "Claude is playing." .. back}
+          tooltip = "The player is playing." .. back}
 end
 
 ------------------------------------------------------------------------------ progress row

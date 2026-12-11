@@ -532,7 +532,8 @@ class Daemon:
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
-            await self.game.start(run_id, pause_while_thinking=pause)
+            model, kind = self.settings.player_model()
+            await self.game.start(run_id, pause_while_thinking=pause, model=model, player=kind)
         except (GameError, RconUnavailable) as e:
             log.error("ap_start failed for run %s: %s", run_id, e)
             run.timeline.record("run_end", reason="start_failed", error=str(e), session_id=None)
@@ -575,6 +576,12 @@ class Daemon:
                               context_notice=lambda: self._context_notice(a))
         a.http = McpHttpServer(server)
         a.server = server
+        if resume_session is not None or resume_from is not None:  # a resumed run: the mod's model line, as ap_start sent it
+            try:
+                model, kind = self.settings.player_model()
+                await self.game.set_model(model, kind)
+            except (GameError, RconUnavailable) as e:
+                log.warning("run %s: could not show the model on the panel: %s", run.dir_name, e)
         goal = run.goal_read()
         if goal:  # the panel's goal line, as Claude last set it in this game (display only)
             try:

@@ -37,6 +37,7 @@ SAVE = "save"
 SPEED = "speed"  # the game speed the companion sets at a run start (never a Claude tool)
 DUMP = "dump"
 MAP = "map"
+MODEL = "model"  # the panel's model line (display only)
 GOAL = "goal"  # the panel's goal line (display only)
 WORLD_CONTEXT = "world_context"  # plan_check's world context: the force's belts' items, poles
 CAN_PLACE = "can_place"  # the game's manual placement check at many positions
@@ -45,7 +46,7 @@ NETWORK = "network"  # logistic networks, robots, what waits for them and what b
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
             SUPPLY, BOTTLENECKS, TRAINS, ENEMIES,
-            SAVE, SPEED, DUMP, MAP, GOAL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES, NETWORK)
+            SAVE, SPEED, DUMP, MAP, GOAL, MODEL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES, NETWORK)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"
 
