@@ -23,7 +23,9 @@ research moving.
    down to ore and drills if need be. `supply` gives each item's produced, consumed and
    full-speed demand per second and traces the shortest one down to ore; `bottlenecks` gives
    each machine group's, belt's and inserter group's measured limit and what the next unlocked
-   tier would change; `supply_short` (game event: 5 or more machines starved on one item for
+   tier would change; `efficiency` gives each machine group's share of time working over the
+   last seconds, and per item the demand, supply and import per second with the machine count
+   that closes the gap; `supply_short` (game event: 5 or more machines starved on one item for
    3 minutes) names the item with its produced and demanded rate.
 4. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the

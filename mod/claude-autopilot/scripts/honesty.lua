@@ -222,6 +222,10 @@
 --     builds plain reply tables and writes only the tracker's own mod storage (storage.watch.supply:
 --     per machine, since when it has been starved on which item). Every figure is one a player
 --     reads from the machine's tooltip, the production window or Factoriopedia.
+--     efficiency.lua (ap_efficiency, and the sampling of areas asked about) reads the same: the
+--     force's machines' status, recipe and crafting speed, the items on the lanes of belt tiles at
+--     an area's edge, belt and recipe prototypes; it writes only its own mod storage
+--     (storage.efficiency: summed samples per area).
 --     test_chart_mark below writes mod storage only (the test interface's charted marks).
 --     map.lua (ap_map, the map view) reads the charted chunks' resources, enemy spawners and
 --     worms (find_entities_filtered per chunk, only chunks the force has charted: sight below)

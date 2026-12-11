@@ -155,6 +155,7 @@ class FakeGame:
         self.supply_reply: dict = {"items": []}
         self.bottlenecks_reply: dict = {"entries": []}
         self.supply_calls: list[dict] = []
+        self.efficiency_reply: dict = {"groups": [], "belts": [], "imports": {}, "exports": {}}
         self.area_status_reply: dict = {
             "machines": {}, "problems": {}, "problems_total": 0, "inserters": {},
             "belts": {"runs_total": 0, "backed_up": 0, "empty": 0, "moving": 0}, "runs": {}}
@@ -1045,6 +1046,11 @@ class FakeGame:
         self._require_run()
         area = self._area(args, 256)
         return {"area": area, **json.loads(json.dumps(self.bottlenecks_reply)), "tick": self.tick}
+
+    def _cmd_efficiency(self, args: dict) -> dict:
+        self._require_run()
+        area = self._area(args, 256)
+        return {"area": area, **json.loads(json.dumps(self.efficiency_reply)), "tick": self.tick}
 
     def _cmd_power(self, args: dict) -> dict:
         self._require_run()
