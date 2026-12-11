@@ -6,7 +6,10 @@
 --     transitional_requests: "request items for the platform in orbit"; load [{item, count}]: items
 --     from your inventory into the rocket's cargo slot (only once the rocket stands: status
 --     rocket_ready); unload true: the cargo back into your inventory; launch true: the Launch
---     button (status rocket_ready only), the cargo flies to orbit. Applied in that order.
+--     button (status rocket_ready only), the cargo flies to orbit; a starter pack goes to the
+--     platform waiting for it (platform: its name or index; default the only one waiting);
+--     other cargo goes to orbit, or with platform to that platform's hub.
+--     Applied in that order.
 --   platform_create {planet, name?}: the "new space platform" button: a platform waits above that
 --     planet for its starter pack, which is launched from a silo there (put space-platform-starter-pack
 --     in the rocket's cargo and launch it). Needs the space-platform technology and the planet
@@ -168,6 +171,9 @@ function actions.rocket_silo.start(ctx, args)
   for _, k in ipairs({"auto_launch", "transitional_requests", "unload", "launch"}) do
     if args[k] ~= nil and type(args[k]) ~= "boolean" then return bad(k .. " must be true or false") end
   end
+  if args.platform ~= nil and type(args.platform) ~= "string" and type(args.platform) ~= "number" then
+    return bad("platform must be a platform's name or index")
+  end
   local load = nil
   if args.load ~= nil then
     local why
@@ -191,7 +197,7 @@ function actions.rocket_silo.start(ctx, args)
   local row = space.silo_row(e)
   local inv = e.get_inventory(defines.inventory.rocket_silo_rocket)
   if args.unload then
-    if inv == nil or #inv == 0 then
+    if inv == nil then
       return blocked("no_cargo", "the silo has no rocket yet, so no cargo slot", {silo = row})
     end
     local back = {}
@@ -212,14 +218,14 @@ function actions.rocket_silo.start(ctx, args)
     end
   end
   if load ~= nil and #load > 0 then
-    if inv == nil or #inv == 0 then
+    if get(function() return e.rocket end) == nil then
       return blocked("not_ready", "the silo has no rocket yet (status " .. row.status
                      .. "): items go into the cargo slot once the rocket stands", {silo = row})
     end
     report.loaded = {}
     for _, r in ipairs(load) do
       local took = honesty.take_items(c, r.item, r.count)  -- audit: 24
-      local put = took > 0 and inv.insert{name = r.item, count = took} or 0  -- audit: 24
+      local put = took > 0 and e.insert{name = r.item, count = took} or 0  -- audit: 24
       if took > put then
         honesty.give_items(c, {{name = r.item, count = took - put}})  -- audit: 24
       end
@@ -237,7 +243,33 @@ function actions.rocket_silo.start(ctx, args)
                      {silo = space.silo_row(e)})
     end
     local cargo = space.silo_row(e).cargo
-    local ok = e.launch_rocket{type = defines.cargo_destination.orbit}  -- audit: 24
+    -- a starter pack goes to a platform waiting for it (the one named, or the only one); the
+    -- rest to orbit, where platforms with requests take it
+    local dest = {type = defines.cargo_destination.orbit}
+    if (cargo["space-platform-starter-pack"] or 0) > 0 or args.platform ~= nil then
+      local target = nil
+      if args.platform ~= nil then
+        target = space.find_platform(force_of(ctx), args.platform)
+        if target == nil then return bad("no platform " .. tostring(args.platform)) end
+      else
+        local waiting = {}
+        for _, p in ipairs(space.platform_list(force_of(ctx))) do
+          if space.state_name(p.state) == "waiting_for_starter_pack" then waiting[#waiting + 1] = p end
+        end
+        if #waiting == 1 then target = waiting[1] end
+      end
+      if target ~= nil then
+        if (cargo["space-platform-starter-pack"] or 0) > 0 then
+          dest = {type = defines.cargo_destination.space_platform, space_platform = target}
+        elseif target.hub ~= nil and target.hub.valid then
+          dest = {type = defines.cargo_destination.station, station = target.hub}
+        else
+          return blocked("no_surface", target.name .. " has no hub yet to deliver to",
+                         {silo = space.silo_row(e)})
+        end
+      end
+    end
+    local ok = e.launch_rocket(dest)  -- audit: 24
     if not ok then
       return blocked("launch_refused", "the game did not launch the rocket", {silo = space.silo_row(e)})
     end

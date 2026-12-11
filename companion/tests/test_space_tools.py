@@ -20,7 +20,8 @@ async def test_schemas_and_groups(tools):
         assert "why" not in listed[name].input_schema.get("properties", {}), name
     assert set(listed["platform_schedule"].input_schema["required"]) == {"platform", "why"}
     assert set(listed["rocket_silo"].input_schema["properties"]) == {
-        "unit_number", "auto_launch", "transitional_requests", "load", "unload", "launch", "why"}
+        "unit_number", "auto_launch", "transitional_requests", "load", "unload", "launch", "platform",
+        "why"}
 
 
 WAIT = [{"station": "vulcanus", "wait": [{"type": "time", "seconds": 5}]}]

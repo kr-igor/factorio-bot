@@ -136,7 +136,8 @@ function space.silo_row(e)
           auto_launch = try(function() return e.send_to_orbit_automatically end) or false,
           transitional_requests = try(function() return e.use_transitional_requests end) or false,
           transitional_target = platform_name(target),
-          cargo = contents(inv), cargo_slots = inv and #inv or 0,
+          cargo = contents(inv),
+          cargo_slots = (status == "rocket_ready" or (inv and #inv or 0) > 0) and 1 or 0,
           entity_status = es and name_of("entity_status", es) or nil}
 end
 

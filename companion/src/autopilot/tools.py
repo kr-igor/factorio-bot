@@ -1362,7 +1362,9 @@ class FactorioServer(MCPServer):
                 game_args[key] = args[key]
         if _given(args, "load"):
             game_args["load"] = self._space_check(space_args.requests, args["load"], "load")
-        if len(game_args) == 1:
+        if _given(args, "platform"):
+            game_args["platform"] = self._space_check(space_args.platform_ref, args["platform"])
+        if len(game_args) == 1 or (len(game_args) == 2 and "platform" in game_args):
             raise ArgError("bad_args", "give auto_launch, transitional_requests, load, unload "
                            "and / or launch")
         return await self._space_run(protocol.ROCKET_SILO, game_args)
@@ -3848,11 +3850,16 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Take the cargo back into your inventory.")] = None,
         launch: Annotated[bool | None, Field(
             description="Press Launch (status rocket_ready only): the cargo flies to orbit.")] = None,
+        platform: Annotated[str | int | None, Field(
+            description="With launch: the platform (name or index) the cargo goes to: the one "
+                        "waiting for the starter pack in it (default the only one waiting), or "
+                        "the hub that requested the items; without it other cargo goes to "
+                        "orbit.")] = None,
     ) -> str:
         """Use a rocket silo's window: its boxes, the rocket's cargo slot and the Launch button, as clicks: instant, within reach. Applied in the order auto_launch, transitional_requests, unload, load, launch. finished: report.silo (as rocket_silos), report.loaded / unloaded / launched {cargo}. blocked (nothing changed past that step): out_of_reach, not_ready (status not rocket_ready; report.silo), no_cargo, launch_refused. bad_args: not a rocket silo."""
         args = {"unit_number": unit_number, "auto_launch": auto_launch,
                 "transitional_requests": transitional_requests, "load": load, "unload": unload,
-                "launch": launch, "why": why}
+                "launch": launch, "platform": platform, "why": why}
         return dumps(await server.dispatch("rocket_silo", {k: v for k, v in args.items()
                                                            if v is not None}))
 
@@ -3879,7 +3886,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "passenger_present, passenger_not_present, damage_taken {damage}; comparator "
                         "< > = >= <= != (default >=). No wait: it leaves at once. unload: allow "
                         "unloading at the stop (default true).")] = None,
-        paused: Annotated[bool | None, Field(description="The platform's pause button.")] = None,
+        paused: Annotated[bool | None, Field(description="The platform's pause button; a new platform starts paused (paused false lets it go).")] = None,
         go_to: Annotated[int | None, Field(
             description="The record number (1-based) it heads for now.")] = None,
     ) -> str:

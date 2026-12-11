@@ -16,7 +16,7 @@ defines.inventory.rocket_silo_rocket = 91
 defines.inventory.hub_main = 92
 defines.inventory.cargo_landing_pad_main = 93
 defines.rocket_silo_status = { building_rocket = 2, rocket_ready = 13, doors_opening = 6 }
-defines.cargo_destination = { orbit = 1, space_platform = 2 }
+defines.cargo_destination = { orbit = 1, space_platform = 2, station = 3 }
 defines.space_platform_state = { no_path = 0, no_schedule = 1, on_the_path = 2, paused = 3,
   waiting_for_starter_pack = 8, waiting_at_station = 6, waiting_for_departure = 7 }
 prototypes.space_location = { nauvis = { name = "nauvis" }, vulcanus = { name = "vulcanus" },
@@ -132,7 +132,9 @@ local function silo(unit, x, y, status, opts)
   e.prototype.rocket_parts_required = 100
   local inv = world.new_inventory()
   inv.slots = opts.rocket == false and 0 or 1
-  e.get_inventory = function(id) if id == defines.inventory.rocket_silo_rocket then return inv end end
+  e.get_inventory = function(id) if id == defines.inventory.rocket_silo_rocket and opts.rocket ~= false then return inv end end
+  e.rocket = opts.rocket ~= false and {} or nil
+  e.insert = function(s) return inv.insert(s) end
   e.cargo = inv
   e.launches = {}
   e.launch_rocket = function(dest)
@@ -490,3 +492,35 @@ def test_a_platform_waiting_for_its_pack_or_a_quiet_one_raises_nothing(sp):
     p = mk(sp, "platform", "Alpha", "waiting_at_station")
     mk(sp, "with_hub", p, p.surface)
     assert trouble(sp, 4) == []
+
+
+def test_a_starter_pack_launches_to_the_platform_waiting_for_it(sp):
+    s = mk(sp, "silo", 70, 5, 0, "rocket_ready")
+    q = mk(sp, "platform", "Beta", "waiting_for_starter_pack")
+    s.cargo["items"]["space-platform-starter-pack"] = 1
+    r = run(sp, "rocket_silo", unit_number=70, launch=True)
+    assert r["status"] == "finished", r
+    d = s.launches[1]
+    assert d["type"] == 2 and d["space_platform"].name == "Beta"
+    mk(sp, "platform", "Gamma", "waiting_for_starter_pack")
+    s.rocket_silo_status = sp.lua.globals().defines.rocket_silo_status.rocket_ready
+    s.cargo["items"]["space-platform-starter-pack"] = 1
+    run(sp, "rocket_silo", cid="s2", unit_number=70, launch=True)
+    assert s.launches[2]["type"] == 1                   # two wait: to orbit unless named
+    s.rocket_silo_status = sp.lua.globals().defines.rocket_silo_status.rocket_ready
+    s.cargo["items"]["space-platform-starter-pack"] = 1
+    run(sp, "rocket_silo", cid="s3", unit_number=70, launch=True, platform="Gamma")
+    assert s.launches[3]["space_platform"].name == "Gamma"
+    s.rocket_silo_status = sp.lua.globals().defines.rocket_silo_status.rocket_ready
+    bad(run(sp, "rocket_silo", cid="s4", unit_number=70, launch=True, platform="Nope"))
+
+
+def test_cargo_goes_to_the_named_platforms_hub(sp):
+    s = mk(sp, "silo", 70, 5, 0, "rocket_ready")
+    p = mk(sp, "platform", "Alpha", "paused")
+    hub = mk(sp, "with_hub", p, p.surface)
+    s.cargo["items"]["iron-plate"] = 5
+    r = run(sp, "rocket_silo", unit_number=70, launch=True, platform="Alpha")
+    assert r["status"] == "finished", r
+    d = s.launches[1]
+    assert d["type"] == 3 and d["station"].unit_number == hub.unit_number
