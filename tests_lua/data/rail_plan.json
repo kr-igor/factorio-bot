@@ -1,0 +1,34 @@
+{
+ "entities": [
+  {
+   "name": "straight-rail",
+   "x": -7,
+   "y": 1,
+   "direction": "east"
+  },
+  {
+   "name": "straight-rail",
+   "x": -5,
+   "y": 1,
+   "direction": "east"
+  },
+  {
+   "name": "curved-rail-a",
+   "x": -2,
+   "y": 1,
+   "direction": "southeast"
+  },
+  {
+   "name": "half-diagonal-rail",
+   "x": 3,
+   "y": 3,
+   "direction": "southeast"
+  },
+  {
+   "name": "curved-rail-a",
+   "x": 8,
+   "y": 5,
+   "direction": "northwest"
+  }
+ ]
+}

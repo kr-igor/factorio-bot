@@ -59,7 +59,7 @@ TEST_QUIET_S = 0.005
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
-         "set_requests", "insert_modules", "remove_modules")
+         "set_requests", "insert_modules", "remove_modules", "set_train_stop", "set_schedule")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -1063,6 +1063,13 @@ class FakeGame:
             if not nets:
                 raise _BadArgs(f"no pole of yours with unit_number {unit}")
             reply["networks"], reply["networks_total"] = nets, len(nets)
+        return {**reply, "tick": self.tick}
+
+    def _cmd_trains(self, args: dict) -> dict:
+        self._require_run()
+        self.trains_calls = getattr(self, "trains_calls", []) + [dict(args)]
+        reply = json.loads(json.dumps(getattr(self, "trains_reply", {
+            "trains": [], "stops": [], "train_count": 0, "stop_count": 0, "states": {}})))
         return {**reply, "tick": self.tick}
 
     def _cmd_pollution(self, args: dict) -> dict:

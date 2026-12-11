@@ -42,7 +42,7 @@ MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
                           protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
-                          protocol.SUPPLY, protocol.BOTTLENECKS,
+                          protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE))
 
 
@@ -249,6 +249,21 @@ class GameClient:
             for k in ("states", "full_in", "full_out"):
                 if not isinstance(g.get(k), dict):
                     g[k] = {}
+        return reply
+
+    async def trains(self, args: dict) -> dict:
+        """{id?, unit_number?, station?, limit?}: the force's trains (state, station, schedule,
+        cargo, fuel, speed, position) and train stops (name, limit, trains on their way)."""
+        reply = _lists(await self._call(protocol.TRAINS, args), "trains", "stops")
+        for t in reply["trains"]:
+            if isinstance(t, dict):
+                _lists(t, "locomotives")
+                sched = t.get("schedule")
+                if isinstance(sched, dict):
+                    _lists(sched, "records")
+                    for r in sched["records"]:
+                        if isinstance(r, dict):
+                            _lists(r, "wait")
         return reply
 
     async def pollution(self, radius: int | None = None) -> dict:

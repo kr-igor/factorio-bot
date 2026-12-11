@@ -16,7 +16,8 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many",
              "insert", "take", "service", "equip", "unequip", "set_filters", "set_splitter", "set_requests",
-             "insert_modules", "remove_modules", "configure", "set_research", "wait",
+             "insert_modules", "remove_modules", "set_train_stop", "set_schedule", "configure",
+             "set_research", "wait", "trains", "rail_line",
              "entity", "data", "production",
              "area_status", "power", "pollution", "finished", "map", "can_place",
              "supply", "bottlenecks", "efficiency",
@@ -1295,7 +1296,7 @@ VALID = {
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
     "production": {"items": ["iron-plate"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
-    "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
+    "trains": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "finished": {"recipe": "iron-gear-wheel"}, "map": {},
     "can_place": {"name": "wooden-chest", "positions": [[1, 2]]},
@@ -1317,6 +1318,9 @@ VALID = {
     "set_requests": {"unit_number": 103, "requests": [{"item": "coal", "count": 5}]},
     "insert_modules": {"unit_number": 103, "module": "speed-module"},
     "remove_modules": {"unit_number": 103},
+    "set_train_stop": {"unit_number": 103, "name": "Iron", "limit": 2},
+    "set_schedule": {"unit_number": 103, "records": [{"station": "Iron", "wait": [
+        {"type": "full"}]}]},
 }
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
 
