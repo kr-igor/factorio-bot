@@ -27,6 +27,7 @@ def test_codex_argv_has_only_the_factorio_server_and_no_shell(monkeypatch):
     assert "code_mode_host" not in joined  # MCP calls go through it in Codex 0.177
     assert '--ignore-user-config' in argv and "--ignore-rules" in argv
     assert 'mcp_servers.factorio.url="http://127.0.0.1:1/mcp"' in argv
+    assert 'mcp_servers.factorio.default_tools_approval_mode="approve"' in argv
     assert 'sandbox_mode="read-only"' in argv and 'web_search="disabled"' in argv
     assert any(a.startswith("model_instructions_file=") for a in argv)
     resumed = cp.codex_argv(cfg, "http://x", None, "thread-1")

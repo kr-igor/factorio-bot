@@ -61,7 +61,10 @@ def codex_argv(cfg: Config, url: str, system_prompt_file: str | None, resume: st
              "-c", 'web_search="disabled"',
              "-c", f"mcp_servers.{SERVER}.url={json.dumps(url)}",
              "-c", f"mcp_servers.{SERVER}.tool_timeout_sec={cfg.tool_timeout_s:g}",
-             "-c", f"mcp_servers.{SERVER}.startup_timeout_sec=60"]
+             "-c", f"mcp_servers.{SERVER}.startup_timeout_sec=60",
+             # approval_policy never alone refuses MCP calls ("requires approval, but approval
+             # policy is never", measured 2026-12-11): the factorio tools are approved up front.
+             "-c", f'mcp_servers.{SERVER}.default_tools_approval_mode="approve"']
     if cfg.effort:
         argv += ["-c", f"model_reasoning_effort={json.dumps(cfg.effort)}"]
     if system_prompt_file:
