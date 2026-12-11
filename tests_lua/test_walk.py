@@ -152,6 +152,7 @@ def test_a_blocked_start_retries_once_from_the_nearest_free_spot(rt):
     # paths from the nearest free spot instead and walks there first
     walk(rt, 10, 0)
     rt.world.free_spot = rt.lua.table_from({"x": 0.6, "y": 0})
+    rt.world.start_collides = True
     rt.path_failed()
     reqs = rt.path_requests()
     assert rt.status("c1")["status"] == "running" and len(reqs) == 2
@@ -164,7 +165,44 @@ def test_a_blocked_start_retries_once_from_the_nearest_free_spot(rt):
 def test_a_refusal_from_the_free_spot_too_is_no_path(rt):
     walk(rt, 10, 0)
     rt.world.free_spot = rt.lua.table_from({"x": 0.6, "y": 0})
+    rt.world.start_collides = True
     rt.path_failed()
     rt.path_failed()
     s = rt.status("c1")
     assert s["status"] == "blocked" and s["reason"] == "no_path" and len(rt.path_requests()) == 2
+
+
+def test_a_start_that_does_not_collide_is_not_retried_on_a_rounding_difference(rt):
+    walk(rt, 10, 0)
+    rt.world.free_spot = rt.lua.table_from({"x": 0.1, "y": 0})  # differs by > 0.05, box is free
+    rt.path_failed()
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "no_path" and len(rt.path_requests()) == 1
+
+
+def test_ungenerated_goal_names_the_last_charted_point_before_it(rt):
+    for cx in range(3, 20):
+        rt.world.ungenerated[f"{cx},0"] = True
+    out = rt.act("c1", "walk_to", {"x": 300, "y": 0})
+    assert out["ok"] is True
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "goal_uncharted"
+    assert rt.path_requests() == [] and rt.game.tick_paused is True
+    assert s["report"]["nearest_charted"] == {"x": 64, "y": 0}
+    assert "ungenerated" in s["report"]["detail"] and "(64, 0)" in s["report"]["detail"]
+
+
+def test_uncharted_goal_is_judged_only_while_a_player_is_connected(rt):
+    rt.world.uncharted["9,0"] = True  # x 288..320
+    walk(rt, 300, 0)  # no player connected (a dedicated test server): a path is asked for
+    assert len(rt.path_requests()) == 1
+
+
+def test_uncharted_goal_with_a_player_connected_is_refused(rt):
+    rt.world.uncharted["9,0"] = True
+    rt.game.connected_players = rt.lua.table_from([{}])
+    rt.act("c1", "walk_to", {"x": 300, "y": 0})
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "goal_uncharted"
+    assert s["report"]["nearest_charted"] == {"x": 256, "y": 0}
+    assert "uncharted" in s["report"]["detail"] and rt.path_requests() == []

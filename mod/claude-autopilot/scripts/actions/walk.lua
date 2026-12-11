@@ -9,13 +9,20 @@
 --
 -- Ends: finished within `tolerance` of the goal; blocked no_path (the pathfinder found none);
 -- blocked stuck (distance to the current waypoint not reduced by 0.1 tiles in 60 ticks: the
--- character walks into something with walking still set, item 2b).
+-- character walks into something with walking still set, item 2b); blocked goal_uncharted (the
+-- goal lies in a chunk that is not generated or, while a player is connected, not charted by the
+-- force: no path is requested; the report's `detail` and `nearest_charted` name the last charted point toward
+-- the goal, probed every 32 tiles along the straight line, at most 200 probes).
+-- A no_path first retries once from the nearest free spot, but only when the character's box
+-- really collides at its position (a box query that leaves the character itself out), not on a
+-- rounding difference.
 -- Report: {position, distance_walked, ticks}.
 --
 -- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
 -- The walking_state it writes is item 1 of the audit list in scripts/honesty.lua.
 
 local geom = require("scripts.geom")
+local honesty = require("scripts.honesty")
 
 local walk = {interrupt_on = {"damaged"}}
 
@@ -30,6 +37,58 @@ end
 
 local function round(v)
   return math.floor(v * 1000 + 0.5) / 1000
+end
+
+local PROBE_STEP, MAX_PROBES, CHUNK = 32, 200, 32
+
+-- "ungenerated", "uncharted" or nil for the chunk holding p. A dedicated server with no player
+-- charts nothing at all (honesty.lua, "what the map shows"), so "uncharted" is judged only while
+-- a player is connected.
+local function chunk_problem(c, p)
+  local cx, cy = math.floor(p.x / CHUNK), math.floor(p.y / CHUNK)
+  local ok, gen = pcall(function() return c.surface.is_chunk_generated({x = cx, y = cy}) end)
+  if ok and gen == false then return "ungenerated" end
+  local okp, players = pcall(function() return #game.connected_players end)
+  if okp and players > 0 and not honesty.chunk_charted(c.force, c.surface, cx, cy) then
+    return "uncharted"
+  end
+  return nil
+end
+
+-- The last point of the straight line from the character toward `goal` before its first chunk
+-- that is ungenerated or uncharted; nil when there is none.
+local function nearest_charted(c, goal)
+  local from = c.position
+  local d = geom.distance(from, goal)
+  local last = nil
+  for i = 0, MAX_PROBES do
+    local t = math.min(1, i * PROBE_STEP / math.max(d, 1e-9))
+    local p = {x = from.x + (goal.x - from.x) * t, y = from.y + (goal.y - from.y) * t}
+    if chunk_problem(c, p) then break end
+    last = {x = round(p.x), y = round(p.y)}
+    if t >= 1 then break end
+  end
+  return last
+end
+
+-- Whether the character's collision box overlaps something at its own position: another entity
+-- or a tile that collides with the character's collision layers. (Not entity_prototype_collides,
+-- can_place_entity or find_non_colliding_position: measured on 2.1.25, they count the character
+-- itself, so they always answer "collides".)
+local function start_collides(c)
+  local ok, v = pcall(function()
+    local proto, pos = c.prototype, c.position
+    local b = proto.collision_box
+    local area = {{pos.x + b.left_top.x, pos.y + b.left_top.y},
+                  {pos.x + b.right_bottom.x, pos.y + b.right_bottom.y}}
+    local layers = {}
+    for name in pairs(proto.collision_mask.layers) do layers[#layers + 1] = name end
+    for _, e in pairs(c.surface.find_entities_filtered{area = area, collision_mask = layers}) do
+      if e ~= c then return true end
+    end
+    return #c.surface.find_tiles_filtered{area = area, collision_mask = layers, limit = 1} > 0
+  end)
+  return ok and v == true
 end
 
 local function request(ctx, start)
@@ -65,6 +124,18 @@ function walk.start(ctx, args)
   slot.walked = 0
   if geom.within(pos, slot.goal, tol) then
     return {status = "finished"}
+  end
+  local why = chunk_problem(ctx.character, slot.goal)
+  if why then
+    local near = nearest_charted(ctx.character, slot.goal)
+    local detail = "the goal lies in an " .. why .. " chunk"
+    if near then
+      detail = detail .. "; nearest charted point toward it: (" .. near.x .. ", " .. near.y .. ")"
+    end
+    local pos = ctx.character.position
+    return {status = "blocked", reason = "goal_uncharted",
+            report = {position = {x = round(pos.x), y = round(pos.y)}, distance_walked = 0,
+                      detail = detail, nearest_charted = near}}
   end
   request(ctx)
 end
@@ -111,9 +182,10 @@ function walk.on_event(ctx, name, ev)
   end
   if ev.path == nil then
     -- The pathfinder refuses a start the character's box overlaps (a cliff edge, a building
-    -- placed against it). Once per walk: path from the nearest free spot within 2 tiles; the
-    -- character walks to that spot first (real walking; `stuck` if it cannot).
-    if not slot.lead_in then
+    -- placed against it). Only when the box really collides here, and once per walk: path from
+    -- the nearest free spot within 2 tiles; the character walks to that spot first (real
+    -- walking; `stuck` if it cannot).
+    if not slot.lead_in and start_collides(ctx.character) then
       local c = ctx.character
       local free = c.surface.find_non_colliding_position(c.name, c.position, 2, 0.1)
       if free and not geom.within(free, c.position, 0.05) then
