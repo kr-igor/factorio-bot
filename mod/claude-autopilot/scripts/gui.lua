@@ -19,6 +19,7 @@
 --     body              flow, vertical; hidden while minimised (per player, storage.gui)
 --       goal            label (bold_label), wraps onto two lines: "Goal: ..." (run live only)
 --       now             label (grey_label), one line: "Now: kind: why" / "Last: ..."
+--       usage           label (grey_label), one line: the run's tokens (ap_usage)
 --       progress        flow, horizontal (run live and the objective has a rate target only)
 --         progress_label  label "Green science 3.8 / 10 per s"
 --         progress_bar    progressbar, measured / target
@@ -72,6 +73,7 @@ local BODY = "autopilot_body"
 local GOAL = "autopilot_goal"
 local NOW = "autopilot_now"
 local MODEL = "autopilot_model"
+local USAGE = "autopilot_usage"
 local PROGRESS = "autopilot_progress"
 local PROGRESS_LABEL = "autopilot_progress_label"
 local PROGRESS_BAR = "autopilot_progress_bar"
@@ -178,6 +180,7 @@ function gui.model(p, player_index)
     m.thinking = lines.thinking
   end
   m.model = panel.model_line(not idle)
+  m.usage = panel.usage_line(not idle)
   m.choice = gui.choice_model(p, r, idle)
   m.progress = gui.progress()
   if idle then
@@ -271,6 +274,10 @@ local function build_window(player, location, typed)
   model.style.single_line = true
   model.style.maximal_width = TEXT_WIDTH
   model.visible = false
+  local usage = body.add{type = "label", name = USAGE, caption = "", style = "grey_label"}
+  usage.style.single_line = true
+  usage.style.maximal_width = TEXT_WIDTH
+  usage.visible = false
   local prog = body.add{type = "flow", name = PROGRESS, direction = "horizontal"}
   prog.style.vertical_align = "center"
   local pl = prog.add{type = "label", name = PROGRESS_LABEL, caption = ""}
@@ -386,6 +393,11 @@ local function refresh_window(player, w)
   set(mel, "caption", m.model and m.model.caption or "")
   set(mel, "tooltip", m.model and m.model.tooltip or "")
 
+  local uel = body[USAGE]
+  set(uel, "visible", m.usage ~= nil)
+  set(uel, "caption", m.usage and m.usage.caption or "")
+  set(uel, "tooltip", m.usage and m.usage.tooltip or "")
+
   local prog = body[PROGRESS]
   set(prog, "visible", m.progress ~= nil)
   if m.progress then
@@ -458,7 +470,7 @@ function gui.captions(player)
   local function shown(el) return el.visible and el.caption or nil end
   local out = {version = (w.tags or {}).autopilot_gui, status = header[STATUS].caption,
                action = header[ACTION].caption, minimised = not body.visible,
-               goal = shown(body[GOAL]), now = shown(body[NOW]), model = shown(body[MODEL]), last = shown(body[LAST])}
+               goal = shown(body[GOAL]), now = shown(body[NOW]), model = shown(body[MODEL]), usage = shown(body[USAGE]), last = shown(body[LAST])}
   if body[PROGRESS].visible then
     out.progress = {caption = body[PROGRESS][PROGRESS_LABEL].caption,
                     value = body[PROGRESS][PROGRESS_BAR].value}

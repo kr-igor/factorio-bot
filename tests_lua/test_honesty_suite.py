@@ -883,7 +883,7 @@ AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_e
                "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains",
                "ap_enemies", "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
-               "ap_goal", "ap_model", "ap_models", "ap_world_context", "ap_can_place", "ap_ore_tiles",
+               "ap_goal", "ap_model", "ap_models", "ap_usage", "ap_world_context", "ap_can_place", "ap_ore_tiles",
                "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network", "ap_circuit", "ap_belt_line",
                "ap_rocket_silos", "ap_platforms", "ap_landing_pad", "ap_surfaces"}
 
@@ -900,6 +900,7 @@ CHAT_ARGS = {
     "ap_dump": {"what": "prototypes"},
     "ap_save": {"name": "autopilot-typed-in-chat"},
     "ap_goal": {"text": "typed in chat"}, "ap_model": {"model": "typed-in-chat"},
+    "ap_usage": {"run": {"in": 1, "cache_write": 1, "cache_read": 1, "out": 1}},
 }
 
 
