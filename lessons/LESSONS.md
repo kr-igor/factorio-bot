@@ -86,3 +86,9 @@ evidence, never about one map. The newest 8 KB are sent.
   the work of several. A change of layout, such as electric furnaces (no fuel lane) or foundries
   (fluids instead of ore belts), is a new build, not a swap: build the new smelting block or a
   second base beside the old one, move the consumers over, then remove the old.
+- **Automate before you feed by hand twice.** Carrying items into a machine or chest is a
+  stopgap for one emergency, not a supply. The second time a building needs a hand delivery,
+  give it a real feed instead: a belt or a branch of one, an inserter from a neighbour, a
+  filtered inserter or splitter that picks the right item, a requester chest once robots carry,
+  or a circuit condition that keeps a buffer topped up. Do the same for hand removal: an
+  output that fills up needs a consumer or a chest an inserter empties.
