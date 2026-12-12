@@ -114,6 +114,7 @@ script.on_event({defines.events.on_player_created, defines.events.on_player_join
   end)
 
 script.on_event(defines.events.on_gui_click, gui.on_click)
+script.on_event(defines.events.on_gui_selection_state_changed, gui.on_selection)
 
 -- The run's player pressing their own movement / build / mine / shoot keys takes back control.
 -- These inputs fire while the game is paused too, so this works while Claude is thinking.
@@ -264,6 +265,8 @@ bridge.register("ap_poll", function(args)
     tick = game.tick,
     notes = #pending > 0 and pending or nil,
     lineage_id = storage.lineage_id,
+    choice = r.choice,
+    models_set = panel.choices() ~= nil or nil,
   })
 end)
 
@@ -995,6 +998,18 @@ bridge.register("ap_model", function(args)
   return {model = m and m.model or nil}
 end)
 
+-- ap_models {options: [{id, label, player?}], current?: {id, effort}, notice?}: what the window's
+-- Model and Effort drop-downs offer (the companion's list; at most panel.MAX_OPTIONS), what they
+-- show first, and a notice shown under them (a refused Take over). Display only; ap_poll's
+-- `models_set` tells the companion whether the game has a list. The window's choice comes back
+-- in ap_poll's `choice` {model, effort} while a take-over is requested or a run is live.
+bridge.register("ap_models", function(args)
+  local c, why = panel.set_choices(args.options, args.current, args.notice)
+  if c == nil then bridge.fail("bad_args", why) end
+  gui.refresh_all()
+  return {count = #c.options}
+end)
+
 bridge.register("ap_status", function(args)
   return with_game_events(args, runner.status(bridge.string_arg(args, "command_id")))
 end)
@@ -1030,9 +1045,9 @@ end)
 if script.active_mods["autopilot-devtools"] then
   remote.add_interface("claude-autopilot-test", {
     -- remote.call returns one value, so the results come back as a table.
-    take_over = function(player_index, objective, character)
+    take_over = function(player_index, objective, character, choice)
       if character ~= nil then storage.test_character = character end
-      local ok, res = run.request(player_index, objective)
+      local ok, res = run.request(player_index, objective, choice)
       return ok and {ok = true, run_id = res} or {ok = false, error = res}
     end,
     press_input = function(player_index) on_take_back_input(player_index) end,

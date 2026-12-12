@@ -297,6 +297,11 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     env.update(ISOLATION_ENV)
+    if settings.player_model_id and settings.player in ("codex", "local"):  # the window's choice
+        env["AUTOPILOT_CODEX_MODEL" if settings.player == "codex" else "AUTOPILOT_LOCAL_MODEL"] = \
+            settings.player_model_id
+    if settings.player == "codex" and settings.effort in ("low", "medium", "high"):
+        env["AUTOPILOT_CODEX_EFFORT"] = settings.effort
     if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login
         env["ANTHROPIC_BASE_URL"] = settings.model_base_url
         env["ANTHROPIC_AUTH_TOKEN"] = "local"

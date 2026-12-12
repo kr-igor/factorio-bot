@@ -142,3 +142,34 @@ def test_model_line_and_no_claude_in_the_panel_texts(harness):
         assert not any("Claude" in t for t in texts), texts
     finally:
         end_any_run(h)
+
+
+def test_model_dropdowns_from_ap_models_and_the_choice_in_the_poll(harness):
+    """ap_models sets the window's Model / Effort options (the window as a default player sees
+    it); the choice sent with Take over comes back in ap_poll's `choice`; the drop-downs are
+    disabled while the run is live. Display only."""
+    h = harness
+    end_any_run(h)
+    try:
+        teleport(h, 0, 0)
+        options = [{"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "player": "claude"},
+                   {"id": "gpt-6.2-sol", "label": "Codex Sol", "player": "codex"}]
+        r = h.rcon("ap_models", {"options": options,
+                                 "current": {"id": "claude-sonnet-5-5", "effort": "high"}})
+        assert r["ok"] is True and r["count"] == 2, r
+        assert h.rcon("ap_poll", {})["models_set"] is True
+        c = h.rcon("dev_panel", {})["model"]["choice"]
+        assert c["models"] == ["Sonnet 5.5", "Codex Sol"] and c["model_index"] == 1
+        assert c["efforts"] == ["low", "medium", "high", "default"] and c["effort_index"] == 3
+        assert c["enabled"] is True
+        r = h.rcon("dev_take_over", {"objective": "in-game choice test", "model": "gpt-6.2-sol",
+                                     "effort": "low"})
+        poll = h.rcon("ap_poll", {})
+        assert poll["state"] == "requested"
+        assert poll["choice"] == {"model": "gpt-6.2-sol", "effort": "low"}
+        assert h.rcon("ap_start", {"run_id": r["run_id"]})["ok"] is True
+        c = h.rcon("dev_panel", {})["model"]["choice"]
+        assert c["enabled"] is False and c["model_index"] == 2 and c["effort_index"] == 1
+        assert h.rcon("ap_models", {"options": []})["ok"] is False
+    finally:
+        end_any_run(h)

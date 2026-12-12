@@ -27,6 +27,13 @@
 --         objective_toggle  sprite-button (mini_button): show / hide the whole objective
 --       objective       text-box: editable while idle; read-only, shown only when expanded,
 --                       while a run is live
+--       choice_row      flow, horizontal (when the companion has sent its models, ap_models)
+--         model_label     label "Model"
+--         model_dd        drop-down: the companion's models; enabled while idle only (the choice
+--                         goes with Take over; while a run is live it shows the run's model)
+--         effort_label    label "Effort"
+--         effort_dd       drop-down: low, medium, high, default (the companion's own)
+--       choice_notice   label (red): why a Take over was refused (an unknown model), idle only
 --       last            label "Last objective: ..." (idle, after a run)
 --       note_row        flow, horizontal (always)
 --         note_label    label "Add for the player" (bold_label)
@@ -53,7 +60,7 @@ local notes = require("scripts.notes")
 
 local gui = {}
 
-local VERSION = 3
+local VERSION = 4
 local WINDOW = "autopilot_window"
 local HEADER = "autopilot_header"
 local TITLE = "autopilot_title"
@@ -73,6 +80,10 @@ local OBJECTIVE_LINE = "autopilot_objective_line"
 local OBJECTIVE_TOGGLE = "autopilot_objective_toggle"
 local OBJECTIVE = "autopilot_objective"
 local LAST = "autopilot_last"
+local CHOICE_ROW = "autopilot_choice_row"
+local MODEL_DD = "autopilot_model_dd"
+local EFFORT_DD = "autopilot_effort_dd"
+local CHOICE_NOTICE = "autopilot_choice_notice"
 local NOTE_ROW = "autopilot_note_row"
 local NOTE_LABEL = "autopilot_note_label"
 local NOTE_STATE = "autopilot_note_state"
@@ -103,8 +114,8 @@ function gui.set_rate_reader(fn) read_rate = fn end
 
 ------------------------------------------------------------------------------ per-player state
 
--- storage.gui[player_index] = {minimised = bool, objective_open = bool, note_open = bool}: the player's own view
--- choices (mod storage only).
+-- storage.gui[player_index] = {minimised = bool, objective_open = bool, note_open = bool,
+-- model_id?, effort?}: the player's own view and drop-down choices (mod storage only).
 local function prefs(index)
   local all = storage.gui
   if all == nil then
@@ -167,6 +178,7 @@ function gui.model(p, player_index)
     m.thinking = lines.thinking
   end
   m.model = panel.model_line(not idle)
+  m.choice = gui.choice_model(p, r, idle)
   m.progress = gui.progress()
   if idle then
     m.objective = {editable = true}
@@ -184,6 +196,32 @@ function gui.model(p, player_index)
                    line = {caption = panel.shorten(line, panel.OBJECTIVE_CUT), tooltip = text}}
   end
   return m
+end
+
+-- The drop-downs' state: {models = {labels}, efforts, model_index, effort_index, enabled, notice},
+-- or nil until the companion has sent its models. Idle: the player's own pick (kept in prefs),
+-- else the companion's current; live: the model and effort the run was requested with.
+function gui.choice_model(p, r, idle)
+  local c = panel.choices()
+  if c == nil then return nil end
+  local labels = {}
+  for i, o in ipairs(c.options) do labels[i] = o.label end
+  local want_model, want_effort
+  if idle then
+    want_model, want_effort = p.model_id or c.current.id, p.effort or c.current.effort
+  else
+    local pick = r.choice or {}
+    want_model, want_effort = pick.model or c.current.id, pick.effort or c.current.effort
+  end
+  local mi, ei = 1, #panel.EFFORTS
+  for i, o in ipairs(c.options) do
+    if o.id == want_model then mi = i end
+  end
+  for i, e in ipairs(panel.EFFORTS) do
+    if e == want_effort then ei = i end
+  end
+  return {models = labels, efforts = panel.EFFORTS, model_index = mi, effort_index = ei,
+          enabled = idle, notice = idle and c.notice or nil}
 end
 
 ------------------------------------------------------------------------------ building
@@ -252,6 +290,21 @@ local function build_window(player, location, typed)
   box.word_wrap = true
   box.style.width = TEXT_WIDTH
   box.style.height = 120
+  local crow = body.add{type = "flow", name = CHOICE_ROW, direction = "horizontal"}
+  crow.style.vertical_align = "center"
+  crow.add{type = "label", name = "autopilot_model_label", caption = "Model", style = "bold_label"}
+  local mdd = crow.add{type = "drop-down", name = MODEL_DD, items = {}, selected_index = 0,
+                       tooltip = "The model for the next Take over"}
+  mdd.style.horizontally_stretchable = true
+  crow.add{type = "label", name = "autopilot_effort_label", caption = "Effort", style = "bold_label"}
+  crow.add{type = "drop-down", name = EFFORT_DD, items = {}, selected_index = 0,
+           tooltip = "The reasoning effort for the next Take over (default: the companion's own)"}
+  crow.visible = false
+  local cn = body.add{type = "label", name = CHOICE_NOTICE, caption = ""}
+  cn.style.font_color = {r = 1, g = 0.4, b = 0.3}
+  cn.style.maximal_width = TEXT_WIDTH
+  cn.style.single_line = false
+  cn.visible = false
   local last = body.add{type = "label", name = LAST, caption = ""}
   last.style.maximal_width = TEXT_WIDTH
   last.style.single_line = false
@@ -294,6 +347,14 @@ end
 ------------------------------------------------------------------------------ refresh
 
 local refresh
+
+local function same_items(a, b)
+  if a == nil or #a ~= #b then return false end
+  for i = 1, #b do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
 
 local function refresh_window(player, w)
   local p = prefs(player.index)
@@ -357,6 +418,20 @@ local function refresh_window(player, w)
                                           or "Show the whole objective")
   end
 
+  local ch, crow = m.choice, body[CHOICE_ROW]
+  set(crow, "visible", ch ~= nil)
+  if ch then
+    for _, spec in ipairs({{MODEL_DD, ch.models, ch.model_index}, {EFFORT_DD, ch.efforts, ch.effort_index}}) do
+      local dd = crow[spec[1]]
+      if not same_items(dd.items, spec[2]) then dd.items = spec[2] end
+      set(dd, "selected_index", spec[3])
+      set(dd, "enabled", ch.enabled)
+    end
+  end
+  local cn = body[CHOICE_NOTICE]
+  set(cn, "visible", ch ~= nil and ch.notice ~= nil)
+  set(cn, "caption", ch and ch.notice or "")
+
   local nrow = body[NOTE_ROW]
   local ns = nrow[NOTE_STATE]
   set(ns, "visible", m.note.state ~= nil)
@@ -387,6 +462,13 @@ function gui.captions(player)
   if body[PROGRESS].visible then
     out.progress = {caption = body[PROGRESS][PROGRESS_LABEL].caption,
                     value = body[PROGRESS][PROGRESS_BAR].value}
+  end
+  local crow = body[CHOICE_ROW]
+  if crow.visible then
+    out.choice = {models = crow[MODEL_DD].items, model_index = crow[MODEL_DD].selected_index,
+                  efforts = crow[EFFORT_DD].items, effort_index = crow[EFFORT_DD].selected_index,
+                  enabled = crow[MODEL_DD].enabled and crow[EFFORT_DD].enabled,
+                  notice = body[CHOICE_NOTICE].visible and body[CHOICE_NOTICE].caption or nil}
   end
   out.note_state = body[NOTE_ROW][NOTE_STATE].visible and body[NOTE_ROW][NOTE_STATE].caption or nil
   out.note_expanded = body[NOTE_BOX].visible
@@ -458,7 +540,15 @@ local function action(player)
   local body = body_of(player)
   local state = run.state()
   if state == "idle" then
-    local ok, why = run.request(player.index, body[OBJECTIVE].text)
+    local choice
+    local c = panel.choices()
+    if c then
+      local row = body[CHOICE_ROW]
+      local o = c.options[row[MODEL_DD].selected_index]
+      choice = {model = o and o.id, effort = panel.EFFORTS[row[EFFORT_DD].selected_index]}
+      panel.clear_notice()
+    end
+    local ok, why = run.request(player.index, body[OBJECTIVE].text, choice)
     if not ok and why == "no_objective" then
       player.print("Autopilot: type an objective first.")
       if prefs(player.index).minimised then
@@ -469,6 +559,23 @@ local function action(player)
   elseif state == "requested" or state == "running" then
     run.request_take_back()
   end
+end
+
+-- on_gui_selection_state_changed: the player's own pick in a drop-down is kept per player (so a
+-- rebuilt window and the next refresh show it again); returns true when it was ours.
+function gui.on_selection(event)
+  local el = event.element
+  if not (el and el.valid) then return false end
+  if el.name ~= MODEL_DD and el.name ~= EFFORT_DD then return false end
+  local c = panel.choices()
+  local p = prefs(event.player_index)
+  if c and el.name == MODEL_DD then
+    local o = c.options[el.selected_index]
+    p.model_id = o and o.id or p.model_id
+  elseif el.name == EFFORT_DD then
+    p.effort = panel.EFFORTS[el.selected_index] or p.effort
+  end
+  return true
 end
 
 -- Send the text in the player's note box as a note of `kind`. The box is cleared only when the
