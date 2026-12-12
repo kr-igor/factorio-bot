@@ -133,6 +133,11 @@ WAIT_COMPARATORS = ("<", ">", "=", ">=", "<=", "!=")
 ROTATIONS = ("cw", "ccw")
 MAX_RESEARCH_QUEUE = 7
 MAX_WAIT_TICKS = 36000  # the mod's cap: 10 game minutes
+PLAIN_WAIT_CAP_TICKS = 3600  # a wait on `ticks` alone (no condition) runs at most 1 game minute
+PLAIN_WAIT_NOTE = ("shortened to 1 game minute: a wait with no `until` only stands idle. Machines "
+                   "run while you build, so build meanwhile and read rates later (`production`, "
+                   "or `finished` before and after); wait `until` a condition when your next "
+                   "step truly needs it.")
 WAIT_CONDITIONS = ("research_done", "item_count", "entity_output", "entity_status", "respawned",
                    "queue_empty", "crafted")
 ENTITY_STATUS_RE = re.compile(r"^[a-z][a-z_]*$")
@@ -1619,7 +1624,13 @@ class FactorioServer(MCPServer):
             if not _is_int(ticks) or not 1 <= ticks <= MAX_WAIT_TICKS:
                 raise ArgError("bad_args", f"ticks must be an integer from 1 to "
                                f"{MAX_WAIT_TICKS} (60 ticks = 1 second), got {ticks!r}")
-            game_args: dict[str, Any] = {"ticks": ticks}
+            shortened = ticks > PLAIN_WAIT_CAP_TICKS
+            game_args: dict[str, Any] = {"ticks": min(ticks, PLAIN_WAIT_CAP_TICKS)}
+            result = self._action_result(await self.game.run_command(
+                protocol.WAIT, game_args, **self._wait_kwargs()))
+            if shortened and result.get("status") != "error":
+                result = {**result, "asked_ticks": ticks, "note": PLAIN_WAIT_NOTE}
+            return result
         else:
             game_args = {"until": _wait_condition(args["until"])}
             if _given(args, "max_ticks"):

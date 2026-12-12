@@ -1077,7 +1077,8 @@ async def test_wait_max_ticks_reason_passes_through(tools, fake_game):
 async def test_wait_yields_at_the_cap_continues_and_take_back(tools, fake_game, settings):
     settings.action_cap_s = 0.2
     fake_game.set_outcome("wait", "running", None, ticks=None)
-    r = await tools.call("wait", {"ticks": 36000, "why": "a long wait"})
+    r = await tools.call("wait", {"until": {"research_done": True}, "max_ticks": 36000,
+                                  "why": "a long wait"})
     assert r["status"] == "yielded" and fake_game.paused
     task = asyncio.create_task(tools.call("continue_command", {"why": "keep waiting"}))
     await asyncio.sleep(0.1)
@@ -1875,3 +1876,11 @@ async def test_efficiency_runs_the_balance_on_the_mod_reply_and_checks_arguments
         received = len(fake_game.received)
         r = await tools.call("efficiency", bad)
         assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
+
+
+async def test_a_plain_wait_runs_at_most_a_game_minute_and_says_so(tools, fake_game):
+    r = await tools.call("wait", {"ticks": 18000, "why": "let production run"})
+    assert fake_game.acts[-1] == ("wait", {"ticks": 3600})
+    assert r["asked_ticks"] == 18000 and "build meanwhile" in r["note"]
+    r = await tools.call("wait", {"ticks": 600, "why": "short"})
+    assert fake_game.acts[-1] == ("wait", {"ticks": 600}) and "note" not in r

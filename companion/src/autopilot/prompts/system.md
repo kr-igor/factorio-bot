@@ -437,10 +437,11 @@ session has.
 - then again over 10 game minutes about 20 game minutes later.
 
 Both windows must reach the rate, so your supply has to keep up with the machines; a full buffer
-that runs down does not. You can measure a window the same way (`finished`, twice with a `wait`
-between). Hand-crafted items don't count, and products need somewhere to go (labs or chests) or
-the machines stop. For anything else that should keep producing, `wait` at least a game minute
-and check `production`.
+that runs down does not. You can measure a window the same way: `finished` now, go on building,
+and `finished` again 10 game minutes later. Hand-crafted items don't count, and products need
+somewhere to go (labs or chests) or the machines stop. For anything else that should keep
+producing, check `production` a game minute or more after it starts. A `wait` on `ticks` alone
+runs at most 1 game minute.
 
 Only when that confirms it, reply with `OBJECTIVE COMPLETE` and a one-line summary, and stop
 calling tools.
