@@ -1,0 +1,192 @@
+"""Context cost: the two tool tiers, tool_help, compact results and their size caps, and the
+budgets the player's fixed context must stay under (`-s` prints the numbers)."""
+import json
+import os
+
+import context_report as cr
+import pytest
+
+from autopilot import compact, tiers
+from autopilot.tools import _compact_options
+
+TOOL_LIST_BUDGET_TOKENS = 12000
+PROMPT_BUDGET_TOKENS = 7000
+
+
+async def test_report(tools, live_run, capsys):
+    lst = await tools.list_tools(listed=True)
+    total, rows = cr.list_report(lst)
+    sizes = await cr.result_sizes(tools)
+    with capsys.disabled():
+        print(f"\nTOOLS: {len(lst)} tools, ~{total} tokens; top: {rows[:8]}")
+        print(f"PROMPT: ~{cr.prompt_tokens()} tokens")
+        print(f"RESULT BYTES: {sizes}")
+        for t in lst:
+            if t.name in os.environ.get("SHOW", "").split(","):
+                print(f"== {t.name}: {t.description}\n{t.input_schema}")
+    assert total <= TOOL_LIST_BUDGET_TOKENS
+    assert cr.prompt_tokens() <= PROMPT_BUDGET_TOKENS
+
+
+# ------------------------------------------------------------------ tiers and tool_help
+
+async def test_core_tools_keep_their_parameters_and_others_are_one_line(tools):
+    listed = {t.name: t for t in await tools.list_tools(listed=True)}
+    full = {t.name: t for t in await tools.list_tools()}
+    assert set(listed) == set(full)
+    for name in tiers.CORE_TOOLS:
+        if name in listed:
+            assert set(listed[name].input_schema.get("properties", {})) == set(
+                full[name].input_schema.get("properties", {})), name
+            assert listed[name].input_schema.get("required") == full[name].input_schema.get(
+                "required"), name
+            assert len(listed[name].description) <= tiers.CORE_DESC_MAX + 4, name
+    others = [n for n in listed if n not in tiers.CORE_TOOLS and n != "tool_help"]
+    assert len(others) > 30
+    for name in others:
+        assert listed[name].input_schema == {"type": "object"}, name
+        assert "\n" not in listed[name].description
+        assert len(listed[name].description) <= tiers.ONE_LINE_MAX + 60, name
+
+
+async def test_tool_help_returns_the_full_description_and_schema(tools):
+    full = {t.name: t for t in await tools.list_tools()}
+    r = await tools.call("tool_help", {"name": "trains"})
+    assert r["status"] == "ok" and r["tier"] == "other"
+    assert r["description"] == full["trains"].description
+    assert r["schema"] == full["trains"].input_schema
+    r = await tools.call("tool_help", {"name": "scan"})
+    assert r["tier"] == "core" and "limit" in r["schema"]["properties"]
+    r = await tools.call("tool_help", {"name": "nope"})
+    assert r["status"] == "error" and r["reason"] == "bad_args" and "scan" in r["detail"]
+    r = await tools.call("tool_help", {})
+    assert r["reason"] == "bad_args"
+
+
+async def test_a_bad_call_to_a_minimal_tool_returns_the_full_usage(tools, live_run):
+    r = await tools.call("set_train_stop", {"bogus": 1, "why": "w"})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
+    assert r["usage"]["schema"]["properties"] and r["usage"]["description"]
+    r = await tools.call("walk_to", {"bogus": 1, "why": "w"})  # a core tool: no usage dump
+    assert r["reason"] == "bad_args" and "usage" not in r
+
+
+def test_first_sentences():
+    assert tiers.first_sentences("One. Two. Three.", 5) == "One."
+    assert tiers.first_sentences("One. Two. Three.", 40) == "One. Two. Three."
+    long = tiers.first_sentences("word " * 100, 50)
+    assert len(long) <= 54 and long.endswith("...")
+
+
+# ------------------------------------------------------------------ compact results
+
+def test_slim_drops_empty_values_and_rounds():
+    r = {"a": None, "b": [], "c": {}, "d": "", "e": 0, "f": False, "g": 1.23456, "h": 2.0,
+         "i": [{"x": None, "y": 1}], "j": {"k": {}}}
+    assert compact.slim(r) == {"e": 0, "f": False, "g": 1.23, "h": 2, "i": [{"y": 1}]}
+
+
+def test_research_default_is_names_detail_is_rows():
+    avail = [{"name": f"t{i}", "cost": {"packs": {"automation-science-pack": 1}, "count": 10},
+              "trigger": None} for i in range(40)]
+    full = {"status": "ok", "current": "a", "progress": 0.33333, "queue": ["a", "b"],
+            "available": avail, "available_total": 40, "researched_count": 5, "tick": 9}
+    short = compact.apply("research", json.loads(json.dumps(full)))
+    assert short["available"][:2] == ["t0", "t1"] and short["progress"] == 0.33
+    assert short["available_total"] == 40 and short["queue"] == ["a", "b"]
+    assert cr.size(short) <= compact.CAP_DEFAULT
+    det = compact.apply("research", json.loads(json.dumps(full)), detail=True)
+    assert det["available"][0]["name"] == "t0" and "cost" in det["available"][0]
+
+
+def _scan_result(names=60, per=30):
+    ents = {f"thing-{i}": {"count": per, "type": "t",
+                           "nearest": [{"unit_number": j, "position": {"x": j, "y": i},
+                                        "distance": j / 3} for j in range(5)]}
+            for i in range(names)}
+    return {"status": "ok", "entities": ents, "resources": [{"name": "iron-ore", "tiles": 9}],
+            "tick": 1}
+
+
+def test_scan_default_lists_nearest_three_and_is_bounded_on_a_big_base():
+    r = compact.apply("scan", _scan_result())
+    assert cr.size(r) <= compact.CAP_DEFAULT
+    assert len(r["entities"]) <= compact.SCAN_NAMES
+    assert all(len(g["nearest"]) <= compact.SCAN_NEAREST for g in r["entities"].values())
+    assert r["names_not_listed"] >= 40
+    r = compact.apply("scan", _scan_result(), limit=1)
+    assert all(len(g["nearest"]) == 1 for g in r["entities"].values())
+    r = compact.apply("scan", _scan_result(), detail=True)
+    assert cr.size(r) <= compact.CAP_DETAIL
+    assert len(r["entities"]) > compact.SCAN_NAMES or "truncated" in r
+
+
+def test_area_status_default_top_problems_only():
+    groups = [{"name": f"m{i}", "status": "no_ingredients", "at": [[j, j, i] for j in range(10)]}
+              for i in range(30)]
+    full = {"status": "ok", "machines": {"m": {"working": 100}}, "problems": groups,
+            "problems_total": 300, "tick": 5}
+    r = compact.apply("area_status", json.loads(json.dumps(full)))
+    assert len(r["problems"]) <= compact.AREA_GROUPS
+    assert all(len(g["at"]) <= compact.AREA_AT for g in r["problems"])
+    assert r["problem_groups_total"] == 30 and r["problems_total"] == 300
+    assert cr.size(r) <= compact.CAP_DEFAULT
+    r = compact.apply("area_status", json.loads(json.dumps(full)), detail=True)
+    assert len(r["problems"]) > compact.AREA_GROUPS or "truncated" in r
+    assert cr.size(r) <= compact.CAP_DETAIL
+
+
+def test_observe_self_drops_reach_and_cuts_the_queue():
+    r = {"status": "ok", "reach": {"build": 10}, "crafting_queue": [{"recipe": f"r{i}"}
+                                                                    for i in range(9)]}
+    s = compact.apply("observe_self", dict(r, crafting_queue=list(r["crafting_queue"])))
+    assert "reach" not in s and len(s["crafting_queue"]) == 5 and s["crafting_queue_total"] == 9
+    s = compact.apply("observe_self", dict(r), detail=True)
+    assert s["reach"] and len(s["crafting_queue"]) == 9
+
+
+def test_cap_says_truncated_with_counts_and_keeps_structure():
+    r = {"status": "ok", "report": {"a": 1, "rows": [["x" * 20, i] for i in range(500)]}}
+    out = compact.cap(r, 1000)
+    assert len(json.dumps(out, separators=(",", ":"))) <= 1000
+    assert out["truncated"]["report.rows"] == 500 and out["report"]["a"] == 1
+
+
+def test_errors_and_other_tools_are_untouched():
+    err = {"status": "error", "reason": "bad_args", "detail": "x", "a": None}
+    assert compact.apply("scan", dict(err)) == err
+    other = {"status": "ok", "a": None}
+    assert compact.apply("trains", dict(other)) == other
+
+
+def test_compact_options_validated():
+    from autopilot.tools import ArgError
+    assert _compact_options("scan", {"detail": True, "limit": 5}) == (True, 5)
+    for bad in ({"detail": "yes"}, {"limit": 0}, {"limit": 201}, {"limit": "3"}):
+        with pytest.raises(ArgError):
+            _compact_options("scan", bad)
+    with pytest.raises(ArgError):
+        _compact_options("research", {"limit": 3})
+
+
+async def test_detail_and_limit_reach_the_tool_result(tools, fake_game, live_run):
+    r = await tools.call("scan", {"radius": 5, "limit": 2, "detail": True})
+    assert r["status"] == "ok"
+    r = await tools.call("research", {"detail": "x"})
+    assert r["reason"] == "bad_args"
+
+
+async def test_under_attack_notice_is_not_repeated_in_a_streak(tools, fake_game, live_run):
+    fake_game.game_events = [{"event": "attacked", "name": "stone-furnace", "tick": 5,
+                              "position": {"x": 1, "y": 1}, "cause": "small-biter"}]
+    r1 = await tools.call("observe_self")
+    r2 = await tools.call("observe_self")
+    if "under_attack" in r1:
+        assert "notice" in r1["under_attack"] and "notice" not in r2["under_attack"]
+
+
+# ------------------------------------------------------------------ notes and the handoff text
+
+def test_handoff_notice_asks_for_a_short_notebook():
+    from autopilot import launcher
+    assert "short" in launcher.HANDOFF_NOTICE and "3 KB" in launcher.HANDOFF_NOTICE

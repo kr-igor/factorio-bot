@@ -64,6 +64,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from autopilot import tiers
+
 TOOL_PREFIX = "mcp__factorio__"
 KEEP_TURNS = 6            # assistant turns (with their tool results) never trimmed
 TRIM_TARGET = 0.8         # trimmed down to this share of the budget
@@ -76,13 +78,7 @@ REPEAT_LIMIT = 3          # the same failure / the same call this often in the w
 # AUTOPILOT_LOCAL_TOOLS=core: the tools of walking, mining, crafting, building, research and
 # reading the factory; the rest (scripts, plan geometry, trains, robots, building settings,
 # equipment, wiki) are added by name.
-CORE_TOOLS = (
-    "observe_self", "where", "scan", "map", "goal", "data", "research", "set_research",
-    "production", "supply", "bottlenecks", "power", "area_status", "entity", "can_place",
-    "finished", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
-    "build_plan", "insert", "take", "configure", "pickup", "pickup_many", "service", "wait",
-    "continue_command", "cancel", "calc_rates", "plan_check", "plan_save", "plan_show",
-    "plan_list", "route", "notes_read", "notes_write", "decide", "lesson")
+CORE_TOOLS = tiers.CORE_TOOLS + tiers.ALWAYS_LISTED
 
 
 class ModelServerError(Exception):

@@ -44,7 +44,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import compact, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -82,6 +82,8 @@ NOTE_TOOLS = ("notes_read", "notes_write", "goal", "decide", "lesson")
 WIKI_TOOLS = ("wiki_search", "wiki")  # the official Factorio wiki (wiki.py); no game time
 WIKI_COUNT_FILE = "wiki_lookups.txt"  # in the run directory: lookups made so far in this run
 NOTES_KEEP_FRACTION = 0.4  # notes_write refuses to shrink a notebook below this (replace: true)
+NOTES_WARN_BYTES = 3000    # notes_write warns above this (the notebook is read in every session)
+NOTES_REFUSE_BYTES = 6000  # ...and refuses a write above this that is not smaller than the notebook
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
 DECIDE_TEXT_MAX = 500
 DECIDE_OPTIONS_MAX = 8
@@ -716,6 +718,8 @@ class FactorioServer(MCPServer):
             "rebuild_plan": self._rebuild_plan,
         }
         self._handlers.update(self._script_handlers())
+        self._handlers["tool_help"] = self._tool_help
+        self._attack_notice_sent = False  # the last result carried under_attack's notice
         self._snapshots = shaping.SnapshotStore()
         self._attacks = attacks.AttackLog()
         self._drops = drops.DropWatch()
@@ -723,7 +727,7 @@ class FactorioServer(MCPServer):
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._gamedata: GameData | None = None
         tools = []
-        for fn in _declarations(self) + _script_declarations(self):
+        for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
                 self._handlers.pop(fn.__name__, None)  # AUTOPILOT_WIKI_LOOKUPS=0: tools off
                 continue
@@ -731,7 +735,17 @@ class FactorioServer(MCPServer):
                                       structured_output=False)
             tool.parameters = slim_schema(tool.parameters)
             tools.append(tool)
+        for t in tools:  # compact results (compact.py): detail on every tool, limit on scan
+            if t.name in compact.COMPACT_TOOLS:
+                props = t.parameters.setdefault("properties", {})
+                props["detail"] = {"type": "boolean", "description": compact.DETAIL_HELP[t.name]}
+                if t.name == "scan":
+                    props["limit"] = {"type": "integer", "description": compact.LIMIT_HELP}
+        # two tiers (tiers.py): the full text stays here for tool_help and for usage in errors
         self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
+        self._full = {t.name: (t.description, t.parameters) for t in tools}
+        for t in tools:
+            t.description, t.parameters = tiers.listed(t.name, *self._full[t.name])
         super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
@@ -741,6 +755,17 @@ class FactorioServer(MCPServer):
         result = await self.dispatch(name, arguments)
         return CallToolResult(content=[TextContent(type="text", text=dumps(result))],
                               is_error=result.get("status") == "error")
+
+    def _usage(self, name: str) -> dict:
+        description, schema = self._full[name]
+        return {"description": description, "schema": schema}
+
+    async def _tool_help(self, args: dict) -> dict:
+        name = args.get("name")
+        if not isinstance(name, str) or name not in self._full:
+            raise ArgError("bad_args", f"name must be one of the tools: "
+                           f"{', '.join(sorted(self._full))}")
+        return tiers.full_help(name, *self._full[name])
 
     async def dispatch(self, name: str, arguments: Any) -> dict:
         """Validate, run, and record one tool call; returns the result dict."""
@@ -768,6 +793,9 @@ class FactorioServer(MCPServer):
                 _check_why(args)
                 self.game.display_why = why.strip()
                 self.thinking_since, self._thinking_sent = None, None
+            detail, limit = _compact_options(name, args)
+            if detail is not None or limit is not None:
+                args = {k: v for k, v in args.items() if k not in ("detail", "limit")}
             since_given = "since" in args
             if since_given:
                 args = {k: v for k, v in args.items() if k != "since"}
@@ -777,6 +805,7 @@ class FactorioServer(MCPServer):
                     result = self._snapshots.apply(
                         name, {**args, **({"since": arguments["since"]} if since_given else {})},
                         result)
+                result = compact.apply(name, result, bool(detail), limit)
             finally:
                 if name in ACTION_TOOLS:
                     self.game.display_why = None
@@ -787,6 +816,8 @@ class FactorioServer(MCPServer):
             result = self.guard.cap_result()
         except ArgError as e:
             result = error_result(e.reason, e.detail)
+            if e.reason == "bad_args" and name in self._full and tiers.tier_of(name) == "other":
+                result["usage"] = self._usage(name)
         except GameError as e:
             result = error_result(e.code, e.detail)
         except RconUnavailable as e:
@@ -796,7 +827,7 @@ class FactorioServer(MCPServer):
             result = error_result("internal_error", f"{type(e).__name__}: {e}")
         events = self.game.take_events()
         if events is not None:
-            result["game_events"] = events
+            result["game_events"] = compact.slim(events)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
         drop = await self._production_drop()
@@ -804,7 +835,12 @@ class FactorioServer(MCPServer):
             result = {"production_drop": drop, **result}
         under = self._attacks.summary(self.game.last_tick)
         if under is not None:  # the player's rule: attack notices first, over everything else
+            if self._attack_notice_sent:  # the notice's text only once per streak of results
+                under = {k: v for k, v in under.items() if k != "notice"}
+            self._attack_notice_sent = True
             result = {"under_attack": under, **result}
+        else:
+            self._attack_notice_sent = False
         notice = self.context_notice() if self.context_notice is not None else None
         if notice:
             result["context_handoff"] = notice
@@ -3428,6 +3464,14 @@ class FactorioServer(MCPServer):
         if not isinstance(replace, bool):
             raise ArgError("bad_args", f"replace must be true or false, got {replace!r}")
         old = len(self.run_record.notes_read().encode("utf-8"))
+        if size > NOTES_REFUSE_BYTES and size >= old:
+            raise ArgError("notes_too_long",
+                           f"the notebook is read at the start of every session and costs context "
+                           f"each time: {size} bytes is over the {NOTES_REFUSE_BYTES} limit; "
+                           "nothing was written. Summarise it: keep what is still true and needed "
+                           "(sites, components and their plan names, open problems, next steps), "
+                           "drop history and detail the tools can tell you again, and write it "
+                           "again.")
         if (not replace and old >= NOTES_SHRINK_FROM and size < old * NOTES_KEEP_FRACTION):
             raise ArgError("notes_shrink",
                            f"this write would shrink the notebook from {old} to {size} bytes "
@@ -3436,7 +3480,11 @@ class FactorioServer(MCPServer):
                            "problems and next steps: keep them, and drop only what is no longer "
                            "true. If you really mean to replace it, pass replace: true.")
         self.run_record.notes_write(text)
-        return {"status": "ok", "chars": len(text), "bytes": size}
+        out = {"status": "ok", "chars": len(text), "bytes": size}
+        if size > NOTES_WARN_BYTES:
+            out["warning"] = (f"the notebook is {size} bytes; it is read in every session, so "
+                              f"keep it under {NOTES_WARN_BYTES}: summarise, drop history")
+        return out
 
     async def _lesson(self, args: dict) -> dict:
         try:
@@ -3577,6 +3625,19 @@ def _lists_in(v: Any, path: str = "", depth: int = 0):
             yield from _lists_in(x, p, depth + 1)
 
 
+def _compact_options(name: str, args: dict) -> tuple[bool | None, int | None]:
+    """`detail` (a bool) and `limit` (an integer, scan only) of a compact tool's call."""
+    detail, limit = args.get("detail"), args.get("limit")
+    if name not in compact.COMPACT_TOOLS:
+        return None, None
+    if detail is not None and not isinstance(detail, bool):
+        raise ArgError("bad_args", f"detail must be true or false, got {detail!r}")
+    if limit is not None and (name != "scan" or not _is_int(limit) or not 1 <= limit <= 200):
+        raise ArgError("bad_args", "limit (scan only) must be an integer from 1 to 200: the "
+                       f"nearest entities listed per name, got {limit!r}")
+    return detail, limit
+
+
 def _trim(result: dict, limit: int) -> dict:
     """Shorten the biggest lists of a result from the end until its JSON fits `limit`;
     `trimmed` lists each shortened list's path and original length. The status and reason
@@ -3654,6 +3715,16 @@ Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
 Surface = Annotated[str | int | None, Field(
     description="Another surface of yours, seen in remote view: a surface name, a platform name "
                 "or a platform index (see surfaces). Default: the surface you are on.")]
+
+
+def _tool_help_declaration(server: FactorioServer) -> Callable:
+    async def tool_help(
+        name: Annotated[str, Field(description="A tool's name.")],
+    ) -> str:
+        """A tool's full description and parameter schema. Tools outside the core set are
+        listed with a one-line description and no parameters: call this before the first use."""
+        return dumps(await server.dispatch("tool_help", {"name": name}))
+    return tool_help
 
 
 def _declarations(server: FactorioServer) -> list[Callable]:
