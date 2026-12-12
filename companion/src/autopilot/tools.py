@@ -61,6 +61,7 @@ SERVER_NAME = "factorio"
 ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
                 "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
+                "wire", "set_circuit", "set_combinator",
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
                 "shoot", "attack_base", "use_item", "grid_insert", "grid_remove",
@@ -69,7 +70,7 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
-                     "supply", "bottlenecks", "efficiency", "network", "trains", "enemies", "rocket_silos",
+                     "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
@@ -300,6 +301,62 @@ def _unit_number(args: dict) -> int:
     if not _is_int(unit) or unit <= 0:
         raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
     return unit
+
+
+CIRCUIT_COMPARATORS = ("<", ">", "=", "==", "<=", ">=", "!=", "≠", "≤", "≥")
+ARITHMETIC_OPS = ("+", "-", "*", "/", "%", "^", "<<", ">>", "AND", "OR", "XOR")
+WIRE_COLORS = ("red", "green")
+WIRE_SIDES = ("input", "output")
+CIRCUIT_FLAGS = ("read_hand", "set_filters", "set_stack_size", "read_contents", "read_resources",
+                 "set_recipe", "read_ingredients", "read_working", "read_stopped_train",
+                 "send_to_train", "read_from_train", "read_trains_count", "set_trains_limit",
+                 "set_priority", "connect_to_logistic_network")
+CIRCUIT_ENUMS = {"hand_mode": ("hold", "pulse"),
+                 "read_mode": ("pulse", "hold", "entire_belt_hold"),
+                 "resource_mode": ("this_miner", "entire_patch")}
+MAX_CIRCUIT_ITEMS = 20
+
+
+SIGNAL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def _signal(v: Any, where: str) -> Any:
+    """A signal: a name ("iron-plate", "signal-A") or {name, type}."""
+    if isinstance(v, str) and SIGNAL_NAME_RE.match(v):
+        return v
+    if (isinstance(v, dict) and set(v) <= {"name", "type"} and isinstance(v.get("name"), str)
+            and SIGNAL_NAME_RE.match(v["name"]) and v.get("type", "item") in (
+                "item", "fluid", "virtual")):
+        return dict(v)
+    raise ArgError("bad_args", f"{where} must be a signal name like \"iron-plate\" or "
+                   f"\"signal-A\", or {{name, type: item | fluid | virtual}}, got {v!r}")
+
+
+def _circuit_condition(v: Any, where: str) -> dict:
+    """{signal, comparator, constant | second_signal}."""
+    if not isinstance(v, dict) or not set(v) <= {"signal", "comparator", "constant",
+                                                 "second_signal", "join"}:
+        raise ArgError("bad_args", f"{where} must be {{signal, comparator, constant | "
+                       f"second_signal}}, got {v!r}")
+    if v.get("comparator") not in CIRCUIT_COMPARATORS:
+        raise ArgError("bad_args", f"{where}: comparator must be one of < > = <= >= !=, got "
+                       f"{v.get('comparator')!r}")
+    out: dict[str, Any] = {"signal": _signal(v.get("signal"), f"{where} signal"),
+                           "comparator": v["comparator"]}
+    if _given(v, "second_signal") == _given(v, "constant"):
+        raise ArgError("bad_args", f"{where}: give constant or second_signal (one of them)")
+    if _given(v, "second_signal"):
+        out["second_signal"] = _signal(v["second_signal"], f"{where} second_signal")
+    else:
+        if not _is_int(v["constant"]) or abs(v["constant"]) > 2147483647:
+            raise ArgError("bad_args", f"{where}: constant must be an integer, got "
+                           f"{v['constant']!r}")
+        out["constant"] = v["constant"]
+    if _given(v, "join"):
+        if v["join"] not in ("and", "or"):
+            raise ArgError("bad_args", f"{where}: join must be and or or")
+        out["join"] = v["join"]
+    return out
 
 
 def _position(args: dict, key: str) -> dict[str, float]:
@@ -620,7 +677,9 @@ class FactorioServer(MCPServer):
             "equip": self._equip, "unequip": self._unequip,
             "set_filters": self._set_filters, "set_splitter": self._set_splitter,
             "set_requests": self._set_requests, "insert_modules": self._insert_modules,
-            "remove_modules": self._remove_modules,
+            "remove_modules": self._remove_modules, "wire": self._wire,
+            "set_circuit": self._set_circuit, "set_combinator": self._set_combinator,
+            "circuit": self._circuit,
             "set_train_stop": self._set_train_stop, "set_schedule": self._set_schedule,
             "trains": self._trains, "enemies": self._enemies,
             "shoot": self._shoot, "attack_base": self._attack_base, "use_item": self._use_item,
@@ -1181,6 +1240,113 @@ class FactorioServer(MCPServer):
                            "(\"\" clears the filter)")
         return self._action_result(await self.game.run_command(
             protocol.SET_SPLITTER, game_args, **self._wait_kwargs()))
+
+    async def _wire(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        for k in ("from", "to"):
+            v = args.get(k)
+            if not _is_int(v) or v <= 0:
+                raise ArgError("bad_args", f"{k} must be a building's unit_number, got {v!r}")
+            game_args[k] = v
+        if args.get("color") not in WIRE_COLORS:
+            raise ArgError("bad_args", f"color must be red or green, got {args.get('color')!r}")
+        game_args["color"] = args["color"]
+        if _given(args, "connect"):
+            if not isinstance(args["connect"], bool):
+                raise ArgError("bad_args", "connect must be true (draw) or false (cut)")
+            game_args["connect"] = args["connect"]
+        for k in ("from_side", "to_side"):
+            if _given(args, k):
+                if args[k] not in WIRE_SIDES:
+                    raise ArgError("bad_args", f"{k} must be input or output, got {args[k]!r}")
+                game_args[k] = args[k]
+        return self._action_result(await self.game.run_command(
+            protocol.WIRE, game_args, **self._wait_kwargs()))
+
+    async def _set_circuit(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        for k in ("enable_condition", "logistic_condition"):
+            if _given(args, k):
+                if k == "enable_condition" and args[k] is False:
+                    game_args[k] = False
+                else:
+                    game_args[k] = _circuit_condition(args[k], k)
+        for k in CIRCUIT_FLAGS:
+            if _given(args, k):
+                if not isinstance(args[k], bool):
+                    raise ArgError("bad_args", f"{k} must be true or false")
+                game_args[k] = args[k]
+        for k, values in CIRCUIT_ENUMS.items():
+            if _given(args, k):
+                if args[k] not in values:
+                    raise ArgError("bad_args", f"{k} must be one of {', '.join(values)}, got "
+                                   f"{args[k]!r}")
+                game_args[k] = args[k]
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give enable_condition and / or a setting such as "
+                           "read_contents or read_hand")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_CIRCUIT, game_args, **self._wait_kwargs()))
+
+    async def _set_combinator(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        if _given(args, "signals"):
+            sigs = args["signals"]
+            if not isinstance(sigs, list) or len(sigs) > MAX_CIRCUIT_ITEMS:
+                raise ArgError("bad_args", f"signals must be a list of 0 to {MAX_CIRCUIT_ITEMS} "
+                               "{signal, count} ([] clears them)")
+            out = []
+            for sg in sigs:
+                if not isinstance(sg, dict) or not _is_int(sg.get("count")):
+                    raise ArgError("bad_args", f"each signal is {{signal, count (integer)}}, "
+                                   f"got {sg!r}")
+                out.append({"signal": _signal(sg.get("signal"), "a signal"),
+                            "count": sg["count"]})
+            game_args["signals"] = out
+        if _given(args, "enabled"):
+            if not isinstance(args["enabled"], bool):
+                raise ArgError("bad_args", "enabled must be true or false")
+            game_args["enabled"] = args["enabled"]
+        if _given(args, "op"):
+            if args["op"] not in ARITHMETIC_OPS:
+                raise ArgError("bad_args", f"op must be one of {' '.join(ARITHMETIC_OPS)}")
+            game_args["op"] = args["op"]
+        for k in ("first", "second"):
+            if _given(args, k):
+                v = args[k]
+                game_args[k] = v if _is_int(v) else _signal(v, k)
+        if _given(args, "output"):
+            game_args["output"] = _signal(args["output"], "output")
+        if _given(args, "conditions"):
+            conds = args["conditions"]
+            if not isinstance(conds, list) or not 1 <= len(conds) <= 8:
+                raise ArgError("bad_args", "conditions must be a list of 1 to 8 {signal, "
+                               "comparator, constant | second_signal}")
+            game_args["conditions"] = [_circuit_condition(c, "a condition") for c in conds]
+        if _given(args, "outputs"):
+            outs = args["outputs"]
+            if not isinstance(outs, list) or not 1 <= len(outs) <= 8:
+                raise ArgError("bad_args", "outputs must be a list of 1 to 8 {signal, count?}")
+            clean = []
+            for o in outs:
+                if not isinstance(o, dict) or not set(o) <= {"signal", "count"}:
+                    raise ArgError("bad_args", f"each output is {{signal, count?}}, got {o!r}")
+                item: dict[str, Any] = {"signal": _signal(o.get("signal"), "an output signal")}
+                if _given(o, "count"):
+                    if o["count"] != "input" and not _is_int(o["count"]):
+                        raise ArgError("bad_args", "output count must be \"input\" or an "
+                                       "integer")
+                    item["count"] = o["count"]
+                clean.append(item)
+            game_args["outputs"] = clean
+        if len(game_args) == 1:
+            raise ArgError("bad_args", "give signals (constant combinator), first / op / second "
+                           "/ output (arithmetic) or conditions / outputs (decider)")
+        return self._action_result(await self.game.run_command(
+            protocol.SET_COMBINATOR, game_args, **self._wait_kwargs()))
+
+    async def _circuit(self, args: dict) -> dict:
+        return self._ok(await self.game.circuit({"unit_number": _unit_number(args)}))
 
     async def _set_requests(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -3977,6 +4143,108 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("set_splitter", {k: v for k, v in args.items()
                                                             if v is not None}))
 
+    async def wire(
+        from_: Annotated[int, Field(alias="from",
+                                    description="unit_number of the first building.")],
+        to: Annotated[int, Field(description="unit_number of the second building.")],
+        color: Annotated[str, Field(description="red or green.")],
+        why: Why,
+        connect: Annotated[bool | None, Field(
+            description="true (default) draws the wire, false cuts it.")] = None,
+        from_side: Annotated[str | None, Field(
+            description="Combinators only: input or output connector of `from`.")] = None,
+        to_side: Annotated[str | None, Field(
+            description="Combinators only: input or output connector of `to`.")] = None,
+    ) -> str:
+        """Draw or cut a red or green circuit wire between two buildings by hand: instant, both within reach (10 tiles to the edge) and within the wire's own reach (the game's rule: a pole's wire is longer than a lamp's or an inserter's). Wires cost nothing. A combinator has two connectors: give from_side / to_side. finished: report {from, to, color, connected, changed, circuit {from, to: wires}}. blocked (nothing changed): out_of_reach, wire_too_far, not_connected (cutting), wire_refused."""
+        args = {"from": from_, "to": to, "color": color, "connect": connect,
+                "from_side": from_side, "to_side": to_side, "why": why}
+        return dumps(await server.dispatch("wire", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
+    async def set_circuit(
+        unit_number: Annotated[int, Field(description="The building's unit_number.")],
+        why: Why,
+        enable_condition: Annotated[dict | bool | None, Field(
+            description="{signal, comparator (< > = <= >= !=), constant | second_signal}: the "
+                        "building works only while it holds; false turns circuit control off. A "
+                        "signal is a name (\"iron-plate\", \"crude-oil\", \"signal-A\") or "
+                        "{name, type}.")] = None,
+        logistic_condition: Annotated[dict | None, Field(
+            description="Same shape; with connect_to_logistic_network.")] = None,
+        read_hand: Annotated[bool | None, Field(description="Inserter: read the hand.")] = None,
+        hand_mode: Annotated[str | None, Field(description="Inserter: hold or pulse.")] = None,
+        read_contents: Annotated[bool | None, Field(
+            description="Belt, assembler, furnace, chest: put the contents on the wire.")] = None,
+        read_mode: Annotated[str | None, Field(
+            description="Belt: pulse, hold or entire_belt_hold.")] = None,
+        read_resources: Annotated[bool | None, Field(description="Mining drill.")] = None,
+        resource_mode: Annotated[str | None, Field(
+            description="Mining drill: this_miner or entire_patch.")] = None,
+        set_filters: Annotated[bool | None, Field(
+            description="Inserter: filters come from the circuit.")] = None,
+        set_stack_size: Annotated[bool | None, Field(description="Inserter.")] = None,
+        set_recipe: Annotated[bool | None, Field(description="Assembler.")] = None,
+        read_ingredients: Annotated[bool | None, Field(description="Assembler, furnace.")] = None,
+        read_working: Annotated[bool | None, Field(description="Assembler, furnace.")] = None,
+        read_stopped_train: Annotated[bool | None, Field(description="Train stop.")] = None,
+        send_to_train: Annotated[bool | None, Field(description="Train stop.")] = None,
+        read_from_train: Annotated[bool | None, Field(description="Train stop.")] = None,
+        read_trains_count: Annotated[bool | None, Field(description="Train stop.")] = None,
+        set_trains_limit: Annotated[bool | None, Field(description="Train stop.")] = None,
+        set_priority: Annotated[bool | None, Field(description="Train stop.")] = None,
+        connect_to_logistic_network: Annotated[bool | None, Field(
+            description="Inserter, belt, ...: enable by the logistic network's condition.")] = None,
+    ) -> str:
+        """Set what a building's circuit window sets (inserter, belt, pump, offshore pump, drill, assembler, furnace, train stop, lamp, power switch): an enable condition and what it puts on the wire; instant, within reach. Chests need no setting (they put their contents on the wire when wired). finished: report.circuit {control, wires, networks}. blocked: out_of_reach. bad_args: an unknown signal, a setting the building lacks. Combinators: set_combinator."""
+        args = {"unit_number": unit_number, "enable_condition": enable_condition,
+                "logistic_condition": logistic_condition, "read_hand": read_hand,
+                "hand_mode": hand_mode, "read_contents": read_contents, "read_mode": read_mode,
+                "read_resources": read_resources, "resource_mode": resource_mode,
+                "set_filters": set_filters, "set_stack_size": set_stack_size,
+                "set_recipe": set_recipe, "read_ingredients": read_ingredients,
+                "read_working": read_working, "read_stopped_train": read_stopped_train,
+                "send_to_train": send_to_train, "read_from_train": read_from_train,
+                "read_trains_count": read_trains_count, "set_trains_limit": set_trains_limit,
+                "set_priority": set_priority,
+                "connect_to_logistic_network": connect_to_logistic_network, "why": why}
+        return dumps(await server.dispatch("set_circuit", {k: v for k, v in args.items()
+                                                           if v is not None}))
+
+    async def set_combinator(
+        unit_number: Annotated[int, Field(description="The combinator's unit_number.")],
+        why: Why,
+        signals: Annotated[list[dict] | None, Field(
+            description="Constant combinator: [{signal, count}], replacing its signals.")] = None,
+        enabled: Annotated[bool | None, Field(description="Constant combinator on / off.")] = None,
+        first: Annotated[str | int | dict | None, Field(
+            description="Arithmetic: a signal or an integer.")] = None,
+        op: Annotated[str | None, Field(
+            description="Arithmetic: + - * / % ^ << >> AND OR XOR.")] = None,
+        second: Annotated[str | int | dict | None, Field(
+            description="Arithmetic: a signal or an integer.")] = None,
+        output: Annotated[str | dict | None, Field(
+            description="Arithmetic: the output signal.")] = None,
+        conditions: Annotated[list[dict] | None, Field(
+            description="Decider: [{signal, comparator, constant | second_signal, join? "
+                        "(and | or, to the previous)}].")] = None,
+        outputs: Annotated[list[dict] | None, Field(
+            description="Decider: [{signal, count? (\"input\" (default) copies the input "
+                        "count, or an integer)}] sent while the conditions hold.")] = None,
+    ) -> str:
+        """Set a combinator as in its window: a constant combinator's signals, an arithmetic combinator's first op second -> output, a decider combinator's conditions and outputs; instant, within reach. Signals are names (\"iron-plate\", \"signal-A\", \"signal-everything\") or {name, type}. finished: report.circuit. blocked: out_of_reach. bad_args: an unknown signal or a missing part."""
+        args = {"unit_number": unit_number, "signals": signals, "enabled": enabled,
+                "first": first, "op": op, "second": second, "output": output,
+                "conditions": conditions, "outputs": outputs, "why": why}
+        return dumps(await server.dispatch("set_combinator", {k: v for k, v in args.items()
+                                                              if v is not None}))
+
+    async def circuit(
+        unit_number: Annotated[int, Field(description="The building's unit_number.")],
+    ) -> str:
+        """What a player sees hovering over a building on the circuit network; no game time passes. control (its circuit settings: enable_condition, read flags, a combinator's parameters or constant signals), wires [{connector, to [{unit_number, name, connector}]}], networks {connector: {network_id, signals [{signal, type, count}]}} (the signals now on its red and green wires), disabled_by_control (true while its condition holds it off)."""
+        return dumps(await server.dispatch("circuit", {"unit_number": unit_number}))
+
     async def set_requests(
         unit_number: Annotated[int, Field(description="The requester or buffer chest's "
                                                       "unit_number.")],
@@ -5155,6 +5423,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             pickup, pickup_many,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
+            wire, set_circuit, set_combinator, circuit,
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,

@@ -59,7 +59,7 @@ TEST_QUIET_S = 0.005
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many",
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
-         "set_requests", "insert_modules", "remove_modules", "place_ghost", "deconstruct_mark",
+         "set_requests", "insert_modules", "remove_modules", "wire", "set_circuit", "set_combinator", "place_ghost", "deconstruct_mark",
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
          "attack_base", "use_item", "grid_insert", "grid_remove", "rocket_silo",
          "platform_create", "platform_schedule", "platform_requests", "landing_pad_requests",
@@ -166,6 +166,9 @@ class FakeGame:
         self.supply_reply: dict = {"items": []}
         self.bottlenecks_reply: dict = {"entries": []}
         # ap_network: a canned reply (tests set it), network_calls the args
+        self.circuit_reply: dict = {"entity": {"name": "inserter", "unit_number": 103},
+                                    "control": {}, "wires": [], "networks": {}}
+        self.circuit_calls: list[dict] = []
         self.network_reply: dict = {"networks": {}, "pending": {
             "ghosts": 0, "by_name": {}, "deconstruct": 0, "deconstruct_by_name": {}},
             "blocked": {"examined": 0}}
@@ -1117,6 +1120,11 @@ class FakeGame:
         self._require_run()
         self.supply_calls.append(dict(args))
         return {**json.loads(json.dumps(self.supply_reply)), "tick": self.tick}
+
+    def _cmd_circuit(self, args: dict) -> dict:
+        self._require_run()
+        self.circuit_calls.append(dict(args))
+        return {**json.loads(json.dumps(self.circuit_reply)), "tick": self.tick}
 
     def _cmd_network(self, args: dict) -> dict:
         self._require_run()

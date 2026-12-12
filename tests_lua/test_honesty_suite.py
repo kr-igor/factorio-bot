@@ -884,7 +884,7 @@ AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_e
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains",
                "ap_enemies", "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
                "ap_goal", "ap_model", "ap_world_context", "ap_can_place", "ap_ore_tiles",
-               "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network",
+               "ap_perf", "ap_supply", "ap_bottlenecks", "ap_efficiency", "ap_network", "ap_circuit",
                "ap_rocket_silos", "ap_platforms", "ap_landing_pad", "ap_surfaces"}
 
 # arguments that would change something if the command ran
@@ -966,6 +966,7 @@ CALLS = [
     r"\bset_passenger\b", r"\bset_infinity_\w+", r"\bconnect_neighbour\b",
     r"\bset_vehicle\w*", r"\bcreate_character\b", r"\bset_controller\b",
     r"\bserver_save\b", r"\bauto_save\b",
+    r"\bconnect_to\b", r"\bdisconnect_from\b", r"\bdisconnect_all\b",
     r"\badd_section\b", r"\bclear_slot\b", r"\bset_slot\b",
     r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b",
     r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b",
@@ -983,7 +984,8 @@ FIELDS = [
     r"mining_progress|character_\w+|manual_\w+)\s*=(?!=)",
     r"\bstack\.count\s*=(?!=)",
     r"(?<!out)\.(?:inserter_filter_mode|storage_filter|splitter_filter|splitter_input_priority|"
-    r"splitter_output_priority|request_from_buffers|trains_limit)\s*=(?!=)",
+    r"splitter_output_priority|request_from_buffers|trains_limit|circuit_\w+|logistic_condition|"
+    r"connect_to_logistic_network|parameters)\s*=(?!=)",
 ]
 WORLD = re.compile("|".join(CALLS + FIELDS))
 MARKER = re.compile(r"--.*\baudit:\s*([0-9A-Z][0-9A-Z ,]*)")
@@ -1049,7 +1051,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 26)} | {"G", "P", "R"}
+    assert set(items) == {str(i) for i in range(1, 27)} | {"G", "P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():
