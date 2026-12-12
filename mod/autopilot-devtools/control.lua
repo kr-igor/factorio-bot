@@ -369,12 +369,17 @@ handlers.dev_find = function(args)
           detail = "what must be trees, water, open, shore_line, ore_area or clear_area"}
 end
 
--- {name, positions = [{x, y}, ...]}: create obstacle entities (force player). Returns unit_numbers.
+-- {name, positions = [{x, y}, ...], power_production? (an electric-energy-interface: J per tick)}:
+-- create obstacle entities (force player). Returns unit_numbers.
 handlers.dev_place = function(args)
   local s = game.surfaces["nauvis"]
   local placed = {}
   for _, q in ipairs(args.positions or {}) do
     local e = s.create_entity{name = args.name, position = {x = q.x, y = q.y}, force = "player"}
+    if e and args.power_production and e.name == "electric-energy-interface" then
+      e.power_production = args.power_production  -- script power for a test rig
+      e.power_usage = 0
+    end
     if e then placed[#placed + 1] = e.unit_number end
   end
   return {unit_numbers = placed}

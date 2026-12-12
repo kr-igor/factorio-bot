@@ -38,6 +38,8 @@ runner.register("equip", equip)
 runner.register("unequip", equip.unequip)
 runner.register("configure", require("scripts.actions.configure"))
 for kind, act in pairs(require("scripts.actions.settings").actions) do runner.register(kind, act) end
+local circuit_actions = require("scripts.actions.circuit")
+for kind, act in pairs(circuit_actions.actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.trains").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.grid").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.combat").actions) do runner.register(kind, act) end
@@ -475,6 +477,22 @@ bridge.register("ap_entity", function(args)
                 " tiles from you: walk closer to inspect it")
   end
   return observe.entity(character, e)
+end)
+
+-- {unit_number}: a building's circuit settings, its wires and the signals on its networks (what a
+-- player sees hovering over it), within the same sight as ap_entity. Reads only.
+bridge.register("ap_circuit", function(args)
+  local character = observed_character()
+  if args.unit_number == nil then bridge.fail("bad_args", "unit_number is required") end
+  local e, why = targets.find({character = character}, {unit_number = args.unit_number})
+  if e ~= nil and (not honesty.visible(character.force, character.surface, e)
+                   or e.surface ~= character.surface
+                   or geom.distance(character.position, e.position) > observe.MAX_RADIUS) then
+    e, why = nil, "no entity with unit_number " .. args.unit_number .. " within "
+                  .. observe.MAX_RADIUS .. " tiles of you"
+  end
+  if e == nil then bridge.fail("bad_args", why) end
+  return circuit_actions.read(e)
 end)
 
 -- {recipe | item | entity | technology}: what a player reads about a prototype in the game

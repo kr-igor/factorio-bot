@@ -45,7 +45,7 @@ OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARC
                           protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
                           protocol.ROCKET_SILOS, protocol.PLATFORMS, protocol.LANDING_PAD,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE,
-                          protocol.NETWORK))
+                          protocol.NETWORK, protocol.CIRCUIT))
 
 
 class GameClient:
@@ -452,6 +452,25 @@ class GameClient:
         """ap_can_place {name, direction?, positions}: the game's manual placement check at
         each position (placeable, refused, counts)."""
         return _lists(await self._call(protocol.CAN_PLACE, args), "placeable", "refused")
+
+    async def circuit(self, args: dict) -> dict:
+        """ap_circuit {unit_number}: a building's circuit settings, wires and network signals."""
+        reply = self._lists_circuit(await self._call(protocol.CIRCUIT, args))
+        return reply
+
+    @staticmethod
+    def _lists_circuit(reply: dict) -> dict:
+        _lists(reply, "wires")
+        for w in reply.get("wires") or []:
+            _lists(w, "to")
+        nets = reply.get("networks")
+        if isinstance(nets, dict):
+            for n in nets.values():
+                _lists(n, "signals")
+        ctl = reply.get("control")
+        if isinstance(ctl, dict):
+            _lists(ctl, "signals")
+        return reply
 
     async def network(self, args: dict) -> dict:
         """ap_network {x?, y?, radius?}: the force's logistic networks (near a point, else all)

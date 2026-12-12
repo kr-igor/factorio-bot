@@ -189,6 +189,18 @@
 --     module inventory and `give_items` into main (refused first when it does not fit). Nothing
 --     is created, lost or spilled: main + module slots stay equal (tests). Reads
 --     (settings.read, shown by ap_entity) write nothing.
+-- 26. actions/circuit.lua (wire, set_circuit, set_combinator): the wires a player draws by hand and
+--     the clicks of a building's circuit window, all at once in the command's start (instant, as
+--     clicks are), on buildings of the character's force within reach_entity (both ends of a wire).
+--     Wires: `connector.connect_to(other, true, defines.wire_origin.player)` only when the game's
+--     own `can_wire_reach` says the wire reaches (the same limit as a pole's wire), and
+--     `disconnect_from` of a player's wire; a red / green wire is a free spawnable of the cursor
+--     in 2.x (never in an inventory), so no item is taken. Settings: `get_or_create_control_behavior`
+--     (what opening the window does) and its `circuit_condition`, `logistic_condition`,
+--     `circuit_enable_disable`, `connect_to_logistic_network`, read / set flags, `parameters` of
+--     a combinator, a constant combinator's section (`add_section`, `set_slot`, `clear_slot`,
+--     `enabled`). Nothing is set out of reach; no item is involved. Reads (circuit.read, shown by
+--     ap_circuit) write nothing.
 --  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
 --     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
 --     orders a player gives with the cursor and the planner, from anywhere the force's map is
