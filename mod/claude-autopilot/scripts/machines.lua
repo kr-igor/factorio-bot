@@ -23,6 +23,7 @@
 
 local observe = require("scripts.observe")
 local sweep = require("scripts.sweep")
+local underused = require("scripts.underused")
 
 local machines = {}
 
@@ -38,6 +39,7 @@ machines.REMIND_TICKS = 18000    -- five game minutes
 machines.MAX_GROUPS = 6
 machines.MAX_NETS = 20          -- power_short events per sweep (every network is checked)
 machines.CELL = 32
+local UNDER_TYPES = {["assembling-machine"] = true, furnace = true, ["mining-drill"] = true, lab = true}
 
 local function try(f)
   local ok, v = pcall(f)
@@ -169,13 +171,14 @@ function machines.tick(d, force, surface, push)
     st = {units = {}, lasts = {}, reported = {}, power = {}}
     d.machines = st
   end
+  st.under = st.under or underused.new_state()
   local cur
   if not sweep.active(st, surface) then
     local last = st.lasts[sweep.index(surface)]
     if last ~= nil and tick - last < machines.CHECK_TICKS then return end
     st.lasts[sweep.index(surface)] = tick
     cur = sweep.cursor(d, st, surface, tick)
-    cur.scratch = {no = sweep.stamp(st), nets = {},
+    cur.scratch = {no = sweep.stamp(st), nets = {}, uacc = underused.new_acc(),
                    acc = {groups = {}, order = {}, total = 0, oldest = 0}}
   else
     cur = st.cursors[sweep.index(surface)]
@@ -193,6 +196,9 @@ function machines.tick(d, force, surface, push)
         if id ~= nil and sc.nets[id] == nil then sc.nets[id] = e end
       elseif n ~= nil then
         local reason = observe.status_name(try(function() return e.status end))
+        if UNDER_TYPES[e.type] then
+          underused.visit(st.under, sc.uacc, e, reason, tick, sc.no, sweep.index(surface))
+        end
         local u = st.units[n]
         if reason == nil or not machines.REASONS[reason] then
           st.units[n] = nil
@@ -211,7 +217,9 @@ function machines.tick(d, force, surface, push)
   if not done then return end
   sweep.prune(st.units, sc.no, sweep.index(surface))
   st.sweep_ticks = ticks
+  sweep.prune(st.under.units, sc.no, sweep.index(surface))
   report_machines(st, tick, push, sc.acc)
+  underused.report(st.under, tick, push, sc.uacc, ticks)
   report_power(st, tick, push, sc.nets)
 end
 

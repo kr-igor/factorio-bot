@@ -100,6 +100,10 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
 - `machines_down`: machines (crafting, furnaces, drills, labs, inserters, pumps, boilers,
   generators) stuck 2 minutes or more in `no_fuel`, `no_power`, `low_power`,
   `no_minable_resources` or `low_input_fluid`, by reason and name; repeated every 5 minutes.
+- `machines_underused`: groups of crafting machines, drills or labs working under 60% of the
+  time over 5 to 10 minutes: count, `working_pct`, the main idle state (`output_full`: more is
+  made than taken away; `no_ingredients`: inputs arrive slower than used, with the
+  `missing_item`) and places; repeated every 10 minutes.
 - `power_short`: a network that got less power than it asked for for a minute.
 - `defences_low`: turrets empty or under a quarter full for two checks, by place.
 - `construction_stalled`: ghosts waiting 3 minutes or more with the same reason (`no_coverage`:

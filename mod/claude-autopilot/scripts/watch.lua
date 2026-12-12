@@ -32,6 +32,11 @@
 --                          low_input_fluid for 2 minutes or more, grouped by reason and name
 --                          (machines.lua): {count, oldest_minutes, groups = [{reason, name, count,
 --                          oldest_minutes, places, example}]}; reminded every 5 minutes.
+--   machines_underused    groups of assembling machines, furnaces, drills and labs working under 60% of
+--                          the samples of the last 5-10 minutes (underused.lua, fed by machines.lua's
+--                          sweep): {working_pct, window_minutes, groups = [{name, recipe?|resource?,
+--                          count, working_pct, idle_state, idle_pct, missing_item?, product?, places,
+--                          hint}]}; reminded every 10 minutes.
 --   power_short           an electric network whose consumers got less than they asked for for a
 --                          minute (machines.lua): {network, satisfaction, demand_w,
 --                          production_max_w, minutes, position}.
