@@ -97,6 +97,12 @@ def test_verdict():
                                                              "gave_up": False}
     assert launcher.verdict("GIVING UP: no trees")["gave_up"]
     assert launcher.verdict(None) == {"objective_complete": False, "gave_up": False}
+    neither = {"objective_complete": False, "gave_up": False}
+    assert launcher.verdict("I'm pausing until the tools come back. This is not an "
+                            "`OBJECTIVE COMPLETE` or a `GIVING UP`.") == neither
+    assert launcher.verdict("No OBJECTIVE COMPLETE yet; I won't say GIVING UP either.") == neither
+    assert launcher.verdict("Not done yesterday. **OBJECTIVE COMPLETE**: 5/s each.")[
+        "objective_complete"]
 
 
 async def test_claude_version_from_fake(tmp_path):

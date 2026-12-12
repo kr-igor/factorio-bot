@@ -31,6 +31,7 @@ adds it to every session), so it is never logged.
 """
 from __future__ import annotations
 
+import re
 import asyncio
 import hashlib
 import json
@@ -230,9 +231,24 @@ def prompt_tools_sha256(system_prompt: str, tool_defs: list[dict]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+_NEGATION = re.compile(r"\b(not|no|neither|nor|never|without)\b|n't\b", re.I)
+
+
+def _said(text: str, token: str) -> bool:
+    """`token` is said as the verdict: some occurrence whose sentence, before it, holds no
+    negation. "This is not an OBJECTIVE COMPLETE or a GIVING UP" is neither (a live game ended
+    on that sentence, taken as both)."""
+    for m in re.finditer(re.escape(token), text):
+        before = re.split(r"[.!?\n]", text[:m.start()])[-1]
+        if not _NEGATION.search(before):
+            return True
+    return False
+
+
 def verdict(text: str | None) -> dict:
     text = text or ""
-    return {"objective_complete": OBJECTIVE_COMPLETE in text, "gave_up": GIVING_UP in text}
+    return {"objective_complete": _said(text, OBJECTIVE_COMPLETE),
+            "gave_up": _said(text, GIVING_UP)}
 
 
 # ------------------------------------------------------------------ argv and env
