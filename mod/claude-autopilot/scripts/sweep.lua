@@ -30,7 +30,7 @@
 
 local sweep = {}
 
-sweep.FIND_BUDGET = 1.5   -- credit per tick: an empty chunk costs 1, a chunk with entities 3
+sweep.FIND_BUDGET = 1.5  -- credit per tick: an empty chunk costs 0.5, a chunk with entities 3
 sweep.MAX_CREDIT = 3
 
 local CHUNK = 32
@@ -94,7 +94,7 @@ function sweep.next(st, surface, cur, find, per_tick, tick)
     elseif cur.credit <= 0 then
       break
     else
-      cur.credit = cur.credit - 1
+      cur.credit = cur.credit - 0.5
       local ok, list
       if n_chunks == 0 then
         cur.whole = true
@@ -115,7 +115,7 @@ function sweep.next(st, surface, cur, find, per_tick, tick)
         end
       end
       cur.cur, cur.i = (ok and list) or {}, 1
-      if #cur.cur > 0 then cur.credit = cur.credit - 2 end
+      if #cur.cur > 0 then cur.credit = cur.credit - 2.5 end
     end
   end
   local exhausted = (cur.cur == nil or cur.i > #cur.cur) and

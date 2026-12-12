@@ -82,18 +82,23 @@ end
 
 local function report_machines(st, tick, push, acc)
   local order, total, oldest = acc.order, acc.total, acc.oldest
-  if total == 0 then st.reported, st.reported_tick = {}, nil; return end
+  if total == 0 then st.reported, st.reported_tick, st.last_counts = {}, nil, {}; return end
   table.sort(order, function(a, b)
     if a.count ~= b.count then return a.count > b.count end
     return key_of(a) < key_of(b)
   end)
-  local fresh, now = false, {}
+  -- A group is news once its count is the same as at the previous sweep: machines reach the
+  -- threshold at different visits of a long sweep, so a count still growing is not settled yet.
+  local fresh, now, counts = false, {}, {}
+  local last = st.last_counts or {}
   for _, g in ipairs(order) do
     local k = key_of(g)
     now[k] = true
+    counts[k] = g.count
     local prev = st.reported[k]
-    if prev == nil or g.count >= 2 * prev then fresh = true end
+    if last[k] == g.count and (prev == nil or g.count >= 2 * prev) then fresh = true end
   end
+  st.last_counts = counts
   for k in pairs(st.reported) do
     if not now[k] then st.reported[k] = nil end
   end

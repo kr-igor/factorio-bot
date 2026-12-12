@@ -66,7 +66,7 @@ def test_alerts_and_reads_on_other_surfaces(h):
     start_run(h)
     take_events(h)
     h.rcon("ap_perf", {"reset": True})
-    wait_ticks(h, "w1", 1900)                                   # defences checks, 600 ticks apart
+    wait_ticks(h, "w1", 5000)                                   # defences checks, 600 ticks apart
     from autopilot.perf import mod_perf
     perf = mod_perf(h.rcon("ap_perf", {}))
     print("perf per tick (ms):", {k: v for k, v in perf["per_tick_ms"].items()
