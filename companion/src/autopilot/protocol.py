@@ -44,13 +44,14 @@ WORLD_CONTEXT = "world_context"  # plan_check's world context: the force's belts
 CAN_PLACE = "can_place"  # the game's manual placement check at many positions
 ORE_TILES = "ore_tiles"  # one resource's tiles in an area, as run-length rows
 SURFACES = "surfaces"  # the surfaces the force has buildings on
+BELT_LINE = "belt_line"  # the belt line through one belt, as facts
 CIRCUIT = "circuit"  # a building's circuit settings, wires and signals
 NETWORK = "network"  # logistic networks, robots, what waits for them and what blocks it
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
             RESEARCH, ENTITY, DATA, PRODUCTION, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
             SUPPLY, BOTTLENECKS, TRAINS, ENEMIES, ROCKET_SILOS, PLATFORMS, LANDING_PAD,
             SAVE, SPEED, DUMP, MAP, GOAL, MODEL, WORLD_CONTEXT, CAN_PLACE, ORE_TILES, NETWORK,
-            CIRCUIT,
+            CIRCUIT, BELT_LINE,
             SURFACES)
 # ap_save names: the mod refuses any other (never one of the player's own saves).
 SAVE_PREFIX = "autopilot-"

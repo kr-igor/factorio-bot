@@ -45,7 +45,7 @@ OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARC
                           protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
                           protocol.ROCKET_SILOS, protocol.PLATFORMS, protocol.LANDING_PAD,
                           protocol.ORE_TILES, protocol.WORLD_CONTEXT, protocol.CAN_PLACE,
-                          protocol.NETWORK, protocol.CIRCUIT))
+                          protocol.NETWORK, protocol.CIRCUIT, protocol.BELT_LINE))
 
 
 class GameClient:
@@ -452,6 +452,12 @@ class GameClient:
         """ap_can_place {name, direction?, positions}: the game's manual placement check at
         each position (placeable, refused, counts)."""
         return _lists(await self._call(protocol.CAN_PLACE, args), "placeable", "refused")
+
+    async def belt_line(self, args: dict) -> dict:
+        """ap_belt_line {unit_number | x, y, max_belts?}: the belt line through one belt."""
+        reply = await self._call(protocol.BELT_LINE, args)
+        _lists(reply, "entries", "exits", "starts", "ends")
+        return reply
 
     async def circuit(self, args: dict) -> dict:
         """ap_circuit {unit_number}: a building's circuit settings, wires and network signals."""

@@ -70,10 +70,12 @@ def coal_sideload(rt, belts):
 
 
 def put_coal_on_line(rt, belts):
-    """Lane 2 of belts 102..104 carries coal (the transport lines are fakes: rebuild them)."""
+    """Iron on both lanes of belts 102..104, coal on lane 2 as well (a side-load): mixed there
+    (the transport lines are fakes: rebuild them)."""
     g = rt.lua.globals()
     for b in (belts[3], belts[4], belts[5]):
-        g.carry(b, rt.lua.table_from({"iron-plate": 3}), rt.lua.table_from({"coal": 2}))
+        g.carry(b, rt.lua.table_from({"iron-plate": 3}),
+                rt.lua.table_from({"iron-plate": 1, "coal": 2}))
 
 
 def contaminated(rt, ticks=PASSES):
@@ -94,6 +96,7 @@ def test_a_coal_belt_side_loading_an_iron_line_names_the_entry(crt):
     assert e["line_at"] == {"x": 2.5, "y": 10.5}
     assert e["via"] == "transport-belt side-load from the south"
     assert e["consumers_on_line"] == ["iron-plate"]
+    assert e["lane"] == "both"       # the coal belts' lane 1 and the iron line's lane 2
     assert "entry_unknown" not in e
 
 
@@ -110,7 +113,8 @@ def test_once_per_line_then_a_reminder_while_it_persists(crt):
     put_coal_on_line(crt, belts)
     assert len(contaminated(crt)) == 1
     assert contaminated(crt, 12000) == []
-    assert len(contaminated(crt, 8000)) == 1       # 5 minutes after the first
+    assert contaminated(crt, 12000) == []          # still not 10 minutes after the first
+    assert len(contaminated(crt, 14000)) == 1      # the reminder, 10+ minutes on
 
 
 def test_it_starts_anew_after_the_line_was_clean(crt):
@@ -120,7 +124,7 @@ def test_it_starts_anew_after_the_line_was_clean(crt):
     put_coal_on_line(crt, belts)
     assert len(contaminated(crt)) == 1
     g = crt.lua.globals()
-    iron, coal, none = ({"iron-plate": 3}, {"coal": 2}, {})
+    iron, coal, none = ({"iron-plate": 3}, {"iron-plate": 1, "coal": 2}, {})
     t = crt.lua.table_from
     for b in (belts[3], belts[4], belts[5]):
         g.carry(b, t(iron), t(none))
@@ -130,8 +134,8 @@ def test_it_starts_anew_after_the_line_was_clean(crt):
     for b in (belts[3], belts[4], belts[5]):
         g.carry(b, t(iron), t(coal))
     for b in (c1, c2):
-        g.carry(b, t(coal), t(none))
-    assert len(contaminated(crt)) == 1
+        g.carry(b, t({"coal": 2}), t(none))
+    assert len(contaminated(crt, 40000)) == 1       # clean again, but reminded not before 10 min
 
 
 def test_a_chest_downstream_takes_everything(crt):
@@ -227,3 +231,120 @@ def test_the_entry_is_found_before_the_coal_reaches_the_iron_line(crt):
     (e,) = contaminated(crt)
     assert e["belts"] == 2 and e["via"] == "transport-belt side-load from the south"
     assert e["enters_at"] == {"x": 2.5, "y": 11.5} and e["line_at"] == {"x": 2.5, "y": 10.5}
+
+
+def set_furnace_prototypes(rt, new_names=True):
+    """Furnace / recipe / fuel prototypes with the game's 2.1 names (lists) or the older ones."""
+    rt.lua.execute("""
+      local new = ...
+      prototypes.recipe = {
+        ["iron-plate"] = new and {categories = {"smelting"}, ingredients = {{type = "item", name = "iron-ore"}}}
+                         or {category = "smelting", ingredients = {{type = "item", name = "iron-ore"}}},
+        ["iron-gear-wheel"] = new and {categories = {"crafting"}, ingredients = {{type = "item", name = "iron-plate"}}}
+                         or {category = "crafting", ingredients = {{type = "item", name = "iron-plate"}}} }
+      prototypes.item = prototypes.item or {}
+      prototypes.item.coal = new and {fuel_categories = {"chemical"}, fuel_value = 4e6}
+                             or {fuel_category = "chemical", fuel_value = 4e6}
+    """, new_names)
+
+
+def furnace_line(rt, left, right, new_names=True):
+    """Belts 100..104 east along y=10.5 carrying `left` / `right` per lane, a stone furnace fed by an
+    inserter at belt 104."""
+    set_furnace_prototypes(rt, new_names)
+    g = rt.lua.globals()
+    t = rt.lua.table_from
+    belts = g.chain(100, 0.5, 10.5, 5, t({}))
+    for b in belts.values():
+        g.carry(b, t(left), t(right))
+    f = rt.add_entity(name="stone-furnace", type="furnace", x=4.5, y=13, unit_number=210)
+    rt.lua.eval("function(e, new) e.prototype.crafting_categories = {smelting = true}; "
+                "e.prototype.burner_prototype = {fuel_categories = new and {chemical = true}} end")(f, new_names)
+    g.inserter(211, 4.5, 11.5, belts[5], f)
+    return belts, f
+
+
+@pytest.mark.parametrize("new_names", [True, False])
+def test_ore_and_coal_on_separate_lanes_feeding_furnaces_is_not_flagged(crt, new_names):
+    start(crt)
+    furnace_line(crt, {"iron-ore": 4}, {"coal": 4}, new_names)
+    assert contaminated(crt, 12000) == []
+
+
+def test_ore_and_coal_mixed_on_one_lane_for_furnaces_is_not_flagged(crt):
+    start(crt)
+    furnace_line(crt, {"iron-ore": 4}, {"iron-ore": 2, "coal": 2})
+    assert contaminated(crt, 12000) == []
+
+
+def test_a_wrong_item_beside_what_the_furnaces_take_is_flagged_with_its_lane(crt):
+    start(crt)
+    furnace_line(crt, {"iron-ore": 4}, {"iron-ore": 2, "stone": 2})
+    (e,) = contaminated(crt)
+    assert e["item"] == "stone" and e["lane"] == "right"
+    assert e["consumers_on_line"] == ["iron-ore"]
+
+
+def test_two_plates_on_a_bus_with_a_consumer_each_are_not_flagged(crt):
+    """Iron on the left lane, copper on the right; a gear assembler takes iron at belt 103, a
+    cable assembler takes copper at belt 105: nothing is in the way on either lane, even on the
+    belts past the iron consumer where only copper is wanted."""
+    start(crt)
+    g, t = crt.lua.globals(), crt.lua.table_from
+    belts = g.chain(100, 0.5, 10.5, 6, t({}))
+    for b in belts.values():
+        g.carry(b, t({"iron-plate": 4}), t({"copper-plate": 4}))
+    gear = crt.add_entity(name="assembling-machine-1", type="assembling-machine", x=3.5, y=14,
+                          unit_number=230, recipe="iron-gear-wheel")
+    cable = crt.add_entity(name="assembling-machine-1", type="assembling-machine", x=5.5, y=14,
+                           unit_number=231, recipe="copper-cable")
+    crt.lua.execute("prototypes.recipe = prototypes.recipe or {}")
+    g.inserter(232, 3.5, 11.5, belts[4], gear)
+    g.inserter(233, 5.5, 11.5, belts[6], cable)
+    assert contaminated(crt, 12000) == []
+
+
+def test_a_lane_holding_only_what_nobody_takes_beside_a_wanted_lane_is_not_flagged(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    t = crt.lua.table_from
+    for b in (belts[3], belts[4], belts[5]):
+        crt.lua.globals().carry(b, t({"iron-plate": 3}), t({"coal": 4}))
+    assert contaminated(crt, 12000) == []
+
+
+def test_a_line_bringing_nothing_the_consumers_take_is_flagged(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    t = crt.lua.table_from
+    for b in belts.values():
+        crt.lua.globals().carry(b, t({"coal": 3}), t({"coal": 3}))
+    (e,) = contaminated(crt)
+    assert e["item"] == "coal" and e["lane"] == "both"
+
+
+def test_a_line_that_flickers_is_not_raised_again_within_ten_minutes(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    coal_sideload(crt, belts)
+    t, g = crt.lua.table_from, crt.lua.globals()
+    total = 0
+    for round_ in range(6):          # coal on / off, each phase 4000 ticks (about 2 passes)
+        if round_ % 2 == 0:
+            put_coal_on_line(crt, belts)
+        else:
+            for b in (belts[3], belts[4], belts[5]):
+                g.carry(b, t({"iron-plate": 3}), t({}))
+        total += len(contaminated(crt, 4000))
+    assert total == 1                # one event in 24000 ticks (6.7 minutes)
+
+
+def test_a_second_item_or_line_is_raised_at_once(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    put_coal_on_line(crt, belts)
+    assert [e["item"] for e in contaminated(crt)] == ["coal"]
+    t, g = crt.lua.table_from, crt.lua.globals()
+    for b in (belts[3], belts[4], belts[5]):
+        g.carry(b, t({"iron-plate": 3}), t({"iron-plate": 1, "coal": 1, "stone": 1}))
+    assert [e["item"] for e in contaminated(crt, 4000)] == ["stone"]

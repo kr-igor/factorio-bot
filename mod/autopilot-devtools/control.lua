@@ -1697,6 +1697,74 @@ handlers.dev_scene = function(args)
       end
       out.entry, out.join = brief_of(first), brief_of(belts[8])
     end
+  elseif kind == "furnace_feed" then
+    -- a belt east along row 10 (x 3 to 17); iron ore side-loaded onto it from the north at x 5.5
+    -- (infinity chest, loader, belts: the left lane) and coal from the south at x 5.5 (the right
+    -- lane); two stone furnaces beside the belt (an inserter each): ore and coal on separate
+    -- lanes, both wanted.
+    scene = new_scene(kind)
+    local S = defines.direction.south
+    put(scene, "substation", 4, 5)
+    put(scene, "substation", 14, 5)
+    local eei = put(scene, "electric-energy-interface", 4, 2)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local src = put(scene, "infinity-chest", 5.5, 2.5)
+    src.set_infinity_container_filter(1, {name = "iron-ore", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 5.5, 3.5, {direction = defines.direction.south, type = "output"})
+    for y = 4, 9 do put(scene, "transport-belt", 5.5, y + 0.5, {direction = defines.direction.south}) end
+    local belts = {}
+    for x = 3, 17 do belts[x] = put(scene, "transport-belt", x + 0.5, 10.5, {direction = E}) end
+    for _, x in ipairs({11, 14}) do
+      put(scene, "stone-furnace", x, 8)
+      put(scene, "inserter", x - 0.5, 9.5, {direction = S})
+      put(scene, "inserter", x - 0.5, 6.5, {direction = S})
+      put(scene, "wooden-chest", x - 0.5, 5.5)
+    end
+    local coal = put(scene, "infinity-chest", 5.5, 19.5)
+    coal.set_infinity_container_filter(1, {name = "coal", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 5.5, 18.5, {direction = N, type = "output"})
+    local first = nil
+    for y = 11, 17 do
+      local b = put(scene, "transport-belt", 5.5, y + 0.5, {direction = N})
+      first = first or b
+    end
+    out.entry, out.join, out.last = brief_of(first), brief_of(belts[5]), brief_of(belts[17])
+  elseif kind == "belt_lanes" then
+    -- a belt east along row 10 (15 belts, x 3 to 17); iron plates side-loaded onto it from the
+    -- south at x 4.5 (the right lane), coal from the north at x 5.5 (the left lane); copper
+    -- plates dropped on it by an inserter at x 9.5 north of the belt (the far, south, right lane);
+    -- an inserter at x 14.5 taking from the belt into a chest.
+    scene = new_scene(kind)
+    local S = defines.direction.south
+    put(scene, "substation", 4, 5)
+    put(scene, "substation", 14, 5)
+    local eei = put(scene, "electric-energy-interface", 4, 2)
+    eei.electric_buffer_size = 1e9
+    eei.power_production = 1e7
+    local src = put(scene, "infinity-chest", 4.5, 19.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 4.5, 18.5, {direction = N, type = "output"})
+    for y = 12, 17 do put(scene, "transport-belt", 4.5, y + 0.5, {direction = N}) end
+    local belts = {}
+    for x = 3, 17 do belts[x] = put(scene, "transport-belt", x + 0.5, 10.5, {direction = E}) end
+    put(scene, "transport-belt", 4.5, 11.5, {direction = N})
+    local cu = put(scene, "infinity-chest", 9.5, 8.5)
+    cu.set_infinity_container_filter(1, {name = "copper-plate", count = 100, mode = "exactly"})
+    local dropper = put(scene, "inserter", 9.5, 9.5, {direction = N})
+    local coal = put(scene, "infinity-chest", 5.5, 0.5)
+    coal.set_infinity_container_filter(1, {name = "coal", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 5.5, 1.5, {direction = S, type = "output"})
+    local first = nil
+    for y = 2, 9 do
+      local b = put(scene, "transport-belt", 5.5, y + 0.5, {direction = S})
+      first = first or b
+    end
+    local taker = put(scene, "inserter", 14.5, 9.5, {direction = S})
+    put(scene, "wooden-chest", 14.5, 8.5)
+    out.first, out.join, out.dropper, out.taker = brief_of(first), brief_of(belts[5]),
+      brief_of(dropper), brief_of(taker)
+    out.start, out.last = brief_of(belts[3]), brief_of(belts[17])
   elseif kind == "belt_dense" then
     scene = new_scene(kind)
     put(scene, "substation", 4, 8)
@@ -1712,7 +1780,7 @@ handlers.dev_scene = function(args)
     out.assembler = brief_of(am)
   else
     return {ok = false, error = "bad_args",
-            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line, contamination_line or belt_dense"}
+            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line, contamination_line, furnace_feed, belt_lanes or belt_dense"}
   end
   out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
   return out

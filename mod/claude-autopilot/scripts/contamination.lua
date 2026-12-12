@@ -16,6 +16,16 @@
 -- Nothing is flagged on a line with no consumer of a known kind downstream, or one with a loop
 -- (a sushi belt is mixed on purpose).
 --
+-- Lanes (belts.lua): the items of a belt are read per lane (left / right of the way it runs) and
+-- followed downstream lane by lane (a side-load puts both lanes of the joining belt on the near
+-- lane of the belt it joins). An item no consumer downstream takes is contaminating on a lane
+-- only when it is in the way there: the same lane carries (upstream of it or on it) an item the
+-- consumers do take, which it blocks; or nothing the consumers take reaches that belt at all
+-- (the whole line brings the wrong thing). A lane that holds only an item nobody takes, beside a
+-- lane of what they take, blocks nothing and is not flagged. Furnaces take the ingredients of
+-- their recipes and fuel (coal beside ore is no contamination); the game's 2.1 prototype names
+-- are `recipe.categories` and `item.fuel_categories` (lists; older games had the singular).
+--
 -- The entry (where the item first appears): from the most upstream contaminated belt H of the item,
 --   1. an inserter dropping onto a contaminated belt of the item, that holds it, or picks from a
 --      machine whose recipe makes it or from a belt that carries it: via "inserter from <name>",
@@ -25,11 +35,15 @@
 --      enters_at = the last belt carrying only the item, line_at = the belt it joins;
 --   3. else entry_unknown = true, line_at = H.
 --
--- belt_contaminated: {item, line_at {x, y}, enters_at? {x, y}, via?, entry_unknown?,
+-- belt_contaminated: {item, lane ("left" | "right" | "both": where it sits, looking along the
+--   belts' way), line_at {x, y}, enters_at? {x, y}, via?, entry_unknown?,
 --   consumers_on_line [items consumers downstream of line_at take that are on the followed belts,
 --   <= MAX_LISTED], belts (contaminated belts of the item)}. One event per line and item. It is
 -- raised when found in CONFIRM_PASSES passes in a row, then again after REMIND_TICKS while it
--- persists; when a pass no longer finds it, it starts anew. At most MAX_EVENTS per pass.
+-- persists. A line is told apart by its smallest belt unit_number (line_id), so one that flickers
+-- between passes is still the same line: one event per line and item, a reminder at most every
+-- REMIND_TICKS (10 game minutes) however often it vanishes and comes back, a new line or item at
+-- once. At most MAX_EVENTS per pass.
 -- contamination.in_area(area) gives the confirmed ones inside an area (area_status).
 --
 -- Bounds and cost: a pass starts every CHECK_TICKS (after the last one ended) and walks the force's
@@ -42,12 +56,13 @@
 -- in a line of the pass is not read again. State: storage.watch.contam.
 
 local sweep = require("scripts.sweep")
+local belts = require("scripts.belts")
 
 local contamination = {}
 
 contamination.CHECK_TICKS = 1800
 contamination.CONFIRM_PASSES = 2
-contamination.REMIND_TICKS = 18000
+contamination.REMIND_TICKS = 36000   -- 10 game minutes
 contamination.INDEX_PER_TICK = 40
 contamination.NODES_PER_TICK = 30
 contamination.MAX_NODES = 300
@@ -73,6 +88,30 @@ function contamination.reset_cache() cache = {} end
 
 ---------------------------------------------------------------------------- what a target takes
 
+-- The names of a prototype property that is a list, a set or (older games) one name.
+local function names_of(v)
+  local out = {}
+  if type(v) == "string" then out[v] = true
+  elseif type(v) == "table" then
+    for k, x in pairs(v) do
+      if type(k) == "string" and x == true then out[k] = true
+      elseif type(x) == "string" then out[x] = true
+      elseif type(x) == "table" and x.name then out[x.name] = true end
+    end
+  end
+  return out
+end
+local function recipe_categories(r)
+  local c = names_of(try(function() return r.categories end))
+  if next(c) == nil then c = names_of(try(function() return r.category end)) end
+  return c
+end
+local function item_fuel_categories(item)
+  local c = names_of(try(function() return item.fuel_categories end))
+  if next(c) == nil then c = names_of(try(function() return item.fuel_category end)) end
+  return c
+end
+
 local function fuel_set(e)
   local proto = e.prototype
   local key = "fuel|" .. e.name
@@ -80,12 +119,15 @@ local function fuel_set(e)
   if hit then return hit end
   local out = {}
   local burner = try(function() return proto.burner_prototype end)
-  local cats = burner and try(function() return burner.fuel_categories end)
-  if cats then
+  local cats = burner and names_of(try(function() return burner.fuel_categories end))
+  if cats and next(cats) ~= nil then
     for iname, item in pairs(prototypes.item) do
-      local c = try(function() return item.fuel_category end)
       local v = try(function() return item.fuel_value end)
-      if c and type(v) == "number" and v > 0 and cats[c.name or c] then out[iname] = true end
+      if type(v) == "number" and v > 0 then
+        for c in pairs(item_fuel_categories(item)) do
+          if cats[c] then out[iname] = true end
+        end
+      end
     end
   end
   cache[key] = out
@@ -102,11 +144,12 @@ local function possible_set(e)
   local key = "possible|" .. e.name
   local hit = cache[key]
   if hit then return hit end
-  local cats = try(function() return e.prototype.crafting_categories end) or {}
+  local cats = names_of(try(function() return e.prototype.crafting_categories end))
   local out = {}
   for _, r in pairs(prototypes.recipe or {}) do
-    local c = try(function() return r.category end)
-    if c and cats[c] then add_ingredients(out, r) end
+    for c in pairs(recipe_categories(r)) do
+      if cats[c] then add_ingredients(out, r) break end
+    end
   end
   cache[key] = out
   return out
@@ -136,32 +179,17 @@ local function valid_belt(e)
   return e and e.valid and BELT_TYPES[e.type] and e.unit_number ~= nil or false
 end
 
--- The belt a node reads: items on its transport lines, belts into and out of it.
+-- The belt a node reads: items on its lanes, belts into and out of it, and the lane each edge
+-- fills where it is a side-load (belts.side_load).
 local function read_node(e)
   local n = {e = e, id = e.unit_number, items = {}, ins = {}, outs = {}, accept = {}, consumers = 0,
-             open = false, drops = {}}
-  local lines = try(function() return e.get_max_transport_line_index() end) or 0
-  for i = 1, lines do
-    local line = try(function() return e.get_transport_line(i) end)
-    for _, it in pairs(line and try(function() return line.get_contents() end) or {}) do
-      n.items[it.name] = true
-    end
+             open = false, drops = {}, lanes = belts.lane_items(e), in_lane = {}}
+  for _, lane in ipairs({"left", "right"}) do
+    for k in pairs(n.lanes[lane]) do n.items[k] = true end
   end
-  local nb = try(function() return e.belt_neighbours end)
-  local ug = e.type == "underground-belt" and try(function() return e.belt_to_ground_type end)
-  local pair = e.type == "underground-belt" and try(function() return e.underground_belt_neighbour end)
-  if ug == "input" then
-    if valid_belt(pair) then n.outs[1] = pair else n.open = true end
-  else
-    for _, o in pairs(nb and nb.outputs or {}) do
-      if valid_belt(o) then n.outs[#n.outs + 1] = o
-      elseif o ~= nil and o.valid then n.open = true end   -- a loader, a linked belt ...
-    end
-  end
-  for _, i in pairs(nb and nb.inputs or {}) do
-    if valid_belt(i) then n.ins[#n.ins + 1] = i end
-  end
-  if ug ~= "input" and valid_belt(pair) then n.ins[#n.ins + 1] = pair end
+  local ins, outs, open = belts.neighbours(e)
+  n.ins, n.outs, n.open = ins, outs, open
+  for _, i in ipairs(ins) do n.in_lane[i.unit_number] = belts.side_load(i, e) or false end
   return n
 end
 
@@ -176,6 +204,10 @@ end
 -- The line's nodes (id -> node) against the inserter index: the flagged items, as findings.
 local function evaluate(a, pass)
   local nodes = a.nodes
+  a.line_id = nil
+  for id in pairs(nodes) do
+    if a.line_id == nil or id < a.line_id then a.line_id = id end
+  end
   for _, n in pairs(nodes) do
     local kept = {}
     for _, o in ipairs(n.outs) do
@@ -222,15 +254,62 @@ local function evaluate(a, pass)
     for k in pairs(n.items) do present[k] = true end
   end
   if loops then return {} end
-  -- bad[item][id] = node
-  local bad, items = {}, {}
+  -- what can be on each lane of a belt, from upstream (memoised): its own items on the lane, and
+  -- what its inputs bring onto it (a side-load: both lanes of the joining belt, onto the near lane)
+  local upstate = {}
+  local function up(n)
+    local s2 = upstate[n.id]
+    if s2 == "busy" then return {left = {}, right = {}} end
+    if s2 then return s2 end
+    upstate[n.id] = "busy"
+    local res = {left = {}, right = {}}
+    for _, lane in ipairs({"left", "right"}) do
+      for k in pairs(n.lanes[lane]) do res[lane][k] = true end
+    end
+    for _, i in ipairs(n.ins) do
+      local inode = nodes[i.unit_number]
+      if inode then
+        local u = up(inode)
+        local side = n.in_lane[i.unit_number]
+        if side then
+          for _, l2 in ipairs({"left", "right"}) do
+            for k in pairs(u[l2]) do res[side][k] = true end
+          end
+        else
+          for _, lane in ipairs({"left", "right"}) do
+            for k in pairs(u[lane]) do res[lane][k] = true end
+          end
+        end
+      end
+    end
+    upstate[n.id] = res
+    return res
+  end
+  -- bad[item][id] = node; bad_lane[item][lane] = true. An item no consumer downstream takes is
+  -- contaminating on a lane of a belt when it is in the way there: the lane carries (or is fed
+  -- with) something the consumers do take, or nothing they take reaches the belt on any lane.
+  local bad, items, bad_lane = {}, {}, {}
   for _, n in ipairs(order) do
     local d = state[n.id]
     if d.consumer and not d.wild then
-      for k in pairs(n.items) do
-        if not d.set[k] then
-          if bad[k] == nil then bad[k] = {}; items[#items + 1] = k end
-          bad[k][n.id] = n
+      local u = up(n)
+      local wanted_any = false
+      for _, lane in ipairs({"left", "right"}) do
+        for k in pairs(u[lane]) do if d.set[k] then wanted_any = true end end
+      end
+      for _, lane in ipairs({"left", "right"}) do
+        for k in pairs(n.lanes[lane]) do
+          if not d.set[k] then
+            local blocks = not wanted_any
+            for y in pairs(u[lane]) do
+              if y ~= k and d.set[y] then blocks = true end
+            end
+            if blocks then
+              if bad[k] == nil then bad[k] = {}; bad_lane[k] = {}; items[#items + 1] = k end
+              bad[k][n.id] = n
+              bad_lane[k][lane] = true
+            end
+          end
         end
       end
     end
@@ -251,7 +330,10 @@ local function evaluate(a, pass)
       end
     end
     head = head or list[1]
-    local f = {item = item, belts = #list, line_at = pos_of(head.e.position)}
+    local f = {item = item, belts = #list, line_at = pos_of(head.e.position),
+               lane = (bad_lane[item].left and bad_lane[item].right) and "both" or
+                      (bad_lane[item].left and "left" or "right"),
+               line_id = a.line_id}
     -- 1. an inserter dropping the item onto a contaminated belt
     for _, n in ipairs(list) do
       for _, ins in ipairs(pass.drop[n.id] or {}) do
@@ -404,7 +486,7 @@ local function lines_step(pass)
   return false
 end
 
-local function key_of(f) return f.item .. "|" .. f.line_at.x .. "," .. f.line_at.y end
+local function key_of(f) return f.item .. "|" .. tostring(f.line_id) end
 
 local function finish(st, pass, push)
   local tick = game.tick
@@ -423,13 +505,19 @@ local function finish(st, pass, push)
         fresh = fresh + 1
         local ev = {event = "belt_contaminated"}
         for k2, v in pairs(f) do ev[k2] = v end
+        ev.line_id = nil
         ev.sweep_s = sweep.seconds(tick - pass.started)
         push(ev)
       end
     end
   end
   for k in pairs(st.count) do
-    if not seen[k] then st.count[k], st.reported[k] = nil, nil end
+    if not seen[k] then st.count[k] = nil end   -- (it must be seen CONFIRM_PASSES in a row again)
+  end
+  -- what was reported is forgotten only well after its reminder would be due: a line that
+  -- flickers between passes is not told again before REMIND_TICKS have passed
+  for k, t in pairs(st.reported) do
+    if not seen[k] and tick - t >= 3 * contamination.REMIND_TICKS then st.reported[k] = nil end
   end
   st.found = confirmed
 end

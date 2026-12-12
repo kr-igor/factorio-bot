@@ -36,6 +36,7 @@ import logging
 import math
 import re
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -58,7 +59,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
+ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
                 "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
@@ -68,7 +69,21 @@ ACTION_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "place"
                 "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
                 "landing_pad_requests", "platform_build",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
-OBSERVATION_TOOLS = ("observe_self", "scan", "research", "entity", "data", "production",
+DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "place", "place_line",
+              "build_plan", "craft", "craft_cancel", "insert", "take", "service", "equip",
+              "unequip", "configure", "set_filters", "set_splitter", "set_requests",
+              "set_research", "insert_modules", "remove_modules", "wire", "set_circuit",
+              "set_combinator", "set_train_stop", "set_schedule", "wait", "place_ghost",
+              "deconstruct_mark", "cancel_mark", "cancel_ghosts")
+# the reads a batch may hold (a small result each); `route` only calculates
+DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "production",
+            "efficiency", "supply", "bottlenecks", "power", "can_place", "finished", "belt_line",
+            "route")
+DO_TOOLS = DO_ACTIONS + DO_READS
+MAX_DO_STEPS = 20
+DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
+DO_STOP_ON = ("failure", "never")
+OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
@@ -157,6 +172,7 @@ MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the
 MAX_MAP_PAGE = 10000
 MAX_ORE_SIDE = 256  # map ore_tiles: an area's tiles per side (the mod's cap)
 MAX_GHOST_SIDE = 64  # deconstruct_mark / cancel_mark / cancel_ghosts: tiles per side (the mod's)
+MAX_BELT_LINE = 3000  # belt_line: belts walked (the mod's cap)
 MAX_NETWORK_RADIUS = 128  # network: tiles around a point (the mod's cap)
 MAX_CAN_PLACE = 200  # can_place: positions per call (the mod's cap)
 CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
@@ -702,7 +718,8 @@ class FactorioServer(MCPServer):
             "place_ghost": self._place_ghost, "deconstruct_mark": self._deconstruct_mark,
             "cancel_mark": self._cancel_mark, "cancel_ghosts": self._cancel_ghosts,
             "surfaces": self._surfaces,
-            "continue_command": self._continue_command, "cancel": self._cancel,
+            "continue_command": self._continue_command, "cancel": self._cancel, "do": self._do,
+            "belt_line": self._belt_line,
             "notes_read": self._notes_read, "notes_write": self._notes_write,
             "goal": self._goal, "decide": self._decide, "lesson": self._lesson,
             "wiki_search": self._wiki_search, "wiki": self._wiki,
@@ -721,6 +738,9 @@ class FactorioServer(MCPServer):
         self._drops = drops.DropWatch()
         self._rebuild = rebuild.RebuildLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
+        self._batch: dict | None = None  # a `do` that yielded: where it stands (see _do)
+        self._batch_deadline: float | None = None  # monotonic time a running `do`'s cap ends
+        self._batch_n = 0
         self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self) + _script_declarations(self):
@@ -875,7 +895,10 @@ class FactorioServer(MCPServer):
 
     def _wait_kwargs(self) -> dict:
         s = self.app_settings
-        return {"cap_s": s.action_cap_s, "poll_interval_s": s.action_poll_s,
+        cap = s.action_cap_s
+        if self._batch_deadline is not None:  # inside a `do`: the steps share one cap
+            cap = max(0.5, min(cap, self._batch_deadline - time.monotonic()))
+        return {"cap_s": cap, "poll_interval_s": s.action_poll_s,
                 "give_up_s": s.unreachable_give_up_s}
 
     @staticmethod
@@ -2209,15 +2232,275 @@ class FactorioServer(MCPServer):
         return self.game.current_command_id
 
     async def _continue_command(self, args: dict) -> dict:
+        batch = self._batch
+        if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
+            return await self._do_loop(batch, batch["index"], None)
         command_id = self._current_command()
         result = self._action_result(await self.game.continue_command(
             command_id, **self._wait_kwargs()))
         chunk = self._chunk
         if chunk is not None and chunk["command_id"] == command_id:
-            return await self._chunk_result(chunk, result)
+            result = await self._chunk_result(chunk, result)
+        if batch is not None and batch["command_id"] == command_id:
+            return await self._do_loop(batch, batch["index"], result)
         return result
 
+    # -------------------------------------------------------------- do (a batch of steps)
+
+    @staticmethod
+    def _do_steps(args: dict) -> list[dict]:
+        steps = args.get("steps")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_DO_STEPS:
+            raise ArgError("bad_args", f"steps must be a list of 1 to {MAX_DO_STEPS} "
+                           f"{{tool, args}} objects, got {type(steps).__name__}")
+        out = []
+        for i, st in enumerate(steps, 1):
+            if not isinstance(st, dict) or set(st) - {"tool", "args", "why"}:
+                raise ArgError("bad_args", f"steps[{i}] must be {{tool, args, why?}}")
+            tool, sargs = st.get("tool"), st.get("args") or {}
+            if tool not in DO_TOOLS:
+                raise ArgError("bad_args", f"steps[{i}]: tool {tool!r} is not allowed in a batch; "
+                               f"allowed: {', '.join(DO_TOOLS)}")
+            if not isinstance(sargs, dict):
+                raise ArgError("bad_args", f"steps[{i}]: args must be an object")
+            if "since" in sargs:
+                raise ArgError("bad_args", f"steps[{i}]: `since` is not available in a batch")
+            if tool == "wait" and not _given(sargs, "until"):
+                raise ArgError("bad_args", f"steps[{i}]: a batch's wait takes `until` (a "
+                               "condition), not ticks")
+            for key, v in sargs.items():
+                if isinstance(v, dict) and "unit_number_of" in v:
+                    k = v["unit_number_of"]
+                    if set(v) != {"unit_number_of"} or not _is_int(k) or not 1 <= k < i:
+                        raise ArgError("bad_args", f"steps[{i}].{key}: {{\"unit_number_of\": k}} "
+                                       f"names an earlier step (1 to {i - 1}), got {v!r}")
+            if st.get("why") is not None:
+                sargs = {**sargs, "why": st["why"]}
+            out.append({"tool": tool, "args": sargs})
+        return out
+
+    @staticmethod
+    def _brief(tool: str, result: dict) -> dict:
+        """A step's result trimmed to its key fields: status, reason, unit_number(s), counts,
+        short detail. A read is kept whole while small."""
+        out: dict[str, Any] = {"tool": tool, "status": result.get("status")}
+        if result.get("reason") is not None:
+            out["reason"] = result["reason"]
+        if tool in DO_READS:
+            if result.get("status") != "error":
+                size = len(dumps(result))
+                if size <= DO_READ_BYTES:
+                    return {"tool": tool, **result}
+                out["result_bytes"] = size
+                out["note"] = f"too large for a batch: call {tool} alone"
+            elif result.get("detail"):
+                out["detail"] = str(result["detail"])[:200]
+            return out
+        if result.get("detail") and result.get("status") == "error":
+            out["detail"] = str(result["detail"])[:200]
+        rep = result.get("report")
+        if not isinstance(rep, dict):
+            return out
+        units: list[Any] = []
+        for k, v in rep.items():
+            if k == "unit_number" and isinstance(v, int):
+                units.append(v)
+            elif isinstance(v, dict):
+                if isinstance(v.get("unit_number"), int):
+                    units.append(v["unit_number"])
+                if len(dumps(v)) <= 200 and k != "entity":
+                    out[k] = v
+            elif isinstance(v, list):
+                out[f"{k}_n"] = len(v)
+                units.extend(x["unit_number"] for x in v[:10]
+                             if isinstance(x, dict) and isinstance(x.get("unit_number"), int))
+            elif isinstance(v, str):
+                out[k] = v[:200]
+            elif isinstance(v, (int, float, bool)) and k not in ("tick",):
+                out[k] = v
+        if len(units) == 1:
+            out["unit_number"] = units[0]
+        elif units:
+            out["unit_numbers"] = units[:10]
+        return out
+
+    async def _do_step(self, batch: dict, i: int, step: dict) -> dict:
+        """One step through the same handler as the single tool (the checks of `dispatch`
+        that make sense per step), recorded as its own timeline entry."""
+        tool, sargs = step["tool"], dict(step["args"])
+        t0 = time.monotonic()
+        tick_before = self.game.last_tick
+        for key, v in list(sargs.items()):  # {"unit_number_of": k}: what step k built / read
+            if isinstance(v, dict) and "unit_number_of" in v:
+                got = batch["results"][v["unit_number_of"] - 1].get("unit_number")
+                if got is None:
+                    result = error_result("bad_args", f"step {v['unit_number_of']} gave no "
+                                          f"unit_number for {key}")
+                    self.run_record.timeline.record(
+                        "tool_call", tool=tool, args=step["args"], why=sargs.get("why"),
+                        result=result, tick_before=tick_before, tick_after=None,
+                        duration_s=0.0, result_bytes=len(dumps(result)), batch=batch["id"],
+                        step=i + 1)
+                    return result
+                sargs[key] = got
+        why = None
+        if tool in ACTION_TOOLS:
+            why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
+            sargs["why"] = why
+        try:
+            unknown = sorted(set(sargs) - self._allowed[tool])
+            if unknown:
+                raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
+                               f"{tool} takes: {', '.join(sorted(self._allowed[tool])) or 'none'}")
+            if tool in ACTION_TOOLS:
+                _check_why(sargs)
+                self.game.display_why = why.strip()
+            batch["command_id"] = None
+            result = await self._handlers[tool](sargs)
+            if result.get("status") == protocol.S_YIELDED:
+                batch["command_id"] = self.game.current_command_id
+            if tool in ACTION_TOOLS and result.get("reason") == "died":
+                result = await self._with_death(result)
+        except ArgError as e:
+            result = error_result(e.reason, e.detail)
+        except GameError as e:
+            result = error_result(e.code, e.detail)
+        except RconUnavailable as e:
+            result = error_result("game_unreachable", str(e))
+        except Exception as e:  # noqa: BLE001 - a bug here must not kill the run
+            log.exception("batch step %s failed", tool)
+            result = error_result("internal_error", f"{type(e).__name__}: {e}")
+        finally:
+            self.game.display_why = None
+        tick_after = self.game.last_tick if self.game.last_tick != tick_before else None
+        self.run_record.timeline.record(
+            "tool_call", tool=tool, args=step["args"], why=why, result=result,
+            tick_before=tick_before, tick_after=tick_after,
+            duration_s=round(time.monotonic() - t0, 3), result_bytes=len(dumps(result)),
+            batch=batch["id"], step=i + 1)
+        return result
+
+    @staticmethod
+    def _step_failed(tool: str, result: dict) -> bool:
+        if result.get("status") not in ("finished", "ok"):
+            return True
+        rep = result.get("report")
+        return tool == "wait" and isinstance(rep, dict) and rep.get("condition_met") is False
+
+    async def _do(self, args: dict) -> dict:
+        stop_on = args.get("stop_on", "failure")
+        if stop_on not in DO_STOP_ON:
+            raise ArgError("bad_args", f"stop_on must be one of {', '.join(DO_STOP_ON)}, "
+                           f"got {stop_on!r}")
+        steps = self._do_steps(args)
+        self._batch_n += 1
+        batch = {"id": f"b{self._batch_n}-{uuid.uuid4().hex[:6]}", "steps": steps,
+                 "stop_on": stop_on, "why": args["why"], "results": [], "failures": [],
+                 "command_id": None, "index": 0}
+        self._batch = None
+        return await self._do_loop(batch, 0, None)
+
+    async def _do_loop(self, batch: dict, start: int, first: dict | None) -> dict:
+        """Run steps from `start` (`first`: the result of the yielded step `start`, finished
+        by continue_command)."""
+        steps, stop_on = batch["steps"], batch["stop_on"]
+        self._batch = None
+        self._batch_deadline = time.monotonic() + self.app_settings.action_cap_s
+        stop: dict | None = None
+        stopped_at: int | None = None
+        i = start
+        try:
+            while i < len(steps):
+                step = steps[i]
+                if first is not None:
+                    result, first = first, None
+                    if batch["results"]:
+                        batch["results"].pop()  # the yielded brief: this one replaces it
+                    self.run_record.timeline.record(
+                        "tool_call", tool=step["tool"], args=step["args"], why=None,
+                        result=result, tick_before=None, tick_after=self.game.last_tick,
+                        duration_s=0.0, result_bytes=len(dumps(result)), batch=batch["id"],
+                        step=i + 1, continued=True)
+                else:
+                    if i > start and self._batch_deadline - time.monotonic() <= 0:
+                        batch["index"], batch["command_id"] = i, None
+                        self._batch = batch
+                        stop = {"status": protocol.S_YIELDED, "reason": "time_budget"}
+                        stopped_at = i + 1
+                        break
+                    result = await self._do_step(batch, i, step)
+                status = result.get("status")
+                batch["results"].append(self._brief(step["tool"], result))
+                if status == protocol.S_YIELDED:
+                    batch["index"] = i
+                    batch["command_id"] = batch["command_id"] or self.game.current_command_id
+                    self._batch = batch
+                    stop = {"status": status, "reason": result.get("reason")}
+                    stopped_at = i + 1
+                    break
+                if self._step_failed(step["tool"], result):
+                    reason = result.get("reason")
+                    rep = result.get("report")
+                    detail = result.get("detail") or (rep.get("detail") if isinstance(rep, dict)
+                                                      else None)
+                    fail = {"step": i + 1, "tool": step["tool"], "status": status,
+                            "reason": reason or ("condition_not_met" if status == "finished"
+                                                 else None)}
+                    if detail:
+                        fail["detail"] = str(detail)[:300]
+                    batch["failures"].append(fail)
+                    ends = status == protocol.S_INTERRUPTED or reason in (
+                        "game_unreachable", "cap_reached", "no_run", "died", "run_ended")
+                    if stop_on == "failure" or ends:
+                        stop = {"status": status if status != "finished" else "blocked",
+                                "reason": fail["reason"]}
+                        stopped_at = i + 1
+                        break
+                i += 1
+        finally:
+            self._batch_deadline = None
+        failed_n = len(batch["failures"])
+        out: dict[str, Any] = {"done": len(batch["results"]) - failed_n
+                               - (1 if stop and stop["status"] == protocol.S_YIELDED else 0),
+                               "of": len(steps)}
+        if stop is None:
+            out["status"] = "blocked" if failed_n else "finished"
+            if failed_n:
+                out["reason"] = batch["failures"][0]["reason"]
+        else:
+            out.update(stop)
+            out["stopped_at"] = stopped_at
+        if self._batch is batch:
+            out["next"] = ("continue_command goes on with this batch" +
+                           (f" (step {batch['index'] + 1} first)" if batch["command_id"]
+                            else f" from step {batch['index'] + 1}"))
+        if failed_n:
+            out["failed"] = batch["failures"][0]
+            if failed_n > 1:
+                out["failed_steps"] = [f["step"] for f in batch["failures"]]
+        out["batch"] = batch["id"]
+        out["steps"] = batch["results"]
+        return out
+
+    async def _belt_line(self, args: dict) -> dict:
+        if _given(args, "unit_number"):
+            if _given(args, "x") or _given(args, "y"):
+                raise ArgError("bad_args", "give either unit_number, or x and y, not both")
+            game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
+        elif _given(args, "x") and _given(args, "y"):
+            game_args = {"x": _number(args, "x"), "y": _number(args, "y")}
+        else:
+            raise ArgError("bad_args", "give a belt's unit_number, or x and y (a tile on it)")
+        if _given(args, "max_belts"):
+            n = args["max_belts"]
+            if not _is_int(n) or not 1 <= n <= MAX_BELT_LINE:
+                raise ArgError("bad_args", f"max_belts must be an integer from 1 to "
+                               f"{MAX_BELT_LINE}, got {n!r}")
+            game_args["max_belts"] = n
+        return self._ok(await self.game.belt_line({**game_args, **_surface_arg(args)}))
+
     async def _cancel(self, args: dict) -> dict:
+        self._batch = None
         return self._action_result(await self.game.cancel(self._current_command()))
 
     # -------------------------------------------------------------- planning (pure, over GameData)
@@ -5000,6 +5283,59 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("network", {k: v for k, v in args.items()
                                                        if v is not None}))
 
+    async def belt_line(
+        unit_number: Annotated[int | None, Field(
+            description="A belt, underground belt or splitter of the line.")] = None,
+        x: Annotated[float | None, Field(description="Or a tile on the line (with y).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        max_belts: Annotated[int | None, Field(
+            description=f"Belts walked at most, 1 to {MAX_BELT_LINE} (default "
+                        f"{MAX_BELT_LINE}).")] = None,
+        surface: Surface = None,
+    ) -> str:
+        """The belt line through one belt, followed both ways through undergrounds and
+        splitters (within your sight like entity: 64 tiles, or remote view); no game time passes.
+        Facts only. line: {start, end, belts, tiers, length}; lanes {left, right} (left and right
+        of the way the belt runs): items now on each lane {item: count}, belts carrying them and
+        fill (items per lane tile slot, 0 to 1), and head / tail: the items on the first and last
+        few belts; entries: inserters dropping onto the line (item held, lane, machine they
+        pick from), side-loads (which belt joins, at which belt, which lane it fills), belts that
+        merge head-on, splitters with filter / priorities; exits: inserters picking from it
+        (their machine and recipe), splitters branching off, and the line's end (a machine, a
+        chest, a belt beyond, a loader, or open ground). truncated: true when the walk hit
+        max_belts (the line goes on). Lines with a loop say loop: true. A belt's lanes: the
+        left lane is on the left looking along its direction; a side-load fills the lane
+        nearest the joining belt; an inserter drops onto the far lane."""
+        args = {"surface": surface, "unit_number": unit_number, "x": x, "y": y,
+                "max_belts": max_belts}
+        return dumps(await server.dispatch("belt_line", {k: v for k, v in args.items()
+                                                         if v is not None}))
+
+    async def do(
+        steps: Annotated[list[dict[str, Any]], Field(
+            description="1 to 20 steps run in order, each {tool, args, why?}: tool is one of "
+                        + ", ".join(DO_TOOLS) + "; args are that tool's own arguments (a step "
+                        "takes the batch's why unless it has its own). An argument may be "
+                        "{\"unit_number_of\": k}: the unit_number step k built or read (an "
+                        "earlier step; e.g. a place, then an insert into what it built).")],
+        why: Why,
+        stop_on: Annotated[str | None, Field(
+            description="failure (default): stop at the first step that does not finish; "
+                        "never: run them all (a yield or take back still stops).")] = None,
+    ) -> str:
+        """Plan 2 to 10 steps, run them in one call, then check once. Each step goes through the
+        same checks and handler as its single tool (reach, items, honesty), takes the game time it
+        would take alone, and is recorded as its own call. Not allowed in a batch: do, wait with
+        ticks (wait with until is), the combat and space tools, notes / goal / wiki / plan tools.
+        Result: {status, done, of, stopped_at?, failed? {step, tool, status, reason, detail},
+        steps [{tool, status, reason?, unit_number(s)?, counts}]}; steps are numbered from 1,
+        done counts the steps that finished. A read step keeps its result when small. A step
+        that yields (a long walk or build) stops the batch with status yielded: continue_command
+        goes on with that step and then the rest. Take back or a death ends the batch."""
+        args = {"steps": steps, "why": why, "stop_on": stop_on}
+        return dumps(await server.dispatch("do", {k: v for k, v in args.items()
+                                                  if v is not None}))
+
     async def finished(
         recipe: Annotated[str, Field(description="A recipe name, e.g. "
                                                  "automation-science-pack.")],
@@ -5427,7 +5763,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel,
+            configure, set_research, wait, continue_command, cancel, do, belt_line,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 
