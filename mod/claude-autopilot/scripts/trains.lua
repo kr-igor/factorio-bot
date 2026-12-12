@@ -28,10 +28,11 @@
 -- Event: {event = "train_stuck", count, trains = [{id, reason, detail, state, minutes, position,
 -- destination?, locomotives = [unit_number]}] (<= MAX_STUCK, worst first)}. Fired when a train is
 -- newly confirmed stuck, and again after REMIND_TICKS while any still is; a train that moves
--- again (or leaves the state) is cleared. Cost: one pass over the force's trains every
--- CHECK_TICKS, at most MAX_CHECKED trains a pass (the rest on the next ones).
+-- again (or leaves the state) is cleared. Cost: a sweep over the force's trains every
+-- CHECK_TICKS (sweep.lua), PER_TICK trains per game tick, no cap; the event carries sweep_s.
 
 local rails = require("scripts.rails")
+local sweep = require("scripts.sweep")
 
 local trains = {}
 
@@ -40,7 +41,7 @@ trains.CONFIRM_CHECKS = 2
 trains.STUCK_TICKS = 10800  -- 3 minutes
 trains.REMIND_TICKS = 18000
 trains.MAX_STUCK = 5
-trains.MAX_CHECKED = 400
+trains.PER_TICK = 25     -- trains read per game tick
 trains.MAX_TRAINS_LISTED = 40
 trains.MAX_STOPS_LISTED = 80
 trains.MAX_RECORDS = 40
@@ -289,31 +290,43 @@ local function report_row(train, u, tick)
             return train.path_end_stop end)), locomotives = locos}
 end
 
--- One check; `d` is watch's storage table (d.trains is ours).
+-- One step per tick; `d` is watch's storage table (d.trains is ours). A sweep starts every
+-- CHECK_TICKS: the train manager's list of the force's trains is taken once (a list of
+-- references, no per-train reads) and PER_TICK trains are read per tick (sweep.List), so every
+-- train of any railway is visited and the cost per tick is bounded; a train is "stuck" by its own
+-- first-seen ticks (u.since_moving), not by counting sweeps.
 function trains.check(d, force, surface, push)
   local tick = game.tick
   local st = d.trains
   if st == nil then
-    st = {units = {}, last = tick - trains.CHECK_TICKS}
+    st = {units = {}, lasts = {}, walks = {}}
     d.trains = st
   end
-  if tick - st.last < trains.CHECK_TICKS then return end
-  st.last = tick
-  if game.train_manager == nil then return end  -- (the Lua tests' fake game has none)
-  local all = game.train_manager.get_trains{surface = surface, force = force}
-  local seen, rows, fresh = {}, {}, false
-  for i, t in ipairs(all) do
-    if i > trains.MAX_CHECKED then break end
+  local walk = st.walks[sweep.index(surface)]
+  if walk == nil then
+    local last = st.lasts[sweep.index(surface)]
+    if last ~= nil and tick - last < trains.CHECK_TICKS then return end
+    st.lasts[sweep.index(surface)] = tick
+    if game.train_manager == nil then return end  -- (the Lua tests' fake game has none)
+    local all = game.train_manager.get_trains{surface = surface, force = force}
+    walk = sweep.List.new(all, tick)
+    walk.scratch = {no = sweep.stamp(st), rows = {}, fresh = false}
+    st.walks[sweep.index(surface)] = walk
+  end
+  local batch, done, ticks = sweep.List.next(walk, trains.PER_TICK, tick)
+  local sc = walk.scratch
+  local rows = sc.rows
+  for _, t in ipairs(batch) do
     if t.valid then
       local id = t.id
-      seen[id] = true
       local u = st.units[id]
       local pos = position_of(t)
       local speed = math.abs(try(function() return t.speed end) or 0)
       if u == nil then
-        u = {since_moving = tick, pos = pos, checks = 0}
+        u = {since_moving = tick, pos = pos, checks = 0, s = sweep.index(surface)}
         st.units[id] = u
       end
+      u.sw = sc.no
       if speed >= trains.MOVING or (pos and u.pos and (pos.x ~= u.pos.x or pos.y ~= u.pos.y)) then
         u.since_moving = tick
       end
@@ -338,13 +351,20 @@ function trains.check(d, force, surface, push)
         u.checks = u.checks + 1
         if u.checks >= trains.CONFIRM_CHECKS then
           rows[#rows + 1] = {t = t, u = u}
-          if not u.reported then fresh = true end
+          if not u.reported then sc.fresh = true end
         end
       end
     end
   end
-  for id in pairs(st.units) do
-    if not seen[id] then st.units[id] = nil end
+  if not done then return end
+  st.walks[sweep.index(surface)] = nil
+  sweep.prune(st.units, sc.no, sweep.index(surface))
+  st.sweep_ticks = ticks
+  local fresh = sc.fresh
+  do   -- a train seen stuck may be gone by the end of a long sweep
+    local live = {}
+    for _, r in ipairs(rows) do if r.t.valid then live[#live + 1] = r end end
+    rows = live
   end
   if #rows == 0 then st.reported_tick = nil return end
   local remind = st.reported_tick ~= nil and tick - st.reported_tick >= trains.REMIND_TICKS
@@ -359,7 +379,7 @@ function trains.check(d, force, surface, push)
     listed[i] = report_row(rows[i].t, rows[i].u, tick)
   end
   for _, r in ipairs(rows) do r.u.reported = true end
-  push({event = "train_stuck", count = #rows, trains = listed,
+  push({event = "train_stuck", count = #rows, sweep_s = sweep.seconds(ticks), trains = listed,
         more = #rows > #listed and #rows - #listed or nil})
 end
 

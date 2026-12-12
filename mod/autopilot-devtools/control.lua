@@ -401,6 +401,100 @@ handlers.dev_remove = function(args)
   return {removed = n}
 end
 
+-- A large test factory for the watchers' scale tests (never in a player's game): a grid of 4x4
+-- cells from (x0, y0), `cols` wide, rows j0..j1-1, five entities per cell: a furnace (fuelled
+-- unless its cell is in `down` = [{i, j}]), an assembling machine or a gun turret (with ammo) in
+-- place of the furnace on some cells, an inserter, two belts and a pole. The ground is made
+-- concrete and cleared of trees and rocks first, so everything is placed. Returns {created, ...}.
+handlers.dev_big_factory = function(args)
+  local s = game.surfaces["nauvis"]
+  local x0, y0 = math.floor(args.x0 or 4000), math.floor(args.y0 or 4000)
+  local cols, j0, j1 = math.floor(args.cols or 100), math.floor(args.j0 or 0), math.floor(args.j1 or 100)
+  local down = {}
+  for _, c in ipairs(args.down or {}) do down[c.i .. "," .. c.j] = true end
+  local area = {{x0 - 1, y0 + 4 * j0 - 1}, {x0 + 4 * cols + 1, y0 + 4 * j1 + 1}}
+  if args.prepare ~= false then
+    s.request_to_generate_chunks({x0 + 2 * cols, y0 + 2 * (j1 + j0)},
+                                 math.ceil(math.max(cols, j1 - j0) / 8) + 2)
+    s.force_generate_chunk_requests()
+    for _, e in pairs(s.find_entities_filtered{area = area}) do
+      if e.valid and e.type ~= "character" and e.force.name ~= "player" then e.destroy() end
+    end
+    -- no enemies near it (worms and spawners would shoot the buildings and flood the events)
+    local wide = {{area[1][1] - 250, area[1][2] - 250}, {area[2][1] + 250, area[2][2] + 250}}
+    for _, e in pairs(s.find_entities_filtered{area = wide, force = "enemy"}) do
+      if e.valid then e.destroy() end
+    end
+    local tiles = {}
+    for y = area[1][2], area[2][2] do
+      for x = area[1][1], area[2][1] do tiles[#tiles + 1] = {name = "concrete", position = {x, y}} end
+    end
+    s.set_tiles(tiles)
+  end
+  local n, furnaces, down_n = 0, 0, 0
+  local function make(name, x, y, dir)
+    local e = s.create_entity{name = name, position = {x, y}, force = "player",
+                              direction = dir or defines.direction.north}
+    if e then n = n + 1 end
+    return e
+  end
+  for j = j0, j1 - 1 do
+    for i = 0, cols - 1 do
+      local bx, by = x0 + 4 * i, y0 + 4 * j
+      local kind = (i + j) % 4
+      if down[i .. "," .. j] then kind = 0 end
+      local m
+      if kind == 1 then
+        make("assembling-machine-1", bx + 1.5, by + 1.5)
+        make("small-electric-pole", bx + 3.5, by + 0.5)
+        make("inserter", bx + 3.5, by + 1.5)
+        make("transport-belt", bx + 3.5, by + 2.5)
+        make("transport-belt", bx + 3.5, by + 3.5)
+      elseif kind == 2 then
+        m = make("gun-turret", bx + 1, by + 1)
+        if m then m.insert{name = "firearm-magazine", count = 10} end
+        make("small-electric-pole", bx + 2.5, by + 0.5)
+        make("inserter", bx + 2.5, by + 1.5)
+        make("transport-belt", bx + 3.5, by + 0.5)
+        make("transport-belt", bx + 3.5, by + 1.5)
+      else
+        m = make("stone-furnace", bx + 1, by + 1)
+        furnaces = furnaces + 1
+        if m then
+          if down[i .. "," .. j] then down_n = down_n + 1 else m.insert{name = "coal", count = 50} end
+        end
+        make("small-electric-pole", bx + 2.5, by + 0.5)
+        make("inserter", bx + 2.5, by + 1.5)
+        make("transport-belt", bx + 3.5, by + 0.5)
+        make("transport-belt", bx + 3.5, by + 1.5)
+      end
+    end
+  end
+  if args.power ~= false and j0 == 0 then   -- a power source for the grid (so machines are not "down")
+    make("medium-electric-pole", x0 - 2.5, y0 + 0.5)
+    local eei = make("electric-energy-interface", x0 - 3, y0 + 3)
+    if eei then
+      eei.electric_buffer_size = 1e12
+      eei.power_production = 1e9
+      eei.power_usage = 0
+    end
+  end
+  return {created = n, furnaces = furnaces, down = down_n}
+end
+
+-- {x0, y0, cols, j0, j1}: removes what dev_big_factory built there (entities of force player).
+handlers.dev_big_factory_clear = function(args)
+  local s = game.surfaces["nauvis"]
+  local x0, y0 = math.floor(args.x0 or 4000), math.floor(args.y0 or 4000)
+  local area = {{x0 - 1, y0 + 4 * (args.j0 or 0) - 1},
+                {x0 + 4 * (args.cols or 100) + 1, y0 + 4 * (args.j1 or 100) + 1}}
+  local n = 0
+  for _, e in pairs(s.find_entities_filtered{area = area, force = "player"}) do
+    if e.valid and e.type ~= "character" then e.destroy() n = n + 1 end
+  end
+  return {removed = n}
+end
+
 -- {unit_number, force?}: the building dies (entity.die(force), as if destroyed by that force:
 -- on_entity_died fires). Test set-up for the "destroyed" game event and the judges' losses.
 handlers.dev_kill = function(args)

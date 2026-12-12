@@ -16,10 +16,11 @@
 --   missing_items?}, personal?}.
 -- construction_stalled: {count, oldest_minutes, groups = [{reason, item?, count, oldest_minutes,
 --   places = [{x, y, count}], example}], more_groups?}: ghosts that have had the same reason for
---   at least STALL_TICKS. A scan (one ghost list per CHECK_TICKS) is classified PER_TICK ghosts per
---   game tick, so the cost per tick is bounded whatever the number of ghosts.
+--   at least STALL_TICKS. A sweep (sweep.lua's chunk cursor, one per CHECK_TICKS) classifies PER_TICK
+--   ghosts per game tick: bounded per tick, no cap on the ghosts; sweep_s says how long it took.
 
 local honesty = require("scripts.honesty")
+local sweep = require("scripts.sweep")
 
 local construction = {}
 
@@ -31,7 +32,6 @@ construction.DEFAULT_RADIUS = 64
 construction.MAX_RADIUS = 128
 construction.CHECK_TICKS = 900        -- between the alert's scans
 construction.PER_TICK = 20            -- ghosts the alert classifies per game tick
-construction.SCAN_CAP = 600           -- ghosts per scan
 construction.STALL_TICKS = 10800      -- three game minutes with the same reason
 construction.REMIND_TICKS = 18000
 construction.MAX_GROUPS = 5
@@ -293,34 +293,34 @@ local function key_of(why)
   return why.reason .. "|" .. (why.item or "")
 end
 
-local function report(st, tick, push)
-  local groups, order = {}, {}
-  local total, oldest = 0, 0
-  for _, u in pairs(st.units) do
-    if u.reason and tick - u.since >= construction.STALL_TICKS then
-      local k = key_of(u)
-      local g = groups[k]
-      if g == nil then
-        g = {reason = u.reason, item = u.item, count = 0, oldest = 0, cells = {}, example = u.pos}
-        groups[k] = g
-        order[#order + 1] = g
-      end
-      g.count = g.count + 1
-      total = total + 1
-      local age = tick - u.since
-      g.oldest = math.max(g.oldest, age)
-      oldest = math.max(oldest, age)
-      local cx, cy = cell_of(u.pos)
-      local ck = cx .. "," .. cy
-      local c = g.cells[ck]
-      if c == nil then
-        c = {x = cx * construction.CELL + construction.CELL / 2,
-             y = cy * construction.CELL + construction.CELL / 2, count = 0}
-        g.cells[ck] = c
-      end
-      c.count = c.count + 1
-    end
+-- Adds a ghost that has waited STALL_TICKS or more to the sweep's tally (as the sweep visits it).
+local function tally(acc, u, tick)
+  if not (u.reason and tick - u.since >= construction.STALL_TICKS) then return end
+  local k = key_of(u)
+  local g = acc.groups[k]
+  if g == nil then
+    g = {reason = u.reason, item = u.item, count = 0, oldest = 0, cells = {}, example = u.pos}
+    acc.groups[k] = g
+    acc.order[#acc.order + 1] = g
   end
+  g.count = g.count + 1
+  acc.total = acc.total + 1
+  local age = tick - u.since
+  g.oldest = math.max(g.oldest, age)
+  acc.oldest = math.max(acc.oldest, age)
+  local cx, cy = cell_of(u.pos)
+  local ck = cx .. "," .. cy
+  local c = g.cells[ck]
+  if c == nil then
+    c = {x = cx * construction.CELL + construction.CELL / 2,
+         y = cy * construction.CELL + construction.CELL / 2, count = 0}
+    g.cells[ck] = c
+  end
+  c.count = c.count + 1
+end
+
+local function report(st, tick, push, acc)
+  local order, total, oldest = acc.order, acc.total, acc.oldest
   if total == 0 then st.reported, st.reported_tick = {}, nil; return end
   table.sort(order, function(a, b)
     if a.count ~= b.count then return a.count > b.count end
@@ -349,56 +349,61 @@ local function report(st, tick, push)
               oldest_minutes = math.floor(g.oldest / 3600), places = places,
               example = {x = r1(g.example.x), y = r1(g.example.y)}}
   end
-  local ev = {event = "construction_stalled", count = total,
+  local ev = {event = "construction_stalled", count = total, sweep_s = sweep.seconds(st.sweep_ticks),
               oldest_minutes = math.floor(oldest / 3600), groups = out}
   if #order > #out then ev.more_groups = #order - #out end
   push(ev)
 end
 
 -- Called every game tick by watch.lua with its storage table `d` (d.construction is ours).
+-- A sweep (sweep.lua's chunk cursor) starts every CHECK_TICKS and classifies PER_TICK ghosts per
+-- tick, whatever their number: every ghost is visited, a sweep lasts as long as there are ghosts.
 function construction.tick(d, force, surface, push)
   local tick = game.tick
   local st = d.construction
   if st == nil then
-    st = {units = {}, last = tick - construction.CHECK_TICKS, reported = {}}
+    st = {units = {}, lasts = {}, reported = {}}
     d.construction = st
   end
-  if st.scan == nil then
-    if tick - st.last < construction.CHECK_TICKS then return end
-    st.last = tick
-    local list = surface.find_entities_filtered{force = force, type = GHOST_TYPES}
-    local sight = honesty.sight(force, surface)
-    local scan = {list = {}, i = 1, pass = construction.new_pass(), seen = {}}
-    for _, g in ipairs(list) do
-      if #scan.list >= construction.SCAN_CAP then break end
-      if g.valid and g.unit_number and sight.position(g.position) then scan.list[#scan.list + 1] = g end
-    end
-    st.scan = scan
+  local cur
+  if not sweep.active(st, surface) then
+    local last = st.lasts[sweep.index(surface)]
+    if last ~= nil and tick - last < construction.CHECK_TICKS then return end
+    st.lasts[sweep.index(surface)] = tick
+    cur = sweep.cursor(d, st, surface, tick)
+    cur.scratch = {pass = construction.new_pass(), no = sweep.stamp(st),
+                   acc = {groups = {}, order = {}, total = 0, oldest = 0}}
+  else
+    cur = st.cursors[sweep.index(surface)]
   end
-  local scan = st.scan
-  local last = math.min(scan.i + construction.PER_TICK - 1, #scan.list)
-  for i = scan.i, last do
-    local g = scan.list[i]
-    if g.valid then
+  local function find(area)
+    return surface.find_entities_filtered{force = force, type = GHOST_TYPES, area = area}
+  end
+  local batch, done, ticks = sweep.next(st, surface, cur, find, construction.PER_TICK, tick)
+  local sc = cur.scratch
+  local sight = honesty.sight(force, surface)
+  for _, g in ipairs(batch) do
+    if g.valid and g.unit_number and sight.position(g.position) then
       local n = g.unit_number
-      scan.seen[n] = true
-      local why = construction.classify(force, surface, g, scan.pass, true)
+      local why = construction.classify(force, surface, g, sc.pass, true)
       local u = st.units[n]
       if why == nil then
         st.units[n] = nil
-      elseif u == nil or u.reason ~= why.reason or u.item ~= why.item then
-        st.units[n] = {since = tick, reason = why.reason, item = why.item,
-                       pos = {x = g.position.x, y = g.position.y}}
+      else
+        if u == nil or u.reason ~= why.reason or u.item ~= why.item then
+          u = {since = tick, reason = why.reason, item = why.item, s = sweep.index(surface),
+               pos = {x = g.position.x, y = g.position.y}}
+          st.units[n] = u
+        end
+        u.sw = sc.no
+        tally(sc.acc, u, tick)
       end
     end
   end
-  scan.i = last + 1
-  if scan.i <= #scan.list then return end
-  for n in pairs(st.units) do
-    if not scan.seen[n] then st.units[n] = nil end
-  end
-  st.scan = nil
-  report(st, tick, push)
+  if not done then return end
+  sweep.prune(st.units, sc.no, sweep.index(surface))
+  st.sweep_ticks = ticks
+  report(st, tick, push, sc.acc)
 end
 
 return construction

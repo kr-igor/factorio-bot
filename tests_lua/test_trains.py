@@ -379,6 +379,5 @@ def test_the_check_costs_one_pass_per_interval_and_is_bounded(tr):
     calls = tr.game.train_manager.calls
     settle(tr, 3000)  # 5 checks
     assert tr.game.train_manager.calls - calls == 5
-    watch = tr.lua.eval("require('scripts.watch')")
     st = tr.lua.eval("function() return storage.watch.trains end")()
-    assert sum(1 for _ in st.units.keys()) <= 400  # MAX_CHECKED trains tracked per pass
+    assert sum(1 for _ in st.units.keys()) == 500  # no cap: every train is visited

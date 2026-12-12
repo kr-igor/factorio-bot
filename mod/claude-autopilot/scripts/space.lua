@@ -32,8 +32,11 @@
 -- rocket_ready: a silo has a finished rocket and auto-launch is off. Event {event =
 -- "rocket_ready", count, silos = [{unit_number, position, cargo}]}; once per silo that becomes
 -- ready, again after REMIND_TICKS while any still waits.
--- Cost: one pass every CHECK_TICKS: the force's platforms (at most MAX_CHECKED, each: a few
--- fields and two counts on its surface) and the silos of the run's surface.
+-- Cost: a pass every CHECK_TICKS: the silos of the run's surface (a chunk sweep), and every
+-- platform of the force, PLATFORMS_PER_TICK per game tick (a few fields and two counts on its
+-- surface each; no cap on platforms or ghosts); platform_trouble carries sweep_s.
+
+local sweep = require("scripts.sweep")
 
 local space = {}
 
@@ -43,9 +46,9 @@ space.STUCK_TICKS = 10800       -- 3 minutes not moving on the path
 space.WAIT_STUCK_TICKS = 36000  -- 10 minutes at the same stop
 space.GHOST_TICKS = 18000       -- 5 minutes with ghosts and none built
 space.REMIND_TICKS = 18000
-space.MAX_CHECKED = 20
+space.PLATFORMS_PER_TICK = 2
+space.SILOS_PER_TICK = 4
 space.MAX_LISTED = 10
-space.MAX_GHOSTS = 500
 space.MAX_RECORDS = 40
 space.MAX_ITEMS = 60
 
@@ -209,8 +212,7 @@ end
 -- Ghosts on the platform and what they need that the hub does not hold.
 local function ghost_summary(surface, hub_items)
   local list = try(function()
-    return surface.find_entities_filtered{type = {"entity-ghost", "tile-ghost"},
-                                          limit = space.MAX_GHOSTS}
+    return surface.find_entities_filtered{type = {"entity-ghost", "tile-ghost"}}
   end) or {}
   local needs, tiles = {}, 0
   for _, g in ipairs(list) do
@@ -398,10 +400,15 @@ local function troubles(st, p, row, tick)
   return out
 end
 
+-- One step of the platform walk (sweep.List): PLATFORMS_PER_TICK platforms per game tick, every
+-- platform of the force (no cap); the alert goes out when the walk ends, with sweep_s.
 local function check_platforms(d, st, force, tick, push)
-  local seen, rows, fresh = {}, {}, false
-  for i, p in ipairs(platform_list(force)) do
-    if i > space.MAX_CHECKED then break end
+  local walk = st.pwalk
+  local batch, done, ticks = sweep.List.next(walk, space.PLATFORMS_PER_TICK, tick)
+  local sc = walk.scratch
+  local seen, rows = sc.seen, sc.rows
+  for _, p in ipairs(batch) do
+    if not p.valid then goto continue end
     local idx = p.index
     seen[idx] = true
     local ps = st.platforms[idx]
@@ -417,7 +424,7 @@ local function check_platforms(d, st, force, tick, push)
         if u.checks >= space.CONFIRM_CHECKS then
           listed[#listed + 1] = {reason = reason, detail = detail_for(reason, p, row),
                                  minutes = r2((tick - u.since) / 3600), unit = u}
-          if not u.reported then fresh = true end
+          if not u.reported then sc.fresh = true end
         end
       end
       for reason in pairs(ps.units) do
@@ -429,7 +436,11 @@ local function check_platforms(d, st, force, tick, push)
                            trouble = listed}
       end
     end
+    ::continue::
   end
+  if not done then return end
+  st.pwalk = nil
+  local fresh = sc.fresh
   for idx in pairs(st.platforms) do
     if not seen[idx] then st.platforms[idx] = nil end
   end
@@ -443,23 +454,36 @@ local function check_platforms(d, st, force, tick, push)
     for _, t in ipairs(r.trouble) do t.unit.reported = true t.unit = nil end
   end
   push({event = "platform_trouble", count = #rows, platforms = listed,
+        sweep_s = sweep.seconds(ticks),
         more = #rows > #listed and #rows - #listed or nil})
 end
 
+-- One step of the silo sweep (sweep.lua's chunk cursor, type rocket-silo): the silos of the surface
+-- are found chunk by chunk, SILOS_PER_TICK a tick, so no tick runs a surface-wide find; the alert
+-- goes out when the sweep ends.
 local function check_silos(d, st, force, surface, tick, push)
-  local ready, fresh = {}, false
-  local live = {}
-  for _, e in ipairs(silos_of(force, surface)) do
+  local cur = st.cursors and st.cursors[sweep.index(surface)]
+  if cur == nil then return end
+  local function find(area)
+    return surface.find_entities_filtered{type = "rocket-silo", force = force, area = area}
+  end
+  local batch, done, ticks = sweep.next(st, surface, cur, find, space.SILOS_PER_TICK, tick)
+  local sc = cur.scratch
+  for _, e in ipairs(batch) do
     if e.valid then
       local u = e.unit_number
-      live[u] = true
       local status = e.rocket_silo_status
       local auto = try(function() return e.send_to_orbit_automatically end) or false
       if status == defines.rocket_silo_status.rocket_ready and not auto then
-        ready[#ready + 1] = e
-        if not st.silos[u] then fresh = true end
+        sc.ready[#sc.ready + 1] = e
+        if not st.silos[u] then sc.fresh = true end
       end
     end
+  end
+  if not done then return end
+  local ready, fresh = {}, sc.fresh
+  for _, e in ipairs(sc.ready) do
+    if e.valid then ready[#ready + 1] = e end
   end
   local next_state = {}
   for _, e in ipairs(ready) do next_state[e.unit_number] = st.silos[e.unit_number] or false end
@@ -475,7 +499,7 @@ local function check_silos(d, st, force, surface, tick, push)
     rows[i] = {unit_number = row.unit_number, position = row.position, cargo = row.cargo}
     st.silos[e.unit_number] = true
   end
-  push({event = "rocket_ready", count = #ready, silos = rows})
+  push({event = "rocket_ready", count = #ready, silos = rows, sweep_s = sweep.seconds(ticks)})
 end
 
 -- One check; `d` is watch's storage table (d.space is ours).
@@ -486,12 +510,18 @@ function space.check(d, force, surface, push)
     st = {last = tick - space.CHECK_TICKS, platforms = {}, silos = {}}
     d.space = st
   end
-  if tick - st.last < space.CHECK_TICKS then return end
-  st.last = tick
-  if try(function() return force.platforms end) ~= nil then
-    check_platforms(d, st, force, tick, push)
+  if st.pwalk == nil and not sweep.active(st, surface) then
+    if tick - st.last < space.CHECK_TICKS then return end
+    st.last = tick
+    local cur = sweep.cursor(d, st, surface, tick)
+    cur.scratch = {ready = {}, fresh = false}
+    if try(function() return force.platforms end) ~= nil then
+      st.pwalk = sweep.List.new(platform_list(force), tick)
+      st.pwalk.scratch = {seen = {}, rows = {}, fresh = false}
+    end
   end
   check_silos(d, st, force, surface, tick, push)
+  if st.pwalk ~= nil then check_platforms(d, st, force, tick, push) end
 end
 
 return space

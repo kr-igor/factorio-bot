@@ -32,12 +32,16 @@
 -- persists; when a pass no longer finds it, it starts anew. At most MAX_EVENTS per pass.
 -- contamination.in_area(area) gives the confirmed ones inside an area (area_status).
 --
--- Bounds and cost: a pass starts every CHECK_TICKS with one find_entities_filtered of the force's
--- inserters (the one surface read), then, per tick: INDEX_PER_TICK inserters indexed (their pickup
+-- Bounds and cost: a pass starts every CHECK_TICKS (after the last one ended) and walks the force's
+-- inserters with sweep.lua's chunk cursor, per tick: INDEX_PER_TICK inserters indexed (their pickup
 -- and drop targets), then lines, NODES_PER_TICK belts read each (items of its transport lines,
 -- neighbours); the evaluation of a line is one tick of table work with no game reads. At most
--- MAX_NODES belts per line, MAX_PASS_NODES per pass, MAX_SEEDS seed lines per pass; a belt already
+-- MAX_NODES belts per line (one line is bounded, the number of lines is not: every seed belt of the
+-- factory is followed, the pass lasts as long as the factory is big; belt_contaminated carries sweep_s,
+-- the pass's duration); a belt already
 -- in a line of the pass is not read again. State: storage.watch.contam.
+
+local sweep = require("scripts.sweep")
 
 local contamination = {}
 
@@ -47,8 +51,6 @@ contamination.REMIND_TICKS = 18000
 contamination.INDEX_PER_TICK = 40
 contamination.NODES_PER_TICK = 30
 contamination.MAX_NODES = 300
-contamination.MAX_PASS_NODES = 6000
-contamination.MAX_SEEDS = 400
 contamination.MAX_EVENTS = 3
 contamination.MAX_LISTED = 6
 contamination.MAX_AREA = 3
@@ -327,18 +329,22 @@ end
 
 ---------------------------------------------------------------------------- the pass
 
-local function new_pass(force, surface)
-  local ok, found = pcall(function()
-    return surface.find_entities_filtered{force = force, type = "inserter"}
-  end)
-  return {ins = ok and found or {}, i = 1, pick = {}, drop = {}, seeds = {}, seed_i = 1,
-          seed_seen = {}, covered = {}, nodes_read = 0, found = {}, a = nil, phase = "index"}
+local function new_pass(d, force, surface)
+  local pass = {pick = {}, drop = {}, seeds = {}, seed_i = 1, started = game.tick,
+                seed_seen = {}, covered = {}, nodes_read = 0, found = {}, a = nil, phase = "index"}
+  pass.cur = sweep.cursor(d, pass, surface, game.tick)
+  return pass
 end
 
-local function index_step(pass)
-  local last = math.min(pass.i + contamination.INDEX_PER_TICK - 1, #pass.ins)
-  for i = pass.i, last do
-    local e = pass.ins[i]
+-- The force's inserters, INDEX_PER_TICK a tick, walked by sweep.lua's chunk cursor: every
+-- inserter of the factory is indexed (no cap), the pass lasts as long as the factory is big.
+local function index_step(pass, force, surface)
+  local function find(area)
+    return surface.find_entities_filtered{force = force, type = "inserter", area = area}
+  end
+  local batch, done = sweep.next(pass, surface, pass.cur, find, contamination.INDEX_PER_TICK,
+                                 game.tick)
+  for _, e in ipairs(batch) do
     if e.valid then
       local pick = try(function() return e.pickup_target end)
       local drop = try(function() return e.drop_target end)
@@ -346,7 +352,7 @@ local function index_step(pass)
         local l = pass.pick[pick.unit_number]
         if l == nil then l = {}; pass.pick[pick.unit_number] = l end
         l[#l + 1] = {ins = e, target = drop}
-        if not pass.seed_seen[pick.unit_number] and #pass.seeds < contamination.MAX_SEEDS then
+        if not pass.seed_seen[pick.unit_number] then
           pass.seed_seen[pick.unit_number] = true
           pass.seeds[#pass.seeds + 1] = pick
         end
@@ -358,8 +364,7 @@ local function index_step(pass)
       end
     end
   end
-  pass.i = last + 1
-  if pass.i > #pass.ins then pass.phase = "lines"; pass.ins = nil end
+  if done then pass.phase = "lines" end
 end
 
 local function lines_step(pass)
@@ -378,7 +383,7 @@ local function lines_step(pass)
   end
   local budget = contamination.NODES_PER_TICK
   while budget > 0 and a.head <= #a.queue and a.count < contamination.MAX_NODES and
-        pass.nodes_read < contamination.MAX_PASS_NODES do
+        true do
     local e = a.queue[a.head]
     a.head = a.head + 1
     if e.valid and a.nodes[e.unit_number] == nil and not pass.covered[e.unit_number] then
@@ -391,12 +396,10 @@ local function lines_step(pass)
       for _, i in ipairs(n.ins) do a.queue[#a.queue + 1] = i end
     end
   end
-  if a.head > #a.queue or a.count >= contamination.MAX_NODES or
-     pass.nodes_read >= contamination.MAX_PASS_NODES then
+  if a.head > #a.queue or a.count >= contamination.MAX_NODES then
     for id in pairs(a.nodes) do pass.covered[id] = true end
     for _, f in ipairs(evaluate(a, pass)) do pass.found[#pass.found + 1] = f end
     pass.a = nil
-    if pass.nodes_read >= contamination.MAX_PASS_NODES then return true end
   end
   return false
 end
@@ -420,6 +423,7 @@ local function finish(st, pass, push)
         fresh = fresh + 1
         local ev = {event = "belt_contaminated"}
         for k2, v in pairs(f) do ev[k2] = v end
+        ev.sweep_s = sweep.seconds(tick - pass.started)
         push(ev)
       end
     end
@@ -441,11 +445,11 @@ function contamination.tick(d, force, surface, push)
   if pass == nil then
     if game.tick - st.last < contamination.CHECK_TICKS then return end
     st.last = game.tick
-    pass = new_pass(force, surface)
+    pass = new_pass(d, force, surface)
     st.pass = pass
   end
   if pass.phase == "index" then
-    index_step(pass)
+    index_step(pass, force, surface)
   elseif lines_step(pass) then
     st.pass = nil
     finish(st, pass, push)
