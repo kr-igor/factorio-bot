@@ -73,3 +73,9 @@ evidence, never about one map. The newest 8 KB are sent.
   with `production` or `finished`. `wait` only when your very next action needs the result and
   nothing else useful can be done, and then with `until` and a short `max_ticks`. A factory you
   keep feeding by hand and waiting on is not automated: automate the feed instead.
+- **Use the best building you have.** Build new lines with the best tier your research and
+  production allow: faster belts, undergrounds and splitters, faster inserters (long-handed only
+  where reach needs it), better assembling machines, electric over stone furnaces, electric
+  over burner drills. Research the next tier when it raises output, make it in the factory
+  rather than by hand, and replace the old tier where it limits a line (a full belt, a slow
+  inserter, a slow assembler), so one machine of the better kind does the work of several.
