@@ -38,6 +38,9 @@ evidence, never about one map. The newest 8 KB are sent.
   waste, and so is a belt or pipe carrying far less than it could or less than its consumers
   need. Fix the ratio (add or remove machines, raise the supply, split or merge belts) until
   each step runs close to full time, rather than adding more of the step that is already idle.
+  Check it with `efficiency` on the area after every build and whenever output disappoints:
+  `output_full` means too many producers for what is taken away (or a blocked output),
+  `no_ingredients` means too few suppliers upstream. Rebalance before building anything new.
 
 - **Keep moving while you craft.** Your crafting queue works while you walk, mine, build and
   fight, so queue crafts and go on with the next job; never stand and wait for crafts to finish
