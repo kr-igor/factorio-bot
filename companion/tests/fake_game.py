@@ -169,6 +169,8 @@ class FakeGame:
         self.circuit_reply: dict = {"entity": {"name": "inserter", "unit_number": 103},
                                     "control": {}, "wires": [], "networks": {}}
         self.circuit_calls: list[dict] = []
+        self.belt_line_reply: dict = {"line": {"belts": 3}, "entries": {}, "exits": {}}
+        self.belt_line_calls: list[dict] = []
         self.network_reply: dict = {"networks": {}, "pending": {
             "ghosts": 0, "by_name": {}, "deconstruct": 0, "deconstruct_by_name": {}},
             "blocked": {"examined": 0}}
@@ -1134,6 +1136,11 @@ class FakeGame:
         self._require_run()
         self.supply_calls.append(dict(args))
         return {**json.loads(json.dumps(self.supply_reply)), "tick": self.tick}
+
+    def _cmd_belt_line(self, args: dict) -> dict:
+        self._require_run()
+        self.belt_line_calls.append(dict(args))
+        return {**json.loads(json.dumps(self.belt_line_reply)), "tick": self.tick}
 
     def _cmd_circuit(self, args: dict) -> dict:
         self._require_run()

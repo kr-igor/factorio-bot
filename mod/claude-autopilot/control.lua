@@ -22,6 +22,8 @@ local combat = require("scripts.combat")
 combat.set_push(events.push)
 local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
+local belts = require("scripts.belts")
+local belt_line = require("scripts.belt_line")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -480,6 +482,54 @@ bridge.register("ap_entity", function(args)
                 " tiles from you: walk closer to inspect it")
   end
   return observe.entity(character, e)
+end)
+
+-- {unit_number | x, y, max_belts?}: the belt line through one belt (belt_line.read), as facts. The
+-- belt must be one the force can see within observe.MAX_RADIUS of the character (remote view with
+-- `surface`: any charted belt); the walk follows belts the force can see.
+bridge.register("ap_belt_line", function(args)
+  local real = observed_character()
+  local character = real
+  if args.surface ~= nil then
+    local surface, why = surfaces.lookup(real.force, args.surface, real)
+    if surface == nil then bridge.fail("bad_args", why) end
+    if surface ~= real.surface then
+      if args.unit_number == nil and not (targets.finite(args.x) and targets.finite(args.y)) then
+        bridge.fail("bad_args", "a belt of another surface: give x and y (remote view)")
+      end
+      character = {position = {x = args.x or 0, y = args.y or 0}, force = real.force,
+                   surface = surface}
+    end
+  end
+  local e
+  if args.unit_number ~= nil then
+    local found = targets.find({character = character}, {unit_number = args.unit_number})
+    if found ~= nil and found.valid and found.surface == character.surface then e = found end
+  elseif targets.finite(args.x) and targets.finite(args.y) then
+    local found = character.surface.find_entities_filtered{
+      area = {{args.x - 0.5, args.y - 0.5}, {args.x + 0.5, args.y + 0.5}},
+      type = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}, limit = 1}
+    e = found[1]
+  end
+  if e ~= nil and (not belts.valid(e) or not honesty.visible(character.force, character.surface, e)) then
+    e = nil
+  end
+  if e == nil then
+    bridge.fail("bad_args", "no belt there (give the unit_number of a belt, underground belt or "
+                .. "splitter, or x and y on one) within " .. observe.MAX_RADIUS .. " tiles of you")
+  end
+  if character == real and geom.distance(real.position, e.position) > observe.MAX_RADIUS then
+    bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
+                " tiles from you: walk closer to read its line")
+  end
+  local max = args.max_belts
+  if max ~= nil and not (type(max) == "number" and max >= 1) then
+    bridge.fail("bad_args", "max_belts must be a positive number")
+  end
+  local sight = honesty.sight(character.force, character.surface)
+  local out = belt_line.read(character, e, max, function(b) return sight.entity(b) end)
+  out.tick = game.tick
+  return out
 end)
 
 -- {unit_number}: a building's circuit settings, its wires and the signals on its networks (what a

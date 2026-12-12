@@ -15,7 +15,7 @@ import json
 from typing import Any
 
 COMPACT_TOOLS = ("area_status", "scan", "research", "observe_self", "build_plan", "wait",
-                 "walk_to")
+                 "walk_to", "do", "belt_line")
 CAP_DEFAULT = 2048
 CAP_DETAIL = 8192
 SCAN_NEAREST = 3          # nearest entities listed per name (scan `limit`, default)
@@ -32,7 +32,7 @@ DETAIL_HELP = {
     "scan": "true: every entity name with 5 nearest each, not the most numerous few.",
     "research": "true: every available technology with its cost or trigger, not just names.",
     "observe_self": "true: also the reach distances and the whole crafting queue.",
-    "build_plan": _MORE, "wait": _MORE, "walk_to": _MORE,
+    "build_plan": _MORE, "wait": _MORE, "walk_to": _MORE, "do": _MORE, "belt_line": _MORE,
 }
 LIMIT_HELP = "Nearest entities listed per name (default 3; with detail 5), 1 to 200."
 

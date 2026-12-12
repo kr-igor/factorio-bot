@@ -27,7 +27,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "supply", "bottlenecks", "efficiency", "network", "circuit", "wire", "set_circuit",
              "set_combinator",
              "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts",
-             "continue_command", "cancel",
+             "continue_command", "cancel", "do", "belt_line",
              "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
              "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill",
@@ -1326,7 +1326,7 @@ VALID = {
     "set_requests": {"unit_number": 103, "requests": [{"item": "coal", "count": 5}]},
     "insert_modules": {"unit_number": 103, "module": "speed-module"},
     "remove_modules": {"unit_number": 103},
-    "circuit": {"unit_number": 103},
+    "circuit": {"unit_number": 103}, "belt_line": {"unit_number": 103},
     "wire": {"from": 103, "to": 104, "color": "red"},
     "set_circuit": {"unit_number": 103, "enable_condition": {
         "signal": "iron-plate", "comparator": "<", "constant": 50}},
@@ -1352,7 +1352,7 @@ VALID = {
     "platform_build": {"platform": "Alpha", "tiles": [{"x1": 5, "y1": 0, "x2": 7, "y2": 2}],
                        "entities": [{"name": "steel-chest", "x": 1, "y": 1}]},
 }
-KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel")]
+KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel", "do")]
 
 
 def test_every_tool_is_in_the_matrix():

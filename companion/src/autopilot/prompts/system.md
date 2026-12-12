@@ -114,7 +114,7 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
   (`hull_damaged`, `out_of_fuel`, `no_thrusters`, `schedule_stuck`, `ghosts_unbuilt`),
   `rocket_ready` (a finished rocket, auto-launch off).
 - `belt_contaminated` (also `area_status` `contaminated`): a belt line carrying an item that
-  nothing downstream takes: `item`, `line_at`, `enters_at` (`via`; `entry_unknown` when not
+  nothing downstream takes where it is in the way: `item`, its `lane`, `line_at`, `enters_at` (`via`; `entry_unknown` when not
   found), and what its consumers do take.
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this
@@ -132,7 +132,7 @@ tool.
 - **No game time:** observations (`observe_self`, `scan`, `map`, `entity`, `data`, `research`,
   `production`, `area_status`, `supply`, `bottlenecks`, `power`, `pollution`, `finished`,
   `can_place`, `network`, `trains`, `enemies`, `rocket_silos`, `platforms`, `landing_pad`,
-  `surfaces`, `circuit`), the planning tools and the notebook. Each result carries the `tick` it
+  `surfaces`, `circuit`, `belt_line`), the planning tools and the notebook. Each result carries the `tick` it
   was taken at. Many reads take a `surface` to read or order on another surface in remote view
   (`surfaces` lists them); alerts and `under_attack` name their `surface`.
 - **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`,
@@ -144,6 +144,7 @@ tool.
   `platform_build`, `use_item`, `grid_insert`, `grid_remove`, `set_research`, `craft_cancel`,
   `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `entity` shows the
   settings these set. What each does: its `tool_help`.
+- **Batches:** `do` runs 1 to 20 steps (`{tool, args}`; `{"unit_number_of": k}` is what step k built) in one call, stopping at the first that fails; `tool_help` has the rest.
 - **Combat:** while another action runs, your gun answers an enemy that hits you (`defended`),
   and such a hit no longer interrupts it unless your health is low or you have no ammunition.
 - **Ghosts and robots:** `place_ghost` (and `build_plan` with `as_ghosts`) orders ghosts anywhere

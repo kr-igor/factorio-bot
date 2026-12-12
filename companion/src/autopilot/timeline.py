@@ -7,7 +7,10 @@ reported when a session started (session id, actual model, Claude Code version, 
 `plan_deleted` record changes to Claude's plan store (name, entries, entities, check; the plan
 itself is in the store and, when given inline, in the tool_call's args). `script_saved` /
 `script_deleted` record changes to Claude's script store (name, bytes, code_sha256; the code
-itself is in the store and in the script_save tool_call's args). Long runs
+itself is in the store and in the script_save tool_call's args). Each step of a `do` batch is a
+`tool_call` of its own tool (args, why, result as the single tool's) with `batch` (the batch id)
+and `step` (1-based); `continued: true` marks the result of a step that yielded and was continued;
+the `do` call itself is a `tool_call` with tool `do` and the trimmed summary. Long runs
 (longrun.py): `checkpoint` (n, name, reason, tick, ok / error, the notebook's text, usage),
 `notes_snapshot` (the notebook every 50 calls), `summary` (calls, wall_s, game_ticks, tokens every
 100 calls), `compaction` (Claude Code compacted its history: the stream's event fields),

@@ -113,7 +113,10 @@
 --     (defences_low: find_entities_filtered of the force's turrets, their ammo inventory, fluidbox
 --     and energy buffer). So does machines.lua (machines_down, power_short: find_entities_filtered of the force's machines, their status, the networks' flow_last_tick). So does contamination.lua (belt_contaminated, area_status's
 --     contaminated: find_entities_filtered of the force's inserters, their pickup / drop targets,
---     the belts' neighbours and transport-line contents, machine recipes).
+--     the belts' neighbours and transport-line contents, machine recipes). So does belts.lua /
+--     belt_line.lua (ap_belt_line, and contamination's lane reading: belt_neighbours, transport
+--     lines, find_entities_filtered of inserters and the tile in front of a line's end, the
+--     force's sight; one read, no writes).
 --     surfaces.lua / watch.lua / events.lua read every surface the force has buildings on (nauvis, a
 --     landed planet, a platform) the same way, and the commands' optional `surface` argument reads
 --     another such surface in remote view (the same sight rules: its charted ground and the force's
