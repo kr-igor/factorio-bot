@@ -51,7 +51,7 @@ local function data()
   return storage.efficiency
 end
 
-local function area_key(a) return a.x1 .. "," .. a.y1 .. "," .. a.x2 .. "," .. a.y2 end
+local function area_key(a) return (a.surface and (a.surface .. "|") or "") .. a.x1 .. "," .. a.y1 .. "," .. a.x2 .. "," .. a.y2 end
 
 local recipes = {}
 local function recipe_info(name)
@@ -225,10 +225,11 @@ function efficiency.on_tick(force, surface)
       cache[key] = nil
     else
       local c = cache[key]
-      if c == nil or now - c.tick >= efficiency.REFRESH_TICKS then
-        c = refresh(force, surface, a)
+      local on = a.surface and game.surfaces[a.surface] or surface
+      if on ~= nil and on.valid ~= false and (c == nil or now - c.tick >= efficiency.REFRESH_TICKS) then
+        c = refresh(force, on, a)
       end
-      sample(a, c)
+      if c ~= nil then sample(a, c) end
     end
   end
 end
@@ -240,6 +241,7 @@ local STATES = {"working", "no_ingredients", "output_full", "no_power", "no_reso
 function efficiency.read(force, surface, area, seconds)
   seconds = math.min(math.max(seconds or efficiency.DEFAULT_SECONDS, 1), efficiency.MAX_SECONDS)
   local d = data()
+  area = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2, surface = surface.name}
   local key = area_key(area)
   local a = d.areas[key]
   local fresh = a == nil
@@ -250,7 +252,8 @@ function efficiency.read(force, surface, area, seconds)
       if oldest == nil or v.last_query < d.areas[oldest].last_query then oldest = k end
     end
     if n >= efficiency.MAX_AREAS then d.areas[oldest] = nil; cache[oldest] = nil end
-    a = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2, last_query = game.tick,
+    a = {x1 = area.x1, y1 = area.y1, x2 = area.x2, y2 = area.y2, surface = area.surface,
+         last_query = game.tick,
          since = game.tick, bins = {}}
     d.areas[key] = a
   end

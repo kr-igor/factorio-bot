@@ -229,6 +229,12 @@ function fake.new_game()
     } } },
   }
   game.connected_players = {}
+  game.get_surface = function(i)
+    for name, s in pairs(game.surfaces) do
+      if name == i or s.index == i then return s end
+    end
+    return nil
+  end
   game.get_player = function(i) return game.players[i] end
   -- a dedicated server unless a test sets game.multiplayer = false; server_save calls are kept
   game.multiplayer, game.saves = true, {}
@@ -409,7 +415,7 @@ function world.add_entity(spec)
   local e = { valid = true, name = spec.name, type = spec.type,
               position = { x = spec.x, y = spec.y }, amount = spec.amount,
               direction = spec.direction or 0, force = spec.force or world.force,
-              minable = spec.minable ~= false, status = spec.status, surface = world.surface }
+              minable = spec.minable ~= false, status = spec.status, surface = spec.surface or world.surface }
   local half = spec.half or 0.9
   e.selection_box = { left_top = { x = spec.x - half, y = spec.y - half },
                       right_bottom = { x = spec.x + half, y = spec.y + half } }
@@ -1090,49 +1096,11 @@ world.surface = {
     world.path_requests[#world.path_requests + 1] = { id = id, params = params }
     return id
   end,
-  find_entities_filtered = function(f)
-    -- the game raises on an unknown entity name; tests list such names in world.unknown_names
-    if type(f.name) == "string" and world.unknown_names and world.unknown_names[f.name] then
-      error("Unknown entity name: " .. f.name)
-    end
-    local out = {}
-    -- a query by collision layers (walk.lua's start check): tests set world.start_collides = true
-    -- for "something overlaps the box"
-    if f.collision_mask ~= nil then
-      if world.start_collides then out[1] = { valid = true } end
-      return out
-    end
-    local types = nil
-    if f.type then
-      types = {}
-      for _, t in ipairs(type(f.type) == "table" and f.type or { f.type }) do types[t] = true end
-    end
-    local force_name = nil
-    if f.force then force_name = type(f.force) == "table" and f.force.name or f.force end
-    for _, e in ipairs(world.entities) do
-      local name_ok = f.name == nil or e.name == f.name
-      if type(f.name) == "table" then
-        name_ok = false
-        for _, n in ipairs(f.name) do if n == e.name then name_ok = true end end
-      end
-      if e.valid and name_ok and (types == nil or types[e.type]) and
-         (force_name == nil or (e.force and e.force.name) == force_name) then
-        local ok = true
-        if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
-        if f.area then
-          local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
-          ok = in_box({ left_top = { x = a.x or a[1], y = a.y or a[2] },
-                        right_bottom = { x = b.x or b[1], y = b.y or b[2] } }, e.position)
-        end
-        if ok then out[#out + 1] = e end
-      end
-    end
-    if f.position and f.radius and world.character and world.character.valid and
-       (f.name == nil or f.name == "character") and (types == nil or types.character) and
-       dist(world.character.position, f.position) <= f.radius then
-      out[#out + 1] = world.character
-    end
-    return out
+  find_entities_filtered = function(f) return world.find_in(world.surface, f) end,
+  count_entities_filtered = function(f)
+    local n = #world.find_in(world.surface, f)
+    if f.limit and n > f.limit then n = f.limit end
+    return n
   end,
   -- Refuses when the snapped collision box would overlap a valid entity's selection box (items on
   -- the ground don't block; an entity of the same fast_replaceable_group at the same position
@@ -1169,6 +1137,78 @@ world.surface = {
   end,
 }
 world.place_checks = {}
+
+-- The entities of `surface` that match a find_entities_filtered filter (an entity's `surface`
+-- field; none: nauvis, world.surface).
+function world.find_in(surface, f)
+  -- the game raises on an unknown entity name; tests list such names in world.unknown_names
+  if type(f.name) == "string" and world.unknown_names and world.unknown_names[f.name] then
+    error("Unknown entity name: " .. f.name)
+  end
+    local out = {}
+    -- a query by collision layers (walk.lua's start check): tests set world.start_collides = true
+    -- for "something overlaps the box"
+    if f.collision_mask ~= nil then
+      if world.start_collides then out[1] = { valid = true } end
+      return out
+    end
+    local types = nil
+    if f.type then
+      types = {}
+      for _, t in ipairs(type(f.type) == "table" and f.type or { f.type }) do types[t] = true end
+    end
+    local force_name = nil
+    if f.force then force_name = type(f.force) == "table" and f.force.name or f.force end
+    for _, e in ipairs(world.entities) do
+      local name_ok = f.name == nil or e.name == f.name
+      if type(f.name) == "table" then
+        name_ok = false
+        for _, n in ipairs(f.name) do if n == e.name then name_ok = true end end
+      end
+      if e.valid and (e.surface or world.surface) == surface and name_ok and (types == nil or types[e.type]) and
+         (force_name == nil or (e.force and e.force.name) == force_name) then
+        local ok = true
+        if f.position and f.radius then ok = dist(e.position, f.position) <= f.radius end
+        if f.area then
+          local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
+          ok = in_box({ left_top = { x = a.x or a[1], y = a.y or a[2] },
+                        right_bottom = { x = b.x or b[1], y = b.y or b[2] } }, e.position)
+        end
+        if ok then out[#out + 1] = e end
+      end
+    end
+    if surface == world.surface and f.position and f.radius and world.character and world.character.valid and
+       (f.name == nil or f.name == "character") and (types == nil or types.character) and
+       dist(world.character.position, f.position) <= f.radius then
+      out[#out + 1] = world.character
+    end
+    return out
+end
+
+-- Another surface (a planet, a platform's): its own entities; world.add_entity{surface = s}.
+-- Tests add it to game.surfaces[name] (and the platform's `surface`).
+function world.new_surface(name, index)
+  local s = { name = name, valid = true, index = index }
+  s.find_entities_filtered = function(f) return world.find_in(s, f) end
+  s.count_entities_filtered = function(f)
+    local n = #world.find_in(s, f)
+    if f.limit and n > f.limit then n = f.limit end
+    return n
+  end
+  s.get_chunks = function() return function() return nil end end
+  s.get_pollution = function() return 0 end
+  s.find_tiles_filtered = function() return {} end
+  s.is_chunk_generated = function() return true end
+  -- the placement calls of nauvis, with the new entity on this surface (a test that patched
+  -- world.surface.create_entity / can_place_entity is followed, as the lookup is at call time)
+  s.can_place_entity = function(spec) return world.surface.can_place_entity(spec) end
+  s.create_entity = function(spec)
+    local e = world.surface.create_entity(spec)
+    if e then e.surface = s end
+    return e
+  end
+  return s
+end
 -- Tiles, pollution and chunks for the observations at scale: world.tiles["x,y"] = tile name (left
 -- top corner; anything else is grass), world.water_tiles = {name = true} (collision layer
 -- water_tile), world.pollution["cx,cy"] = pollution of that chunk, world.chunks = list of {x, y}

@@ -39,6 +39,7 @@
 local run = require("scripts.run")
 local runner = require("scripts.runner")
 local honesty = require("scripts.honesty")
+local surfaces = require("scripts.surfaces")
 
 local events = {}
 
@@ -98,10 +99,28 @@ local function r2(v) return math.floor(v * 100 + 0.5) / 100 end
 local function pos_of(p) return p and {x = r2(p.x), y = r2(p.y)} or nil end
 
 -- The run's force, or nil when no run is running / no character.
+-- Every surface the force has buildings on, and the character's (surfaces.lua).
+local function watched_surfaces(character)
+  local out, seen = {}, {}
+  for _, r in ipairs(surfaces.watched(character.force)) do
+    out[#out + 1] = r.surface
+    seen[r.surface] = true
+  end
+  if not seen[character.surface] then out[#out + 1] = character.surface end
+  return out
+end
+
 local function run_force()
   if run.state() ~= "running" then return nil end
   -- the character's force; while it is dead, the player's (runner.force)
   return runner.force(runner.resolve())
+end
+
+-- The name of the surface an entity stands on (nil when it can't be read).
+local function surface_name(e)
+  local ok, n = pcall(function() return e.surface.name end)
+  if ok then return n end
+  return nil
 end
 
 local function push(e)
@@ -142,7 +161,7 @@ function events.on_built(ev)
   local e = ev.entity
   if force == nil or e == nil or not e.valid or NOT_BUILDINGS[e.type] then return end
   if not same_force(e.force, force) then return end
-  push({event = "built", name = e.name, unit_number = e.unit_number, position = pos_of(e.position),
+  push({event = "built", surface = surface_name(e), name = e.name, unit_number = e.unit_number, position = pos_of(e.position),
         by = ev.player_index and "player" or "script"})
 end
 
@@ -171,7 +190,7 @@ function events.on_entity_died(ev)
   if okr and r then recipe = r.name end
   local okb, bt = pcall(function() return e.belt_to_ground_type end)
   if okb and (bt == "input" or bt == "output") then belt_type = bt end
-  push({event = "destroyed", name = e.name, unit_number = e.unit_number,
+  push({event = "destroyed", surface = surface_name(e), name = e.name, unit_number = e.unit_number,
         position = pos_of(e.position), cause = cause, direction = direction, recipe = recipe,
         belt_type = belt_type})
 end
@@ -215,7 +234,7 @@ function events.on_entity_damaged(ev)
   local health = nil
   local okh, h = pcall(function() return e.health end)
   if okh and type(h) == "number" then health = r1(h) end
-  push({event = "attacked", name = e.name, unit_number = e.unit_number,
+  push({event = "attacked", surface = surface_name(e), name = e.name, unit_number = e.unit_number,
         position = pos_of(e.position), cause = cause, health = health})
 end
 
@@ -242,13 +261,14 @@ local function network_poles(character)
   end
   if stale then
     local by_id = {}
-    local ok, found = pcall(function()
-      return character.surface.find_entities_filtered{type = "electric-pole",
-                                                      force = character.force}
-    end)
-    for _, p in pairs(ok and found or {}) do
-      local id = p.electric_network_id
-      if id ~= nil and by_id[id] == nil then by_id[id] = p end
+    for _, s in ipairs(watched_surfaces(character)) do
+      local ok, found = pcall(function()
+        return s.find_entities_filtered{type = "electric-pole", force = character.force}
+      end)
+      for _, p in pairs(ok and found or {}) do
+        local id = p.electric_network_id
+        if id ~= nil and by_id[id] == nil then by_id[id] = p end
+      end
     end
     d.poles, d.poles_tick, d.poles_dirty = by_id, game.tick, nil
   end
@@ -270,7 +290,7 @@ local function check_power(character)
             d.power.low_since[id] = game.tick
           elseif game.tick - since >= events.POWER_LOW_TICKS and not d.power.reported[id] then
             d.power.reported[id] = true
-            push({event = "power_low", network = id,
+            push({event = "power_low", surface = surface_name(pole), network = id,
                   satisfaction = math.floor(s * 100 + 0.5) / 100,
                   demand_w = math.floor(flow.maximum_consumption * 60 + 0.5),
                   production_max_w = math.floor((flow.maximum_production or 0) * 60 + 0.5),
@@ -287,9 +307,17 @@ local function check_power(character)
   end
 end
 
+local check_spawners_on
+
 local function check_spawners(character)
+  for _, surface in ipairs(watched_surfaces(character)) do
+    check_spawners_on(character, surface)
+  end
+end
+
+function check_spawners_on(character, surface)
   local d = data()
-  local surface, force = character.surface, character.force
+  local force = character.force
   local ok, spawners = pcall(function()
     return surface.find_entities_filtered{type = "unit-spawner"}
   end)
@@ -305,7 +333,7 @@ local function check_spawners(character)
       if okp and type(p) == "number" and p > 0 then
         d.spawners_polluted[s.unit_number] = true
         local dx, dy = s.position.x - spawn.x, s.position.y - spawn.y
-        push({event = "pollution_at_spawner", name = s.name, unit_number = s.unit_number,
+        push({event = "pollution_at_spawner", surface = surface.name, name = s.name, unit_number = s.unit_number,
               position = pos_of(s.position), pollution = r1(p),
               distance = r1(math.sqrt(dx * dx + dy * dy))})
       end
@@ -342,7 +370,10 @@ local function read_alerts(player)
   if not ok or type(all) ~= "table" then return end
   local d = data()
   local seen = {}
-  for _, by_type in pairs(all) do
+  for surface_index, by_type in pairs(all) do
+    local sname = nil
+    local oks, sf = pcall(function() return game.get_surface(surface_index) end)
+    if oks and sf ~= nil then sname = sf.name end
     for t, list in pairs(by_type) do
       for _, a in pairs(list) do
         local target = a.target
@@ -350,13 +381,13 @@ local function read_alerts(player)
         local where = a.position or (tvalid and target.position) or nil
         local id = tvalid and target.unit_number or
                    (where and (r2(where.x) .. "," .. r2(where.y))) or tostring(a.tick)
-        local key = tostring(t) .. "@" .. tostring(id)
+        local key = tostring(t) .. "@" .. tostring(id) .. "@" .. tostring(surface_index)
         seen[key] = true
         if not d.alerts_seen[key] then
           local name = tvalid and target.name or (a.prototype and a.prototype.name) or nil
           local msg = nil
           if a.message ~= nil and type(a.message) == "string" then msg = a.message end
-          push({event = "alert", alert = alert_name(t), name = name, position = pos_of(where),
+          push({event = "alert", surface = sname, alert = alert_name(t), name = name, position = pos_of(where),
                 message = msg})
         end
       end

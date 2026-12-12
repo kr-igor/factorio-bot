@@ -243,6 +243,7 @@ function space.platform_row(p, full)
   local cur = sched.records[sched.current or 1]
   local row = {
     index = p.index, name = p.name, state = space.state_name(p.state),
+    surface = surface and try(function() return surface.name end) or nil,
     paused = try(function() return p.paused end) or false,
     location = loc and loc.name or nil,
     speed = r2(try(function() return p.speed end) or 0),
@@ -433,7 +434,7 @@ local function check_platforms(d, st, force, tick, push)
       if #listed > 0 then
         table.sort(listed, function(a, b) return a.reason < b.reason end)
         rows[#rows + 1] = {index = idx, name = p.name, state = row.state, location = row.location,
-                           trouble = listed}
+                           surface = row.surface, trouble = listed}
       end
     end
     ::continue::
@@ -453,8 +454,8 @@ local function check_platforms(d, st, force, tick, push)
   for _, r in ipairs(rows) do
     for _, t in ipairs(r.trouble) do t.unit.reported = true t.unit = nil end
   end
-  push({event = "platform_trouble", count = #rows, platforms = listed,
-        sweep_s = sweep.seconds(ticks),
+  push({event = "platform_trouble", surface = listed[1] and listed[1].surface or nil,
+        count = #rows, platforms = listed, sweep_s = sweep.seconds(ticks),
         more = #rows > #listed and #rows - #listed or nil})
 end
 

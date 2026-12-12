@@ -27,6 +27,7 @@ class AttackLog:
                 c = self.character or {"hits": 0, "by": set()}
                 c["hits"] += 1
                 c["at"] = pos
+                c["surface"] = e.get("surface")
                 c["health"] = e.get("health")
                 if e.get("cause"):
                     c["by"].add(e["cause"])
@@ -39,10 +40,13 @@ class AttackLog:
             except (KeyError, TypeError, ValueError):
                 continue
             # one place per attack: join the nearest place within CELL tiles, else start one
+            surface = e.get("surface")
             key = next((k for k, q in self.places.items()
-                        if abs(q["at"]["x"] - x) <= CELL and abs(q["at"]["y"] - y) <= CELL),
-                       (round(x), round(y)))
+                        if q.get("surface") == surface
+                        and abs(q["at"]["x"] - x) <= CELL and abs(q["at"]["y"] - y) <= CELL),
+                       (surface, round(x), round(y)))
             p = self.places.setdefault(key, {"at": {"x": pos["x"], "y": pos["y"]},
+                                             "surface": surface,
                                              "attacked": 0, "destroyed": {}, "by": set(),
                                              "first_tick": e.get("tick"), "last_tick": 0})
             if e["event"] == "attacked":
@@ -68,13 +72,15 @@ class AttackLog:
         if self.character is not None:
             c = self.character
             res["you"] = {"hits": c["hits"], "health": c["health"], "at": c["at"],
+                          **({"surface": c["surface"]} if c.get("surface") else {}),
                           "by": sorted(c["by"]),
                           "seconds_ago": round(max(0, tick - c["last_tick"]) / 60),
                           **({"died": True} if c["died"] else {})}
         places = sorted(self.places.values(), key=lambda p: -p["last_tick"])
         out = []
         for p in places[:MAX_PLACES]:
-            out.append({"at": p["at"], "attacked": p["attacked"], "destroyed": p["destroyed"],
+            out.append({**({"surface": p["surface"]} if p.get("surface") else {}),
+                        "at": p["at"], "attacked": p["attacked"], "destroyed": p["destroyed"],
                         "by": sorted(p["by"]),
                         "seconds_ago": round(max(0, tick - p["last_tick"]) / 60)})
         if out:

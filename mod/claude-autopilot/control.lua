@@ -21,6 +21,7 @@ local bases = require("scripts.bases")
 local combat = require("scripts.combat")
 combat.set_push(events.push)
 local space = require("scripts.space")
+local surfaces = require("scripts.surfaces")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -67,15 +68,24 @@ run.set_on_change(gui.refresh_all)
 run.set_interrupt(runner.interrupt)
 gui.set_command_running(runner.running)
 -- The panel's progress row (display only): items per second of `item` the run's force produced on
--- the run's character's surface, averaged over the last game minute (the production window's
+-- every surface the force has buildings on (the run's character's when none), averaged over the last game minute (the production window's
 -- 1 m tab; get_flow_count is per minute there: observe.production). nil when it can't be read.
 gui.set_rate_reader(function(item)
   local _, character = runner.resolve()
   if character == nil or not character.valid then return nil end
   local ok, per_min = pcall(function()
     if prototypes.item[item] == nil then return nil end
-    return character.force.get_item_production_statistics(character.surface).get_flow_count{
-      name = item, category = "input", precision_index = defines.flow_precision_index.one_minute}
+    local total, any = 0, false
+    for _, r in ipairs(surfaces.watched(character.force)) do
+      any = true
+      total = total + character.force.get_item_production_statistics(r.surface).get_flow_count{
+        name = item, category = "input", precision_index = defines.flow_precision_index.one_minute}
+    end
+    if not any then
+      total = character.force.get_item_production_statistics(character.surface).get_flow_count{
+        name = item, category = "input", precision_index = defines.flow_precision_index.one_minute}
+    end
+    return total
   end)
   if not ok or type(per_min) ~= "number" then return nil end
   return per_min / 60
@@ -386,7 +396,19 @@ bridge.register("ap_scan", function(args)
       if known and not known[t] then bridge.fail("bad_args", "unknown entity type " .. t) end
     end
   end
-  return observe.scan(observed_character(), radius, types)
+  local character = observed_character()
+  local centre = character
+  if args.surface ~= nil then
+    local surface, why = surfaces.lookup(character.force, args.surface, character)
+    if surface == nil then bridge.fail("bad_args", why) end
+    if surface ~= character.surface then
+      if not (targets.finite(args.x) and targets.finite(args.y)) then
+        bridge.fail("bad_args", "scan of another surface needs x and y (the centre, in remote view)")
+      end
+      centre = {position = {x = args.x, y = args.y}, force = character.force, surface = surface}
+    end
+  end
+  return observe.scan(centre, radius, types)
 end)
 
 -- {technology?}: the force's research (observe.research): current, progress, queue, what can be
@@ -409,8 +431,34 @@ end)
 -- (a player can't open another force's buildings). An entity the force can't see gets the same
 -- answer as no entity at all, so the reply never tells what is in an uncharted chunk.
 bridge.register("ap_entity", function(args)
-  local character = observed_character()
-  local e, why = targets.find({character = character}, args)
+  local real = observed_character()
+  local character = real
+  local remote = nil
+  if args.surface ~= nil then
+    local surface, why = surfaces.lookup(real.force, args.surface, real)
+    if surface == nil then bridge.fail("bad_args", why) end
+    if surface ~= real.surface then
+      remote = surface
+      if args.unit_number == nil and not (targets.finite(args.x) and targets.finite(args.y)) then
+        bridge.fail("bad_args", "an entity of another surface: give x, y and name (remote view)")
+      end
+      character = {position = {x = args.x or 0, y = args.y or 0}, force = real.force,
+                   surface = surface}
+    end
+  end
+  local e, why
+  if remote ~= nil and args.unit_number ~= nil then
+    local ok, found = pcall(function() return game.get_entity_by_unit_number(args.unit_number) end)
+    if ok and found ~= nil and found.valid and found.surface == remote then
+      e = found
+      character.position = e.position
+    else
+      why = "no entity with unit_number " .. tostring(args.unit_number) .. " on " .. remote.name ..
+            " (give x, y and name)"
+    end
+  else
+    e, why = targets.find({character = character}, args)
+  end
   if e ~= nil and not honesty.visible(character.force, character.surface, e) then
     if args.unit_number ~= nil then
       why = "no entity with unit_number " .. args.unit_number .. " within " ..
@@ -421,8 +469,8 @@ bridge.register("ap_entity", function(args)
     e = nil
   end
   if e == nil then bridge.fail("bad_args", why) end
-  if e.surface ~= character.surface or
-     geom.distance(character.position, e.position) > observe.MAX_RADIUS then
+  if remote == nil and (e.surface ~= character.surface or
+     geom.distance(character.position, e.position) > observe.MAX_RADIUS) then
     bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
                 " tiles from you: walk closer to inspect it")
   end
@@ -494,7 +542,13 @@ bridge.register("ap_production", function(args)
     bridge.fail("bad_args", "give items (and / or fluids): a list of names, e.g. "
                 .. "[\"iron-plate\"]")
   end
-  return observe.production(character, items, fluids, seconds)
+  local surface = nil
+  if args.surface ~= nil then
+    local why
+    surface, why = surfaces.lookup(character.force, args.surface, character)
+    if surface == nil then bridge.fail("bad_args", why) end
+  end
+  return observe.production(character, items, fluids, seconds, surface)
 end)
 
 -- {x1, y1, x2, y2}: an area of at most `max_side` tiles per side (x1 < x2, y1 < y2), whole
@@ -522,18 +576,27 @@ end
 
 -- The run's character (or player) for observations that read the force's world; while dead on
 -- the test server (no player), nil with the dead character's force and surface.
-local function observer()
+-- With args.surface (a surface name, a platform name or index: surfaces.lua), the surface is
+-- that one: a read in remote view of a surface the force has buildings on.
+local function observer(args)
   local player, character, dead = observed()
   local ctl = character or player
-  if ctl == nil then return nil, dead.force, dead.surface end
-  return ctl, ctl.force, ctl.surface
+  local force, surface
+  if ctl == nil then force, surface = dead.force, dead.surface else force, surface = ctl.force, ctl.surface end
+  if args ~= nil and args.surface ~= nil then
+    local s, why = surfaces.lookup(force, args.surface, {surface = surface})
+    if s == nil then bridge.fail("bad_args", why) end
+    surface = s
+  end
+  if ctl == nil then return nil, force, surface end
+  return ctl, force, surface
 end
 
 -- {x1, y1, x2, y2} (at most 256 tiles per side): the force's buildings there as alt-mode shows
 -- them (observe.area_status).
 bridge.register("ap_area_status", function(args)
   local area = area_arg(args, observe.MAX_AREA_SIDE, false)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return observe.area_status(force, surface, area)
 end)
 
@@ -556,7 +619,7 @@ bridge.register("ap_supply", function(args)
       end
     end
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return supply.supply(force, surface, area, items)
 end)
 
@@ -575,7 +638,7 @@ bridge.register("ap_efficiency", function(args)
   if seconds ~= nil and (type(seconds) ~= "number" or seconds < 1) then
     bridge.fail("bad_args", "seconds must be a number of at least 1")
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return efficiency.read(force, surface, area, seconds)
 end)
 
@@ -590,7 +653,7 @@ bridge.register("ap_network", function(args)
   if args.radius ~= nil and (not targets.finite(args.radius) or args.radius <= 0) then
     bridge.fail("bad_args", "radius must be a positive number")
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   local _, character = observed()
   return construction.read(force, surface, character, args)
 end)
@@ -599,14 +662,14 @@ end)
 -- area, and what the next unlocked tier would change (supply.bottlenecks).
 bridge.register("ap_bottlenecks", function(args)
   local area = area_arg(args, observe.MAX_AREA_SIDE, false)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return supply.bottlenecks(force, surface, area)
 end)
 
 -- {unit_number?}: that pole's electric network, else every network with a pole of the force
 -- (observe.power).
 bridge.register("ap_power", function(args)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   local pole = nil
   if args.unit_number ~= nil then
     local n = args.unit_number
@@ -630,7 +693,7 @@ bridge.register("ap_pollution", function(args)
      radius > observe.MAX_POLLUTION_RADIUS then
     bridge.fail("bad_args", "radius must be a number from 1 to " .. observe.MAX_POLLUTION_RADIUS)
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return observe.pollution(force, surface, radius, events.attack_counts())
 end)
 
@@ -643,7 +706,7 @@ bridge.register("ap_enemies", function(args)
   if args.radius ~= nil and (not targets.finite(args.radius) or args.radius <= 0) then
     bridge.fail("bad_args", "radius must be a positive number")
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   local _, character = observed()
   return bases.read(force, surface, character, args)
 end)
@@ -660,15 +723,23 @@ bridge.register("ap_trains", function(args)
   if args.station ~= nil and (type(args.station) ~= "string" or args.station == "") then
     bridge.fail("bad_args", "station must be a stop's name")
   end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return trains.read(force, surface, args)
 end)
 
 -- The force's rocket silos on the observer's surface (space.silos): status, parts, auto-launch,
 -- cargo.
 bridge.register("ap_rocket_silos", function(args)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return space.silos(force, surface)
+end)
+
+-- {}: every surface the force has buildings on (surfaces.read): buildings, power, labs, alerts, the
+-- character's surface, platforms with their location.
+bridge.register("ap_surfaces", function(args)
+  local player, character, dead = observed()
+  local force = runner.force(player, character, dead)
+  return surfaces.read(force, character, player)
 end)
 
 -- {name? | index?, limit?}: the force's space platforms (space.platforms): state, route, speed,
@@ -689,7 +760,7 @@ end)
 
 -- The force's cargo landing pads on the observer's surface (space.pads).
 bridge.register("ap_landing_pad", function(args)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return space.pads(force, surface)
 end)
 
@@ -697,7 +768,7 @@ end)
 -- companion's planning tools (observe.tiles).
 bridge.register("ap_tiles", function(args)
   local area = area_arg(args, observe.MAX_TILES_SIDE, true)
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return observe.tiles(force, surface, area)
 end)
 
@@ -709,7 +780,7 @@ bridge.register("ap_finished", function(args)
   end
   local ok, p = pcall(function() return prototypes.recipe[recipe] end)
   if not ok or p == nil then bridge.fail("bad_args", "unknown recipe " .. recipe) end
-  local _, force, surface = observer()
+  local _, force, surface = observer(args)
   return observe.finished(force, surface, recipe)
 end)
 
@@ -717,7 +788,7 @@ end)
 -- patches, enemy bases and the force's buildings over the charted area (or that part of it),
 -- nearest to the character first, paged. Reads only (mod storage: map.lua's per-chunk cache).
 bridge.register("ap_map", function(args)
-  local ctl, force, surface = observer()
+  local ctl, force, surface = observer(args)
   local _, _, dead = observed()
   local from
   if ctl ~= nil then
@@ -726,6 +797,8 @@ bridge.register("ap_map", function(args)
     from = runner.respawn_position(dead)
   end
   local view = {page = 1, kinds = {}}
+  local remote = ctl ~= nil and args.surface ~= nil and surface ~= ctl.surface
+  if remote then from = {x = 0, y = 0} end   -- another surface: distances are from its origin
   local has_area = args.x1 ~= nil or args.y1 ~= nil or args.x2 ~= nil or args.y2 ~= nil
   if has_area and args.radius ~= nil then
     bridge.fail("bad_args", "give an area (x1, y1, x2, y2) or a radius (with x, y), not both")
@@ -773,6 +846,12 @@ bridge.register("ap_map", function(args)
       bridge.fail("bad_args", "resource must be a resource name, e.g. iron-ore")
     end
     view.resource = name
+  end
+  if remote then
+    if view.centre then from = view.centre
+    elseif view.area then
+      from = {x = (view.area.x1 + view.area.x2) / 2, y = (view.area.y1 + view.area.y2) / 2}
+    end
   end
   return map.view(force, surface, from, view)
 end)

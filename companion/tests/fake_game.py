@@ -153,6 +153,12 @@ class FakeGame:
                                            "max_underground_distance": 10, "placed_by": {}},
         }
         self.production: dict[str, tuple[float, float]] = {}  # name -> (produced, consumed)
+        # surface name -> production of that surface (a surface not here reads self.production)
+        self.surface_production: dict[str, dict[str, tuple[float, float]]] = {}
+        self.surface_rows: list[dict] = [{"surface": "nauvis", "index": 1, "character": True,
+                                          "buildings": 0, "power": {"networks": 0, "poles": 0},
+                                          "labs": {"count": 0, "working": 0}, "alerts": 0}]
+        self.surface_calls: list[tuple[str, dict]] = []  # (command, args) of reads with `surface`
         # Observations at scale: canned replies (as the mod sends them: empty lists as {}), and
         # ap_tiles from a function of the area (tests set it). ap_finished reads `entities`
         # (recipe, products_finished, entity_status).
@@ -1069,12 +1075,14 @@ class FakeGame:
         seconds = args.get("seconds", 60)
         if seconds not in (60, 600, 3600):
             raise _BadArgs("seconds must be 60, 600 or 3600")
-        out: dict[str, Any] = {"seconds": seconds, "surface": "nauvis", "tick": self.tick}
+        surface = args.get("surface") or "nauvis"
+        stats = self.surface_production.get(surface, self.production)
+        out: dict[str, Any] = {"seconds": seconds, "surface": surface, "tick": self.tick}
         for key in ("items", "fluids"):
             if key in args:
                 out[key] = {}
                 for n in args[key]:
-                    p, c = self.production.get(n, (0, 0))
+                    p, c = stats.get(n, (0, 0))
                     out[key][n] = {"produced_per_min": p * 60 / seconds,
                                    "consumed_per_min": c * 60 / seconds,
                                    "produced": p, "consumed": c,
@@ -1093,8 +1101,15 @@ class FakeGame:
             raise _BadArgs(f"the area is at most {max_side} tiles per side: split it")
         return area
 
+    def _cmd_surfaces(self, args: dict) -> dict:
+        self._require_run()
+        rows = json.loads(json.dumps(self.surface_rows))
+        return {"surfaces": rows, "count": len(rows), "tick": self.tick}
+
     def _cmd_area_status(self, args: dict) -> dict:
         self._require_run()
+        if "surface" in args:
+            self.surface_calls.append(("area_status", dict(args)))
         area = self._area(args, 256)
         return {"area": area, **json.loads(json.dumps(self.area_status_reply)), "tick": self.tick}
 
