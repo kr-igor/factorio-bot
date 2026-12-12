@@ -149,7 +149,15 @@ class Settings:
     # Compacting near this size instead of 300k+ halves what every API call re-reads. 0: Claude Code's own.
     # Context size (tokens) past which Claude is asked to update its notebook and reply HANDOFF;
     # the daemon then starts a fresh session. 0: no handoffs. Hard limit: this + 40000.
-    handoff_tokens: int = 130_000
+    # Default 100000 (was 130000), from the measured cost of a session: the fixed part of the
+    # context (system prompt, rules, tool list) is about 20k after the context cuts (it was 57k)
+    # and a turn adds about 1.8k (result 0.4k, thinking and call 1.4k), so a session of N turns
+    # holds F + 1.8k*N tokens and every turn re-reads all of it. At 130000 a session is 61
+    # turns and re-reads 75k per turn on average; at 100000, 44 turns and 60k per turn (-20%),
+    # at a handoff cost of about 3 calls per session (notes_read, observe_self, goal; 7% of 44
+    # turns) plus the notebook's 1 to 1.5k tokens. Lower thresholds lose more to handoffs than
+    # they save (70000: 28 turns, 11% in handoff calls, 45k per turn).
+    handoff_tokens: int = 100_000
     autocompact_tokens: int = 180_000
     # Claude Code's --effort (low, medium, high, xhigh, max); None: its default
     # (AUTOPILOT_EFFORT).
@@ -182,7 +190,7 @@ class Settings:
     # Who plays: "claude" (Claude Code, claude_bin) or "local" (autopilot.localplayer against an
     # OpenAI-compatible server; AUTOPILOT_LOCAL_* in localplayer.py). With local, the context it
     # reports is trimmed to AUTOPILOT_LOCAL_CONTEXT (60000), so set AUTOPILOT_HANDOFF_TOKENS
-    # below that (about 50000) if handoffs are wanted; the default 130000 is not forced. "codex":
+    # below that (about 50000) if handoffs are wanted; the default 100000 is not forced. "codex":
     # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
     # keeps and compacts its own context, so the daemon's handoff never fires for it.
     player: str = "claude"
@@ -227,7 +235,7 @@ class Settings:
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
-            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 130_000)),
+            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 100_000)),
             "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "180000")),
             "effort": _effort(env.get("AUTOPILOT_EFFORT")),
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),

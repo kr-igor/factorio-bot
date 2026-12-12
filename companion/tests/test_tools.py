@@ -32,7 +32,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
              "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill",
              "rebuild_list", "rebuild_plan"}
-ALL_TOOLS |= {"script_save", "script_run", "script_show", "script_list", "script_delete"}
+ALL_TOOLS |= {"tool_help", "script_save", "script_run", "script_show", "script_list", "script_delete"}
 
 
 def _tool_calls(run):
@@ -44,7 +44,7 @@ def _tool_calls(run):
 async def test_lists_exactly_the_game_tools_with_closed_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | set(
-        PLANNING_TOOLS) | {"notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki"}
+        PLANNING_TOOLS) | {"tool_help", "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki"}
     for t in listed.values():
         assert t.description
         assert "additionalProperties" not in t.input_schema  # unknown arguments are refused by dispatch
@@ -170,13 +170,13 @@ async def test_scan_patches_trees_and_counts(tools, fake_game):
     assert r["entity_counts"] == {"container": 1}
 
 
-async def test_empty_lists_from_the_game_become_lists(tools, fake_game):
+async def test_empty_lists_from_the_game_become_lists(game, fake_game):
     # The real mod's helpers.table_to_json writes an empty Lua table as {}.
     fake_game.raw_reply_override = ('{"ok":true,"entities":{},"entity_counts":{},"resources":{},'
                                     '"trees":{"count":0,"nearest":{}},'
                                     '"rocks":{"count":0,"nearest":{}},"radius":5,"tick":7}')
-    r = await tools.call("scan", {"radius": 5})
-    assert r["status"] == "ok" and r["entities"] == [] and r["resources"] == []
+    r = await game.scan(5)  # the client's reply; the tool result then drops the empty values
+    assert r["entities"] == [] and r["resources"] == []
     assert r["trees"]["nearest"] == [] and r["rocks"]["nearest"] == []
     assert r["entity_counts"] == {}
 
@@ -199,7 +199,7 @@ async def test_walk_to_records_timeline(tools, fake_game, run):
     await tools.call("observe_self")  # learn the tick
     r = await tools.call("walk_to", {"x": 5, "y": 0, "why": "reach the tree"})
     assert r["status"] == "finished" and r["tick"] == tick0 + 90
-    assert set(r) >= {"status", "reason", "report", "tick"} and "events" not in r
+    assert set(r) >= {"status", "report", "tick"} and "events" not in r
     assert fake_game.acts == [("walk_to", {"x": 5, "y": 0})]
     e = _tool_calls(run)[-1]
     assert e["tool"] == "walk_to" and e["why"] == "reach the tree"
@@ -599,7 +599,7 @@ async def test_build_plan_schema(tools):
     schema = listed["build_plan"].input_schema
     assert set(schema["required"]) == {"why"}
     assert set(schema["properties"]) == {"why", "entities", "lines", "partial", "skip_built",
-                                         "plan_name", "as_ghosts"}
+                                         "plan_name", "as_ghosts", "detail"}
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
     assert "partial" in d and "your own design" in d  # no example layout (no templates)
@@ -686,7 +686,7 @@ async def test_build_plan_no_item_reports_missing_items(tools, fake_game):
         "missing_items": {"burner-mining-drill": 1}, "ticks": 0})
     r = await tools.call("build_plan", {"entities": BLOCK, "why": "w"})
     assert r["reason"] == "no_item" and r["report"]["missing_items"] == {"burner-mining-drill": 1}
-    assert r["report"]["built"] == []
+    assert r["report"].get("built", []) == []
 
 
 async def test_build_plan_yields_at_the_cap_and_continues(tools, fake_game, settings):
@@ -881,7 +881,7 @@ async def test_configure_set_research_research_schemas(tools):
     assert set(sr["required"]) == {"why"}
     assert set(sr["properties"]) == {"why", "technology", "queue"}
     rs = listed["research"].input_schema
-    assert rs.get("required", []) == [] and set(rs["properties"]) == {"technology"}
+    assert rs.get("required", []) == [] and set(rs["properties"]) == {"technology", "detail"}
 
 
 @pytest.mark.parametrize("args", [
@@ -968,12 +968,13 @@ async def test_set_research_prerequisites_missing_passes_through(tools, fake_gam
 
 async def test_research_observation(tools, fake_game, run):
     r = await tools.call("research")
-    assert r["status"] == "ok" and r["queue"] == [] and "current" not in r
+    assert r["status"] == "ok" and "queue" not in r and "current" not in r  # empty: dropped
+    assert r["available"] == ["electronics", "steam-power"]  # names only by default
+    r = await tools.call("research", {"detail": True})
     assert [t["name"] for t in r["available"]] == ["electronics", "steam-power"]
     fake_game.research_queue = ["automation"]
     r = await tools.call("research", {"technology": "automation"})
-    assert r["current"] == "automation" and r["technology"]["prerequisites"] == []
-    assert r["technology"]["unlocks"] == []
+    assert r["current"] == "automation" and "prerequisites" not in r["technology"]
     r = await tools.call("research", {"technology": "Bad Name"})
     assert r["status"] == "error" and r["reason"] == "bad_args"
     assert [c["tool"] for c in _tool_calls(run)][-3:] == ["research"] * 3
@@ -1011,7 +1012,7 @@ async def test_wait_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     w = listed["wait"].input_schema
     assert set(w["required"]) == {"why"}
-    assert set(w["properties"]) == {"why", "ticks", "until", "max_ticks"}
+    assert set(w["properties"]) == {"why", "ticks", "until", "max_ticks", "detail"}
     assert "continue_command" in listed["wait"].description
 
 
@@ -1362,7 +1363,7 @@ def test_every_tool_is_in_the_matrix():
 async def test_every_action_happy_and_blocked(tools, fake_game, run, name):
     r = await tools.call(name, {**VALID[name], "why": f"happy {name}"})
     assert r["status"] == "finished", r
-    assert set(r) >= {"status", "reason", "report", "tick"}
+    assert set(r) >= {"status", "report", "tick"}
     fake_game.set_outcome(name, "blocked", "out_of_reach", 0, {"detail": "too far"})
     r = await tools.call(name, {**VALID[name], "why": f"blocked {name}"})
     assert r["status"] == "blocked" and r["reason"] == "out_of_reach"
@@ -1399,8 +1400,19 @@ async def test_notes_write_too_long_is_refused(tools, run):
     assert run.notes_read() == ""
     r = await tools.call("notes_write", {"text": "é" * 8193})  # 16386 bytes in UTF-8
     assert r["reason"] == "notes_too_long" and run.notes_read() == ""
-    r = await tools.call("notes_write", {"text": "x" * 16384})
-    assert r == {"status": "ok", "chars": 16384, "bytes": 16384}
+    r = await tools.call("notes_write", {"text": "x" * 6001})
+    assert r["reason"] == "notes_too_long" and "Summarise" in r["detail"]
+    assert run.notes_read() == ""
+    r = await tools.call("notes_write", {"text": "x" * 3000})
+    assert r == {"status": "ok", "chars": 3000, "bytes": 3000}
+    r = await tools.call("notes_write", {"text": "x" * 6000})
+    assert r["status"] == "ok" and "summarise" in r["warning"]
+    # a long notebook from before the cap may be condensed, not grown
+    run.notes_write("y" * 10000)
+    r = await tools.call("notes_write", {"text": "x" * 9000, "replace": True})
+    assert r["status"] == "ok"
+    r = await tools.call("notes_write", {"text": "x" * 9100, "replace": True})
+    assert r["reason"] == "notes_too_long"
 
 
 @pytest.mark.parametrize("args", [
@@ -1426,8 +1438,8 @@ async def test_scale_observation_schemas(tools):
 
 async def test_area_status_lists_normalised_and_args_passed(tools, fake_game, run):
     r = await tools.call("area_status", {"x1": -10.5, "y1": 0, "x2": 20, "y2": 30})
-    assert r["status"] == "ok" and r["problems"] == [] and r["runs"] == []
-    assert r["machines"] == {} and r["inserters"] == {}
+    assert r["status"] == "ok" and "problems" not in r and "runs" not in r  # empty: dropped
+    assert "machines" not in r and "inserters" not in r
     assert any('"x1":-10.5' in line for line in fake_game.received if "ap_area_status" in line)
     fake_game.area_status_reply = {
         "machines": {"assembling-machine-1": {"no_ingredients": 1}},
@@ -1440,7 +1452,7 @@ async def test_area_status_lists_normalised_and_args_passed(tools, fake_game, ru
                                                              "right": {}}}]}
     r = await tools.call("area_status", {"x1": 0, "y1": 0, "x2": 8, "y2": 8})
     assert r["problems"][0]["lacks"] == {"electronic-circuit": 2}
-    assert r["runs"][0]["items"]["right"] == {}
+    assert r["runs"][0]["items"] == {"left": {"iron-plate": 12}}
     assert _tool_calls(run)[-1]["why"] is None
 
 

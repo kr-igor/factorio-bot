@@ -118,7 +118,8 @@ HANDOFF_PROMPT = ("This is a new session continuing the same run after a planned
 HANDOFF_WORD = "HANDOFF"
 HANDOFF_NOTICE = ("Your context is nearly full. Bring your notebook up to date now (notes_write: "
                   "state, components, open problems, next steps), then reply HANDOFF. A fresh "
-                  "session continues from your notebook.")
+                  "session continues from your notebook, and reads all of it: keep it short, "
+                  "under 3 KB. Summarise, drop history.")
 
 
 RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
