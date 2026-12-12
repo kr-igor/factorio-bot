@@ -92,3 +92,10 @@ evidence, never about one map. The newest 8 KB are sent.
   filtered inserter or splitter that picks the right item, a requester chest once robots carry,
   or a circuit condition that keeps a buffer topped up. Do the same for hand removal: an
   output that fills up needs a consumer or a chest an inserter empties.
+- **Plan each belt lane.** A belt has two lanes; give each lane one item and know which. An
+  inserter drops onto the far lane; a belt side-loaded into another fills only the lane on the
+  side it joins; a belt continuing straight keeps both lanes as they are. Two items may share a
+  belt only on separate lanes (ore and coal for burner furnaces, two plates on a bus line):
+  never side-load an item onto a lane that already carries another. To split or sort lanes, use
+  a splitter with a filter, filtered inserters, or side-loading onto a new belt. Before joining
+  belts, read what each lane carries.
