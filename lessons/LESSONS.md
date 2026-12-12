@@ -75,7 +75,11 @@ evidence, never about one map. The newest 8 KB are sent.
   keep feeding by hand and waiting on is not automated: automate the feed instead.
 - **Use the best building you have.** Build new lines with the best tier your research and
   production allow: faster belts, undergrounds and splitters, faster inserters (long-handed only
-  where reach needs it), better assembling machines, electric over stone furnaces, electric
-  over burner drills. Research the next tier when it raises output, make it in the factory
-  rather than by hand, and replace the old tier where it limits a line (a full belt, a slow
-  inserter, a slow assembler), so one machine of the better kind does the work of several.
+  where reach needs it), better assembling machines, steel then electric furnaces over stone
+  ones, electric over burner drills, and foundries once researched (molten iron and copper cast
+  into plates, gears and more, far more per machine). Research the next tier when it raises
+  output, make it in the factory rather than by hand, and replace the old tier where it limits a
+  line (a full belt, a slow inserter, a slow assembler), so one machine of the better kind does
+  the work of several. A change of layout, such as electric furnaces (no fuel lane) or foundries
+  (fluids instead of ore belts), is a new build, not a swap: build the new smelting block or a
+  second base beside the old one, move the consumers over, then remove the old.
