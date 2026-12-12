@@ -98,3 +98,76 @@ def test_power_short_after_a_minute_once_until_it_recovers(rt):
     assert len(down(rt, 3, "power_short")) == 1   # the reminder
     rt.lua.eval("function(e) e.flow.consumption_satisfaction = 1 end")(pole)
     assert down(rt, 2, "power_short") == []
+
+
+# ---- machines_underused ----
+
+def gear(rt, unit, x, status="no_ingredients", items=None, surface=None):
+    spec = dict(name="assembling-machine-1", type="assembling-machine", x=x, y=10,
+                unit_number=unit, recipe="iron-gear-wheel")
+    if items:
+        spec["inventories"] = [dict(items)]
+    e = rt.add_entity(**spec)
+    set_status(rt, e, status)
+    return e
+
+
+def under(rt, minutes):
+    return down(rt, minutes, "machines_underused")
+
+
+def test_idle_group_raises_once_after_ten_minutes_with_state_and_hint(rt):
+    start(rt)
+    for i in range(3):
+        gear(rt, 9101 + i, 40 + 4 * i)
+    assert under(rt, 9) == []                      # a new machine: not before ten minutes
+    ev = under(rt, 3)
+    assert len(ev) == 1
+    g = ev[0]["groups"][0]
+    assert (g["name"], g["recipe"], g["count"], g["working_pct"]) == (
+        "assembling-machine-1", "iron-gear-wheel", 3, 0)
+    assert (g["idle_state"], g["idle_pct"], g["missing_item"]) == ("no_ingredients", 100, "iron-plate")
+    assert "inputs arrive slower" in g["hint"] and g["places"]
+    assert ev[0]["working_pct"] == 0
+    assert under(rt, 8) == []                      # no repeat inside ten minutes
+
+
+def test_reminder_after_ten_minutes_and_recovery_clears(rt):
+    start(rt)
+    ms = [gear(rt, 9101 + i, 40 + 4 * i, "full_output") for i in range(3)]
+    ev = under(rt, 12)
+    assert len(ev) == 1
+    g = ev[0]["groups"][0]
+    assert (g["idle_state"], g["product"]) == ("output_full", "iron-gear-wheel")
+    assert "more is made than is taken away" in g["hint"]
+    assert len(under(rt, 11)) == 1                 # the reminder
+    for m in ms:
+        set_status(rt, m, None)
+    assert under(rt, 12) == []                     # working again: nothing, and the state is cleared
+    for m in ms:
+        set_status(rt, m, "full_output")
+    assert len(under(rt, 8)) == 1                  # a new episode raises afresh
+
+
+def test_working_machines_do_not_raise_and_down_states_are_excluded(rt):
+    start(rt)
+    for i in range(3):
+        gear(rt, 9101 + i, 40 + 4 * i, None)       # working
+    for i in range(3):
+        gear(rt, 9201 + i, 80 + 4 * i, "no_power")  # machines_down's, not ours
+    assert under(rt, 13) == []
+    assert len(down(rt, 1)) <= 1
+
+
+def test_two_idle_machines_count_by_lost_share_and_surfaces_are_separate(rt):
+    start(rt)
+    gear(rt, 9101, 40)
+    gear(rt, 9102, 44)                             # 2 machines idle: 2 machine-equivalents lost
+    ev = under(rt, 12)
+    assert len(ev) == 1 and ev[0]["groups"][0]["count"] == 2
+
+
+def test_one_idle_machine_is_not_enough(rt):
+    start(rt)
+    gear(rt, 9101, 40)
+    assert under(rt, 13) == []

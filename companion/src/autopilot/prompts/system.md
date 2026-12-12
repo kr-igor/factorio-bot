@@ -97,7 +97,9 @@ The player watches:
 
 `game_events` on any result (research finished, `power_low`, `attacked`, a building destroyed,
 alerts, `supply_short`, `pollution_near_spawners`, `resources_charted`, `enemies_charted`,
-`defences_low`, `machines_down`, `power_short`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `enemy_base_near`, `defended`, `platform_trouble`, `rocket_ready`) are news: act on them.
+`defences_low`, `machines_down`, `machines_underused`, `power_short`, `belt_contaminated`, `construction_stalled`, `train_stuck`, `enemy_base_near`, `defended`, `platform_trouble`, `rocket_ready`) are news: act on them.
+
+`machines_underused` lists groups of crafting machines, drills or labs that worked under 60% of the samples over the last 5 to 10 minutes, with count, `working_pct`, the main idle state (`output_full`: more is made than is taken away; `no_ingredients`: inputs arrive slower than they are used, with the `missing_item` most often short) and places; states `machines_down` covers are left out.
 
 `machines_down` lists crafting machines, furnaces, drills, labs, inserters, pumps, boilers and generators that stayed in `no_fuel`, `no_power`, `low_power`, `no_minable_resources` or `low_input_fluid` for 2 minutes or more, grouped by reason and name with counts, places and the oldest age, repeated every 5 minutes while they persist; `power_short` names an electric network whose consumers got less power than they asked for for a minute, with its satisfaction, demand and maximum production in watts.
 
