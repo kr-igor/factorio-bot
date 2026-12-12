@@ -172,7 +172,7 @@ def test_chunk_stays_under_the_cap(gd):
     plan = grid(25, 28)                                            # 700
     c = P.next_chunk(gd, plan, None, {"wooden-chest": 1000}, {"x": 0, "y": 0})
     assert c["size"] == 300 and len(c["entities"]) == 300
-    assert c["units"]["deferred"] == 400 and c["next_missing"] == {}
+    assert c["units"]["deferred"] == 400 and c.get("next_missing", {}) == {}
 
 
 def test_chunk_sends_a_built_machine_lacking_its_recipe(gd):

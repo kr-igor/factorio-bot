@@ -225,6 +225,9 @@ class FakeGame:
         self.goal: str | None = None
         self.model: str | None = None  # the panel's model line (ap_start / ap_model)
         self.model_player: str | None = None
+        self.choice: dict | None = None  # the window's {model, effort} sent with Take over
+        self.models: dict | None = None  # ap_models: {options, current, notice}
+        self.models_calls: list[dict] = []
         self.thinking: list[int] = []
         self.objective_rates: list[dict] = []  # ap_poll's objective_rate (the progress row)
         # called with the number of finished `wait`s so far after each one's effects (tests of
@@ -275,12 +278,14 @@ class FakeGame:
                                   "tick": self.tick, "seen": False})
         return nid
 
-    def press_take_over(self, objective: str, run_id: str | None = None) -> str:
+    def press_take_over(self, objective: str, run_id: str | None = None,
+                        choice: dict | None = None) -> str:
         if self.state != "idle":
             raise AssertionError(f"press_take_over in state {self.state}")
         self.state = "requested"
         self.objective = objective
         self.last_ended = None
+        self.choice = choice
         self.run_id = run_id or f"run-{next(self._run_ids)}"
         return self.run_id
 
@@ -497,7 +502,9 @@ class FakeGame:
         return self._with_game_events(args, {
             "state": self.state, "run_id": self.run_id, "objective": self.objective,
             "command": summary, "last_ended": self.last_ended, "paused": self.paused,
-            "tick": self.tick, "notes": pending or None, "lineage_id": self.lineage_id})
+            "tick": self.tick, "notes": pending or None, "lineage_id": self.lineage_id,
+            "choice": self.choice if self.state != "idle" else None,
+            "models_set": True if self.models else None})
 
     def _cmd_model(self, args: dict) -> dict:
         if self.state == "idle":
@@ -505,6 +512,13 @@ class FakeGame:
         self.model = args.get("model")
         self.model_player = args.get("player")
         return {"model": self.model}
+
+    def _cmd_models(self, args: dict) -> dict:
+        if not isinstance(args.get("options"), list) or not args["options"]:
+            raise _BadArgs("options must be a list of models")
+        self.models = args
+        self.models_calls.append(args)
+        return {"count": len(args["options"])}
 
     def _cmd_start(self, args: dict) -> dict:
         run_id = self._str_arg(args, "run_id")

@@ -75,5 +75,5 @@ async def test_a_verdict_wins_over_handoff(daemon, fake_game, fake_claude, dsett
 
 def test_settings():
     from autopilot.config import Settings
-    assert Settings.from_env({}).handoff_tokens == 130_000
+    assert Settings.from_env({}).handoff_tokens == 100_000
     assert Settings.from_env({"AUTOPILOT_HANDOFF_TOKENS": "0"}).handoff_tokens == 0

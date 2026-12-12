@@ -149,6 +149,14 @@ class GameClient:
                 args["player"] = player
         return await self._call(protocol.MODEL, args)
 
+    async def models(self, options: list[dict], current: dict, notice: str | None = None) -> dict:
+        """ap_models: what the window's Model and Effort drop-downs offer ({id, label, player}
+        each), what they show first ({id, effort}), and a notice under them (display only)."""
+        args: dict[str, Any] = {"options": options, "current": current}
+        if notice:
+            args["notice"] = notice
+        return await self._call(protocol.MODELS, args)
+
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})
 

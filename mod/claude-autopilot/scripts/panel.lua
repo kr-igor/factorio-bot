@@ -124,6 +124,50 @@ function panel.model_line(live)
           tooltip = live and "The model playing this run." or "The model of the last run."}
 end
 
+------------------------------------------------------------------------------ model choices
+
+-- What the window's Model / Effort drop-downs offer, sent by the companion (ap_models; the mod
+-- keeps no list of its own): {options = {{id, label, player}}, current = {id, effort}, notice}.
+-- Display and a request field only: the choice is stored with Take over and read by the companion.
+panel.EFFORTS = {"low", "medium", "high", "default"}
+panel.MAX_OPTIONS = 12
+
+-- Returns the stored choices, or nil and a message when `options` is not a list of
+-- {id, label, player?} (at most MAX_OPTIONS, ids distinct).
+function panel.set_choices(options, current, notice)
+  if type(options) ~= "table" or #options == 0 or #options > panel.MAX_OPTIONS then
+    return nil, "options must be a list of 1 to " .. panel.MAX_OPTIONS .. " models"
+  end
+  local list, seen = {}, {}
+  for _, o in ipairs(options) do
+    if type(o) ~= "table" or type(o.id) ~= "string" or trim(o.id) == "" or #o.id > panel.MODEL_MAX
+       or type(o.label) ~= "string" or trim(o.label) == "" or seen[o.id]
+       or (o.player ~= nil and panel.PLAYER_NAMES[o.player] == nil) then
+      return nil, "each option needs a distinct id and a label (and player claude, local or codex)"
+    end
+    seen[o.id] = true
+    list[#list + 1] = {id = o.id, label = panel.shorten(trim(o.label), panel.MODEL_MAX),
+                       player = o.player}
+  end
+  local cur = type(current) == "table" and current or {}
+  local d = data()
+  d.choices = {options = list,
+               current = {id = type(cur.id) == "string" and cur.id or nil,
+                          effort = type(cur.effort) == "string" and cur.effort or nil},
+               notice = type(notice) == "string" and notice ~= "" and panel.shorten(notice, 200) or nil}
+  return d.choices
+end
+
+function panel.choices()
+  return data().choices
+end
+
+-- The notice under the drop-downs (a refused Take over) is dropped by the next Take over.
+function panel.clear_notice()
+  local c = data().choices
+  if c then c.notice = nil end
+end
+
 -- A new run: no command yet, no thinking count, no rate target until the companion sends this
 -- run's (the goal stays: see the top).
 function panel.reset_run()

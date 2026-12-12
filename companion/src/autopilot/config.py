@@ -29,9 +29,10 @@ with git rev-parse --git-common-dir, so a daemon in a worktree writes to the mai
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Mapping
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -108,6 +109,52 @@ def _non_negative(env: Mapping[str, str], key: str, default: float) -> float:
 
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# What the game window's Effort drop-down offers ("default": the companion's own effort).
+WINDOW_EFFORTS = ("low", "medium", "high", "default")
+
+# The window's Model drop-down when AUTOPILOT_MODEL_CHOICES is not set: (player, id, label).
+DEFAULT_CHOICES = (("claude", "claude-fable-5-2", "Fable 5.2"),
+                   ("claude", "claude-opus-5-5", "Opus 5.5"),
+                   ("claude", "claude-sonnet-5-5", "Sonnet 5.5"),
+                   ("claude", "claude-haiku-5-5", "Haiku 5.5"))
+DEFAULT_CODEX_CHOICES = (("codex", "gpt-6.2-astra", "Codex Astra"),
+                         ("codex", "gpt-6.2-sol", "Codex Sol"),
+                         ("codex", "gpt-6-luna", "Codex Luna"))
+
+
+def _parse_choices(raw: str) -> list[dict]:
+    """AUTOPILOT_MODEL_CHOICES: comma-separated `[player:]id[=label]` (player claude, local or
+    codex; default claude)."""
+    out = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        player = "claude"
+        head, _, label = item.partition("=")
+        if ":" in head:
+            player, _, head = head.partition(":")
+            player = player.strip()
+        if player not in ("claude", "local", "codex") or not head.strip():
+            raise ValueError(f"AUTOPILOT_MODEL_CHOICES: bad item {item!r} "
+                             "(want [claude|local|codex:]id[=label])")
+        out.append({"id": head.strip(), "label": label.strip() or head.strip(), "player": player})
+    return out
+
+
+def default_choices(env: Mapping[str, str]) -> list[dict]:
+    """The built-in list: the four Claude models; Codex Astra, Sol and Luna (and AUTOPILOT_CODEX_MODEL) when the codex binary is found; the
+    local model when any AUTOPILOT_LOCAL_* is set."""
+    out = [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CHOICES]
+    if shutil.which(env.get("AUTOPILOT_CODEX_BIN") or "codex"):
+        out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CODEX_CHOICES]
+        own = env.get("AUTOPILOT_CODEX_MODEL")
+        if own and own not in {c["id"] for c in out}:
+            out.append({"id": own, "label": f"Codex ({own})", "player": "codex"})
+    if any(k.startswith("AUTOPILOT_LOCAL_") for k in env):
+        model = env.get("AUTOPILOT_LOCAL_MODEL") or "default"
+        out.append({"id": model, "label": f"Local model ({model})", "player": "local"})
+    return out
 
 
 def _player(value: str | None) -> str:
@@ -149,7 +196,15 @@ class Settings:
     # Compacting near this size instead of 300k+ halves what every API call re-reads. 0: Claude Code's own.
     # Context size (tokens) past which Claude is asked to update its notebook and reply HANDOFF;
     # the daemon then starts a fresh session. 0: no handoffs. Hard limit: this + 40000.
-    handoff_tokens: int = 130_000
+    # Default 100000 (was 130000), from the measured cost of a session: the fixed part of the
+    # context (system prompt, rules, tool list) is about 20k after the context cuts (it was 57k)
+    # and a turn adds about 1.8k (result 0.4k, thinking and call 1.4k), so a session of N turns
+    # holds F + 1.8k*N tokens and every turn re-reads all of it. At 130000 a session is 61
+    # turns and re-reads 75k per turn on average; at 100000, 44 turns and 60k per turn (-20%),
+    # at a handoff cost of about 3 calls per session (notes_read, observe_self, goal; 7% of 44
+    # turns) plus the notebook's 1 to 1.5k tokens. Lower thresholds lose more to handoffs than
+    # they save (70000: 28 turns, 11% in handoff calls, 45k per turn).
+    handoff_tokens: int = 100_000
     autocompact_tokens: int = 180_000
     # Claude Code's --effort (low, medium, high, xhigh, max); None: its default
     # (AUTOPILOT_EFFORT).
@@ -182,10 +237,53 @@ class Settings:
     # Who plays: "claude" (Claude Code, claude_bin) or "local" (autopilot.localplayer against an
     # OpenAI-compatible server; AUTOPILOT_LOCAL_* in localplayer.py). With local, the context it
     # reports is trimmed to AUTOPILOT_LOCAL_CONTEXT (60000), so set AUTOPILOT_HANDOFF_TOKENS
-    # below that (about 50000) if handoffs are wanted; the default 130000 is not forced. "codex":
+    # below that (about 50000) if handoffs are wanted; the default 100000 is not forced. "codex":
     # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
     # keeps and compacts its own context, so the daemon's handoff never fires for it.
     player: str = "claude"
+    # The model id a local / codex player uses when the window chose it (None: its own env).
+    player_model_id: str | None = None
+    # The window's Model options [{id, label, player}] (AUTOPILOT_MODEL_CHOICES; None: the
+    # built-in list, default_choices).
+    model_choices: tuple | None = None
+
+    def choices(self) -> list[dict]:
+        """The options the window offers: the configured list, plus the configured model itself
+        when it is not in it."""
+        out = [dict(c) for c in (self.model_choices if self.model_choices is not None
+                                 else default_choices(os.environ))]
+        model, kind = self.player_model()
+        if model and not any(c["id"] == model and c["player"] == kind for c in out):
+            out.insert(0, {"id": model, "label": model, "player": kind})
+        return out
+
+    def current_choice(self) -> dict:
+        """What the window shows first: the configured model id and effort ("default": none)."""
+        model, _ = self.player_model()
+        return {"id": model, "effort": self.effort if self.effort in WINDOW_EFFORTS else "default"}
+
+    def for_choice(self, choice: dict | None) -> tuple[Settings | None, str | None]:
+        """(these settings with the window's choice {model, effort} applied for one run, None) or
+        (None, why it is refused). No choice: these settings."""
+        if not choice:
+            return self, None
+        model, effort = choice.get("model"), choice.get("effort")
+        if effort is not None and effort not in WINDOW_EFFORTS:
+            return None, f"Unknown effort {str(effort)[:40]!r}."
+        changes: dict = {}
+        if model is not None:
+            matches = [c for c in self.choices() if c["id"] == model]
+            if not matches:
+                return None, f"Unknown model {str(model)[:60]!r}; the run did not start."
+            c = next((c for c in matches if c["player"] == self.player), matches[0])
+            changes["player"] = c["player"]
+            if c["player"] == "claude":
+                changes["claude_model"], changes["player_model_id"] = c["id"], None
+            else:
+                changes["player_model_id"] = c["id"]
+        if effort not in (None, "default"):
+            changes["effort"] = effort
+        return replace(self, **changes), None
 
     def player_model(self) -> tuple[str | None, str]:
         """The model the chosen player uses, and the player kind: what the panel shows. Claude:
@@ -193,10 +291,10 @@ class Settings:
         config would use (AUTOPILOT_LOCAL_MODEL / AUTOPILOT_CODEX_MODEL)."""
         if self.player == "local":
             from autopilot import localplayer
-            return localplayer.Config().model, "local"
+            return self.player_model_id or localplayer.Config().model, "local"
         if self.player == "codex":
             from autopilot import codexplayer
-            return codexplayer.Config().model, "codex"
+            return self.player_model_id or codexplayer.Config().model, "codex"
         return self.claude_model, "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is
@@ -227,7 +325,7 @@ class Settings:
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
-            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 130_000)),
+            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 100_000)),
             "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "180000")),
             "effort": _effort(env.get("AUTOPILOT_EFFORT")),
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),
@@ -246,6 +344,8 @@ class Settings:
             "game_speed": _game_speed(env),
             "player": _player(env.get("AUTOPILOT_PLAYER")),
             "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
+            "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
+            if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
         }
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:

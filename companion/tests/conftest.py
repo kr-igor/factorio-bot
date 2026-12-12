@@ -96,10 +96,18 @@ class ToolCaller:
         result = await self.raw(name, arguments or {}, **client_kwargs)
         return json.loads(result.content[0].text)
 
-    async def list_tools(self):
+    async def list_tools(self, listed=False):
+        """The tools with their full descriptions and schemas (what `tool_help` returns); with
+        listed=True, as tools/list publishes them (two tiers: tiers.py)."""
+        from types import SimpleNamespace
+
         from mcp import Client
         async with Client(self.server) as c:
-            return (await c.list_tools()).tools
+            published = (await c.list_tools()).tools
+        if listed:
+            return published
+        return [SimpleNamespace(name=t.name, description=self.server._full[t.name][0],
+                                input_schema=self.server._full[t.name][1]) for t in published]
 
 
 @pytest.fixture

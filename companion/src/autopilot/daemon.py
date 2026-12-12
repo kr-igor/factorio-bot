@@ -76,7 +76,7 @@ import logging
 import socket
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -289,6 +289,7 @@ class Daemon:
         self._perf_at: float | None = None
         # ids of the player's notes written down, sent back with the next poll (ack_notes)
         self._ack_notes: list[int] = []
+        self._models_unsupported = False  # the game's mod has no ap_models: not asked again
 
     def _apply_caps(self, run: Run, new: dict) -> None:
         """Raise (or set, or clear with 0) the run's caps for its resume; refuse a resume that
@@ -353,6 +354,7 @@ class Daemon:
             log.info("game reachable again")
             self._unreachable = False
         await self._perf_due(a)
+        await self._send_models(reply)
         self._player_notes(a, reply)
         if self._pending_end and not await self._retry_pending_end(reply):
             return
@@ -466,7 +468,9 @@ class Daemon:
             else:
                 return
         if state == protocol.REQUESTED and run_id:
-            await self._start_run(run_id, reply.get("objective") or "", reply.get("tick"))
+            choice = reply.get("choice")
+            await self._start_run(run_id, reply.get("objective") or "", reply.get("tick"),
+                                  choice if isinstance(choice, dict) else None)
         elif state in (protocol.RUNNING, protocol.TAKE_BACK) and run_id:
             reason = "take_back" if state == protocol.TAKE_BACK else "orphaned"
             log.warning("ending run %s that no Claude of ours is playing (%s)", run_id, reason)
@@ -508,7 +512,44 @@ class Daemon:
 
     # -------------------------------------------------------------- starting a run
 
-    async def _start_run(self, run_id: str, objective: str, tick: int | None = None) -> None:
+    async def _send_models(self, reply: dict, notice: str | None = None) -> None:
+        """The window's Model / Effort options (config.Settings.choices), sent while the game
+        has none (a fresh game or save; ap_poll's `models_set`) and with a refusal's notice."""
+        if self._models_unsupported or (reply.get("models_set") and notice is None):
+            return
+        try:
+            await self.game.models(self.settings.choices(), self.settings.current_choice(), notice)
+        except GameError as e:
+            log.warning("ap_models failed: %s; the window keeps no model list", e)
+            self._models_unsupported = True
+        except RconUnavailable:
+            pass
+
+    def _run_settings(self, run: Run) -> Settings:
+        """The settings this run plays with: the env defaults with the model, effort and player
+        the window chose at Take over (kept in setup.json, so a resume, a handoff and a continue
+        play with the same); a run without them uses the defaults."""
+        st = run.setup
+        if "player" not in st:
+            return self.settings
+        return replace(self.settings, player=st["player"], effort=st.get("effort"),
+                       claude_model=st.get("claude_model", self.settings.claude_model),
+                       player_model_id=st.get("player_model_id"))
+
+    async def _refuse_choice(self, run_id: str, why: str) -> None:
+        log.warning("run %s: take-over refused: %s", run_id, why)
+        try:
+            await self.game.models(self.settings.choices(), self.settings.current_choice(), why)
+            await self.game.end(run_id, "model_refused")
+        except (GameError, RconUnavailable) as e:
+            log.error("could not refuse take-over %s: %s", run_id, e)
+
+    async def _start_run(self, run_id: str, objective: str, tick: int | None = None,
+                         choice: dict | None = None) -> None:
+        rs, why = self.settings.for_choice(choice)
+        if rs is None:
+            await self._refuse_choice(run_id, why or "Unknown model.")
+            return
         try:
             # the game's lineage id: kept by the game once set (its saves carry it); a fresh
             # map takes this random proposal (Claude's stored plans are keyed by it)
@@ -519,7 +560,9 @@ class Daemon:
         setup = {k: v for k, v in setup.items() if k != "ok"}
         pause = self.settings.pause_while_thinking
         prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause)
-        meta = {"model": self.settings.claude_model,
+        model, kind = rs.player_model()
+        meta = {"model": model, "player": kind, "effort": rs.effort,
+                "claude_model": rs.claude_model, "player_model_id": rs.player_model_id,
                 "claude_code_version": await self._get_claude_version(),
                 "prompt_tools_sha256": launcher.prompt_tools_sha256(
                     prompt, await self._tool_definitions()),
@@ -532,7 +575,6 @@ class Daemon:
         run = Run.create(self.settings.runs_dir, run_id, objective, setup, meta)
         log.info("run %s: objective %r", run.dir_name, objective)
         try:
-            model, kind = self.settings.player_model()
             await self.game.start(run_id, pause_while_thinking=pause, model=model, player=kind)
         except (GameError, RconUnavailable) as e:
             log.error("ap_start failed for run %s: %s", run_id, e)
@@ -551,7 +593,7 @@ class Daemon:
 
     async def _launch(self, a: ActiveRun, resume_session: str | None, *, tick: int | None = None,
                       resume_from: dict | None = None, first_text: str | None = None) -> None:
-        run, s = a.run, self.settings
+        run, s = a.run, self._run_settings(a.run)
         prompt = launcher.render_system_prompt(run.objective,
                                                pause_while_thinking=run_pauses(run))
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
@@ -578,7 +620,7 @@ class Daemon:
         a.server = server
         if resume_session is not None or resume_from is not None:  # a resumed run: the mod's model line, as ap_start sent it
             try:
-                model, kind = self.settings.player_model()
+                model, kind = s.player_model()
                 await self.game.set_model(model, kind)
             except (GameError, RconUnavailable) as e:
                 log.warning("run %s: could not show the model on the panel: %s", run.dir_name, e)

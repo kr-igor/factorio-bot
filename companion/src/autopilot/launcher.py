@@ -118,7 +118,8 @@ HANDOFF_PROMPT = ("This is a new session continuing the same run after a planned
 HANDOFF_WORD = "HANDOFF"
 HANDOFF_NOTICE = ("Your context is nearly full. Bring your notebook up to date now (notes_write: "
                   "state, components, open problems, next steps), then reply HANDOFF. A fresh "
-                  "session continues from your notebook.")
+                  "session continues from your notebook, and reads all of it: keep it short, "
+                  "under 3 KB. Summarise, drop history.")
 
 
 RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
@@ -296,6 +297,11 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     env.update(ISOLATION_ENV)
+    if settings.player_model_id and settings.player in ("codex", "local"):  # the window's choice
+        env["AUTOPILOT_CODEX_MODEL" if settings.player == "codex" else "AUTOPILOT_LOCAL_MODEL"] = \
+            settings.player_model_id
+    if settings.player == "codex" and settings.effort in ("low", "medium", "high"):
+        env["AUTOPILOT_CODEX_EFFORT"] = settings.effort
     if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login
         env["ANTHROPIC_BASE_URL"] = settings.model_base_url
         env["ANTHROPIC_AUTH_TOKEN"] = "local"

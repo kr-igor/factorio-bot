@@ -48,7 +48,7 @@ def test_new_player_gets_the_window():
 
 def test_element_tree_and_styles(lua_mod):
     w = window(lua_mod)
-    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 3
+    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 4
     assert names(w) == ["autopilot_header", "autopilot_body"]
     h = header(lua_mod)
     assert names(h) == ["autopilot_title", "autopilot_drag", "autopilot_status",
@@ -61,7 +61,8 @@ def test_element_tree_and_styles(lua_mod):
     assert h.autopilot_minimise.sprite == "utility/collapse"
     b = body(lua_mod)
     assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_progress",
-                        "autopilot_objective_row", "autopilot_objective", "autopilot_last",
+                        "autopilot_objective_row", "autopilot_objective",
+                        "autopilot_choice_row", "autopilot_choice_notice", "autopilot_last",
                         "autopilot_note_row", "autopilot_note_box", "autopilot_note_buttons"]
     assert b.autopilot_goal.style.name == "bold_label" and b.autopilot_goal.style.single_line is False
     assert b.autopilot_now.style.name == "grey_label"
@@ -334,7 +335,7 @@ def test_window_from_the_previous_version_is_rebuilt_where_it_was():
     m.fake.on_configuration_changed()
     assert old.valid is False
     w = window(m)
-    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 3
+    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 4
     assert w.location.x == 40 and w.location.y == 300
     assert body(m).autopilot_objective.text == "build a mall"  # what the player typed is kept
     assert header(m).autopilot_status.caption == "Idle"
@@ -495,3 +496,79 @@ def test_poll_carries_the_lineage_id(lua_mod):
     assert "lineage_id" not in m.invoke("ap_poll", "{}")
     m.invoke("ap_setup", '{"lineage_id":"abcdefgh12345678"}')
     assert m.invoke("ap_poll", "{}")["lineage_id"] == "abcdefgh12345678"
+
+
+MODELS = {"options": [{"id": "claude-fable-5-2", "label": "Fable 5.2", "player": "claude"},
+                      {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "player": "claude"},
+                      {"id": "gpt-6.2-sol", "label": "Codex Sol", "player": "codex"}],
+          "current": {"id": "claude-sonnet-5-5", "effort": "high"}}
+
+
+def call(m, name, args):
+    import json
+    return m.invoke(name, json.dumps(args))
+
+
+def row(m):
+    return body(m).autopilot_choice_row
+
+
+def items(dd):
+    its = dd["items"]
+    return [its[i] for i in range(1, len(its) + 1)]
+
+
+def test_dropdowns_hidden_until_the_companion_sends_models(lua_mod):
+    assert row(lua_mod).visible is False
+    assert call(lua_mod, "ap_models", {"options": []})["error"] == "bad_args"
+    assert lua_mod.invoke("ap_poll", "{}").get("models_set") is None
+
+
+def test_dropdowns_show_the_companions_options_and_current(lua_mod):
+    assert call(lua_mod, "ap_models", MODELS)["ok"] is True
+    r = row(lua_mod)
+    assert r.visible is True
+    assert items(r.autopilot_model_dd) == ["Fable 5.2", "Sonnet 5.5", "Codex Sol"]
+    assert r.autopilot_model_dd.selected_index == 2
+    assert items(r.autopilot_effort_dd) == ["low", "medium", "high", "default"]
+    assert r.autopilot_effort_dd.selected_index == 3
+    assert r.autopilot_model_dd.enabled is True and r.autopilot_effort_dd.enabled is True
+    assert lua_mod.invoke("ap_poll", "{}")["models_set"] is True
+    texts = [c.caption for c in (r.autopilot_model_label, r.autopilot_effort_label)]
+    assert not any("Claude" in t for t in texts)
+
+
+def test_choice_goes_with_take_over_and_shows_in_poll(lua_mod):
+    call(lua_mod, "ap_models", MODELS)
+    r = row(lua_mod)
+    lua_mod.select(r.autopilot_model_dd, 3)
+    lua_mod.select(r.autopilot_effort_dd, 1)
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    poll = lua_mod.invoke("ap_poll", "{}")
+    assert poll["state"] == "requested"
+    assert poll["choice"] == {"model": "gpt-6.2-sol", "effort": "low"}
+
+
+def test_dropdowns_disabled_while_running_and_show_the_run_model(lua_mod):
+    call(lua_mod, "ap_models", MODELS)
+    r = row(lua_mod)
+    lua_mod.select(r.autopilot_model_dd, 1)
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    call(lua_mod, "ap_start", {"run_id": rid})
+    assert r.autopilot_model_dd.enabled is False and r.autopilot_effort_dd.enabled is False
+    assert r.autopilot_model_dd.selected_index == 1
+    call(lua_mod, "ap_end", {"run_id": rid, "reason": "done"})
+    assert r.autopilot_model_dd.enabled is True
+    assert r.autopilot_model_dd.selected_index == 1  # the player's pick is kept
+
+
+def test_refusal_notice_shows_and_the_next_take_over_clears_it(lua_mod):
+    call(lua_mod, "ap_models", dict(MODELS, notice="Unknown model 'x'."))
+    n = body(lua_mod).autopilot_choice_notice
+    assert n.visible is True and "Unknown model" in n.caption
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    assert n.visible is False
