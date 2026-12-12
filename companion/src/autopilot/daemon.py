@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import socket
@@ -82,7 +83,7 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import judge, launcher, lessons, longrun, perf, protocol, usage as usage_mod
+from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol, usage as usage_mod
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -98,6 +99,11 @@ MCP_CONFIG_FILE = "mcp.json"
 SYSTEM_PROMPT_FILE = "system-prompt.md"
 TRANSCRIPT_FILE = "transcript.jsonl"
 STDERR_FILE = "claude-stderr.log"
+EXECUTOR_MCP_FILE = "mcp-executor.json"
+EXECUTOR_PROMPT_FILE = "system-prompt-executor.md"
+EXECUTOR_TRANSCRIPT_FILE = "transcript-executor.jsonl"
+EXECUTOR_STDERR_FILE = "executor-stderr.log"
+EXECUTOR_CONTEXT_FRACTION = 0.6  # of handoff_tokens: past it the executor is told to report
 SERVER_STOP_TIMEOUT_S = 3.0
 USAGE_SEND_S = 30.0  # the window's token line (ap_usage) this often while a run is live
 USAGE_RECORD_S = 300.0  # a timeline `usage` entry this often
@@ -204,6 +210,7 @@ class ActiveRun:
     calls_since_notice: int = 0
     handoff_reason: str | None = None  # "hard": the daemon is stopping the process
     handoffs: int = 0  # planned handoffs to a fresh session so far (the run's)
+    delegation: delegate.Delegation | None = None  # the planner's `delegate` (a split run only)
     usage: usage_mod.UsageTracker | None = None  # the run's token accounting (usage.json)
     usage_sent_at: float | None = None  # monotonic: last ap_usage
     usage_recorded_at: float | None = None  # monotonic: last timeline `usage`
@@ -288,7 +295,7 @@ class Daemon:
         self._pending_end: tuple[str, str] | None = None  # (run_id, reason) ap_end to retry
         self._claude_version: str | None = None
         self._claude_version_known = False
-        self._tool_defs: list[dict] | None = None
+        self._tool_defs: dict[str, list[dict]] = {}
         # the poll's own cost, and when the last timeline `perf` entry was written (_perf_due)
         self._poll_stats = perf.Stats()
         self._perf_at: float | None = None
@@ -565,7 +572,10 @@ class Daemon:
             return self.settings
         return replace(self.settings, player=st["player"], effort=st.get("effort"),
                        claude_model=st.get("claude_model", self.settings.claude_model),
-                       player_model_id=st.get("player_model_id"))
+                       player_model_id=st.get("player_model_id"),
+                       executor_player=st.get("executor_player"),
+                       executor_model_id=st.get("executor_model_id"),
+                       executor_effort=st.get("executor_effort"))
 
     async def _refuse_choice(self, run_id: str, why: str) -> None:
         log.warning("run %s: take-over refused: %s", run_id, why)
@@ -590,13 +600,21 @@ class Daemon:
             return
         setup = {k: v for k, v in setup.items() if k != "ok"}
         pause = self.settings.pause_while_thinking
-        prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause)
+        ex = rs.executor_settings()
+        prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause,
+                                               split=ex is not None)
         model, kind = rs.player_model()
+        ex_model, ex_kind = ex.player_model() if ex is not None else (None, None)
         meta = {"model": model, "player": kind, "effort": rs.effort,
                 "claude_model": rs.claude_model, "player_model_id": rs.player_model_id,
+                "executor": {"model": ex_model, "player": ex_kind, "effort": ex.effort}
+                if ex is not None else None,
+                "executor_player": rs.executor_player,
+                "executor_model_id": rs.executor_model_id,
+                "executor_effort": rs.executor_effort,
                 "claude_code_version": await self._get_claude_version(),
                 "prompt_tools_sha256": launcher.prompt_tools_sha256(
-                    prompt, await self._tool_definitions()),
+                    prompt, await self._tool_definitions(ex is not None)),
                 "caps": longrun.caps_from_settings(self.settings),
                 "start_tick": setup.get("tick", tick),
                 "checkpoint_game_min": self.settings.checkpoint_game_min,
@@ -625,8 +643,10 @@ class Daemon:
     async def _launch(self, a: ActiveRun, resume_session: str | None, *, tick: int | None = None,
                       resume_from: dict | None = None, first_text: str | None = None) -> None:
         run, s = a.run, self._run_settings(a.run)
+        exec_settings = s.executor_settings()
         prompt = launcher.render_system_prompt(run.objective,
-                                               pause_while_thinking=run_pauses(run))
+                                               pause_while_thinking=run_pauses(run),
+                                               split=exec_settings is not None)
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
         prompt_path.write_text(prompt, encoding="utf-8")
         cwd = work_dir(s, run)
@@ -649,9 +669,19 @@ class Daemon:
         a.reset_context()
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                                 give_up_s=s.unreachable_give_up_s, observation_events=True)
+        if a.delegation is not None:  # a new planner session: no executor outlives its caller
+            await a.delegation.abort("stopped")
+        a.delegation = None
+        if exec_settings is not None:
+            a.delegation = delegate.Delegation(
+                timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
+                grace_s=s.delegate_grace_s,
+                starter=lambda d, brief: self._start_executor(a, exec_settings, tools_game, d,
+                                                              brief))
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
-                              context_notice=lambda: self._context_notice(a))
+                              context_notice=lambda: self._context_notice(a),
+                              delegation=a.delegation)
         a.http = McpHttpServer(server)
         a.server = server
         if resume_session is not None or resume_from is not None:  # a resumed run: the mod's model line, as ap_start sent it
@@ -672,7 +702,8 @@ class Daemon:
             config_path.write_text(json.dumps(launcher.mcp_config(a.http.url), indent=2) + "\n",
                                    encoding="utf-8")
             if resume_session:
-                sha = launcher.prompt_tools_sha256(prompt, await self._tool_definitions())
+                sha = launcher.prompt_tools_sha256(
+                    prompt, await self._tool_definitions(exec_settings is not None))
                 changed = sha != run.setup.get("prompt_tools_sha256")
                 if changed:
                     log.warning("run %s: system prompt or tools changed since the run started",
@@ -701,6 +732,89 @@ class Daemon:
             return
         a.session_id = resume_session
         log.info("run %s: Claude Code playing; run dir %s", run.dir_name, run.dir)
+
+    async def _start_executor(self, a: ActiveRun, es: Settings, game: GameClient,
+                              d: delegate.Delegation, brief: str) -> delegate.ExecutorSession:
+        """One executor session for a `delegate` call: its own MCP server (the restricted
+        executor tools on the planner's game client, run and guard; its tool calls marked
+        `agent: executor`), its own prompt, a fresh process of the executor's player kind."""
+        run = a.run
+        ex_run = copy.copy(run)
+        ex_run.timeline = run.timeline.tagged(agent="executor")
+        model, kind = es.player_model()
+        session = delegate.ExecutorSession(process=None, stop=None,  # type: ignore[arg-type]
+                                           model=model, player=kind)
+        verdict: list[str] | None = None
+        init_seen = asyncio.Event()
+
+        async def gate() -> str | None:
+            if verdict is None:
+                try:
+                    await asyncio.wait_for(init_seen.wait(), INIT_WAIT_S)
+                except asyncio.TimeoutError:
+                    return f"no init event from the executor within {INIT_WAIT_S:g} s"
+            return "; ".join(verdict) if verdict else None
+
+        def notice() -> str | None:
+            limit = int(es.handoff_tokens * EXECUTOR_CONTEXT_FRACTION)
+            if es.handoff_tokens and session.context >= limit:
+                return "your context is nearly full: reply with your report now and stop"
+            return None
+
+        server = build_server(game, ex_run, es, guard=a.guard, gate=gate, context_notice=notice,
+                              role="executor", delegation=d)
+        http = McpHttpServer(server)
+
+        tracker = a.usage.fork("executor", model) if a.usage is not None else None
+        if tracker is not None:
+            tracker.begin_process()
+
+        def on_event(event: dict) -> None:
+            nonlocal verdict
+            if tracker is not None:  # priced by the executor's own model, by message id
+                tracker.on_event(event)
+            etype = event.get("type")
+            if etype == "system" and event.get("subtype") == "init":
+                problems = launcher.isolation_problems(event)
+                run.timeline.record("delegation", stage="init", n=d.n, ok=not problems,
+                                    problems=problems, model=event.get("model"),
+                                    session_id=event.get("session_id"),
+                                    tools=len(event.get("tools") or []))
+                verdict = problems
+                init_seen.set()
+            elif etype == "assistant":
+                message = event.get("message")
+                if isinstance(message, dict):
+                    session.add_usage(message.get("id"), message.get("usage"))
+
+        await http.start()
+        try:
+            config_path = run.dir / EXECUTOR_MCP_FILE
+            config_path.write_text(json.dumps(launcher.mcp_config(http.url), indent=2) + "\n",
+                                   encoding="utf-8")
+            prompt_path = run.dir / EXECUTOR_PROMPT_FILE
+            prompt_path.write_text(launcher.render_executor_prompt(run_pauses(run)),
+                                   encoding="utf-8")
+            cwd = work_dir(es, run).with_name(run.dir_name + "-executor")
+            cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            found = launcher.instruction_files(cwd, es.claude_config_dir)
+            if found:
+                raise RuntimeError(f"instruction files the executor could read: {', '.join(found)}")
+            argv = launcher.claude_argv(
+                es, config_path, prompt_path, run.objective, None, None,
+                lessons.prompt_section(es.lessons_file or lessons.repo_file(),
+                                       run.adjustments_path), first_text=brief)
+            env = launcher.claude_env(es)
+            env["AUTOPILOT_AGENT"] = "executor"
+            session.process = await launcher.ClaudeProcess.start(
+                argv, env, cwd, run.dir / EXECUTOR_TRANSCRIPT_FILE,
+                stderr_path=run.dir / EXECUTOR_STDERR_FILE, on_event=on_event)
+        except BaseException:
+            await http.stop()
+            raise
+        session.stop = http.stop
+        log.info("run %s: executor %s (%s) started", run.dir_name, model, kind)
+        return session
 
     def _on_claude_event(self, a: ActiveRun, event: dict) -> None:
         etype, subtype = event.get("type"), event.get("subtype")
@@ -790,11 +904,14 @@ class Daemon:
             self._claude_version_known = True
         return self._claude_version
 
-    async def _tool_definitions(self) -> list[dict]:
-        if self._tool_defs is None:
-            server = build_server(GameClient(self.rcon), None, self.settings)  # type: ignore[arg-type]
-            self._tool_defs = launcher.tool_definitions(await server.list_tools())
-        return self._tool_defs
+    async def _tool_definitions(self, split: bool = False) -> list[dict]:
+        key = "split" if split else "plain"
+        if key not in self._tool_defs:
+            game = GameClient(self.rcon)
+            d = delegate.Delegation(timeline=None, game=game, starter=None) if split else None  # type: ignore[arg-type]
+            server = build_server(game, None, self.settings, delegation=d)  # type: ignore[arg-type]
+            self._tool_defs[key] = launcher.tool_definitions(await server.list_tools())
+        return self._tool_defs[key]
 
     # -------------------------------------------------------------- ending
 
@@ -1002,6 +1119,8 @@ class Daemon:
                        exit_info: launcher.ExitInfo | None = None, **extra) -> None:
         """Kill Claude (if running), save (SAVE_AT_END), tell the mod, record run_end, stop the
         MCP server."""
+        if a.delegation is not None:
+            await a.delegation.abort("stopped")  # the executor first: it holds the character
         if exit_info is None and a.claude is not None:
             exit_info = await a.claude.kill()
         if a.check is not None:
@@ -1030,6 +1149,8 @@ class Daemon:
         log.info("run %s ended: %s", a.run.dir_name, reason)
 
     async def _stop_http(self, a: ActiveRun) -> None:
+        if a.delegation is not None:  # the executor ends with the planner's session
+            await a.delegation.abort("stopped")
         if a.http is not None:
             await a.http.stop()
             a.http = None

@@ -18,7 +18,7 @@ the `do` call itself is a `tool_call` with tool `do` and the trimmed summary. Lo
 ends `isolation_refused`), `objective_check` (judge.py: stage start with the target at Claude's
 claim, stage end with the measured result), `goal` (Claude's short-term goal for the player's
 panel, from the `goal` tool), `give_up_review` (daemon.py: n, reason, session_id: a "GIVING UP"
-reply sent back to the session), `decision` (the `decide` tool: options, chosen, why). `wiki` (a wiki_search / wiki lookup: tool, query or page (and section), bytes of the result, cached, error). A tool_call also carries `result_bytes` (its result's JSON size
+reply sent back to the session), `delegation` (delegate.py: the planner's task for the executor model: stage start / init / end, with status, calls, game minutes and the executor session's usage by model; the executor's own tool_calls carry `agent: executor`), `decision` (the `decide` tool: options, chosen, why). `wiki` (a wiki_search / wiki lookup: tool, query or page (and section), bytes of the result, cached, error). A tool_call also carries `result_bytes` (its result's JSON size
 before any trimming) and `perf` (where its time went: perf.py). `perf` entries (daemon.py, every
 PERF_EVERY_S of wall time while a run is live): the mod's own per-tick and event-handler cost
 (ap_perf) and the daemon's poll cost since the last one. Values JSON can't encode are written
@@ -39,7 +39,7 @@ KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
          "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
-         "wiki", "usage")
+         "wiki", "usage", "delegation")
 
 
 def utc_now_iso() -> str:
@@ -47,9 +47,15 @@ def utc_now_iso() -> str:
 
 
 class Timeline:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, defaults: dict | None = None,
+                 lock: threading.Lock | None = None):
         self.path = Path(path)
-        self._lock = threading.Lock()
+        self._lock = lock or threading.Lock()
+        self._defaults = dict(defaults or {})
+
+    def tagged(self, **fields: Any) -> "Timeline":
+        """The same file with `fields` added to every entry (the executor's calls: agent)."""
+        return Timeline(self.path, {**self._defaults, **fields}, self._lock)
 
     def record(self, kind: str, **fields: Any) -> dict:
         """Append one entry and return it. Raises ValueError for an unknown kind or a `ts` field."""
@@ -57,7 +63,7 @@ class Timeline:
             raise ValueError(f"unknown timeline kind {kind!r}; expected one of {KINDS}")
         if "ts" in fields:
             raise ValueError("'ts' is set by the timeline")
-        entry = {"ts": utc_now_iso(), "kind": kind, **fields}
+        entry = {"ts": utc_now_iso(), "kind": kind, **self._defaults, **fields}
         line = json.dumps(entry, default=str, ensure_ascii=False) + "\n"
         with self._lock:
             # Opened per entry: each line is written and closed (so flushed) before returning,

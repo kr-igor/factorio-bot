@@ -148,7 +148,7 @@ local function clean_totals(t)
 end
 
 -- Returns the stored usage, or nil and a message when the arguments are not numbers.
-function panel.set_usage(run_totals, session_totals, sessions)
+function panel.set_usage(run_totals, session_totals, sessions, executor_totals)
   local r = clean_totals(run_totals)
   if r == nil then return nil, "run needs in, cache_write, cache_read, out (numbers >= 0)" end
   local s = nil
@@ -159,8 +159,14 @@ function panel.set_usage(run_totals, session_totals, sessions)
   if sessions ~= nil and (type(sessions) ~= "number" or sessions < 0) then
     return nil, "sessions must be a number >= 0"
   end
+  local x = nil
+  if executor_totals ~= nil then
+    x = clean_totals(executor_totals)
+    if x == nil then return nil, "executor needs in, cache_write, cache_read, out (numbers >= 0)" end
+  end
   local d = data()
-  d.usage = {run = r, session = s, sessions = sessions and math.floor(sessions) or nil}
+  d.usage = {run = r, session = s, sessions = sessions and math.floor(sessions) or nil,
+             executor = x}
   return d.usage
 end
 
@@ -205,6 +211,11 @@ function panel.usage_line(live)
       panel.tokens(s["in"]), panel.tokens(s.cache_write), panel.tokens(s.cache_read),
       panel.tokens(s.out), s.usd and (", ~" .. usd_text(s.usd)) or "")
   end
+  local x = u.executor
+  if x then
+    lines[#lines + 1] = string.format("executor: %s tokens%s", panel.tokens(x["in"] + x.cache_write
+      + x.cache_read + x.out), x.usd and (" ~" .. usd_text(x.usd)) or "")
+  end
   lines[#lines + 1] = r.usd
     and "The price is approximate: on-demand API rates, not what a subscription bills."
     or "No price: the model's rates are unknown."
@@ -218,6 +229,10 @@ end
 -- Display and a request field only: the choice is stored with Take over and read by the companion.
 panel.EFFORTS = {"low", "medium", "high", "default"}
 panel.MAX_OPTIONS = 12
+-- The executor row: the model that carries out what the chosen model delegates ("same": none).
+panel.SAME_LABEL = "Same as planner"
+panel.EXECUTOR_EFFORTS = {"same", "low", "medium", "high"}
+panel.EXECUTOR_EFFORT_LABELS = {panel.SAME_LABEL, "low", "medium", "high"}
 
 -- Returns the stored choices, or nil and a message when `options` is not a list of
 -- {id, label, player?} (at most MAX_OPTIONS, ids distinct).
@@ -240,7 +255,10 @@ function panel.set_choices(options, current, notice)
   local d = data()
   d.choices = {options = list,
                current = {id = type(cur.id) == "string" and cur.id or nil,
-                          effort = type(cur.effort) == "string" and cur.effort or nil},
+                          effort = type(cur.effort) == "string" and cur.effort or nil,
+                          executor = type(cur.executor) == "string" and cur.executor or nil,
+                          executor_effort = type(cur.executor_effort) == "string"
+                                            and cur.executor_effort or nil},
                notice = type(notice) == "string" and notice ~= "" and panel.shorten(notice, 200) or nil}
   return d.choices
 end

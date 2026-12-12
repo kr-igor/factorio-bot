@@ -34,6 +34,12 @@
 --                         goes with Take over; while a run is live it shows the run's model)
 --         effort_label    label "Effort"
 --         effort_dd       drop-down: low, medium, high, default (the companion's own)
+--       exec_row        flow, horizontal (with choice_row): the model that carries out what the
+--                       model above delegates (none: the same model, no delegation)
+--         exec_label      label "Executor"
+--         exec_model_dd   drop-down: "Same as planner", then the companion's models
+--         exec_effort_label  label "Effort"
+--         exec_effort_dd  drop-down: Same as planner, low, medium, high
 --       choice_notice   label (red): why a Take over was refused (an unknown model), idle only
 --       last            label "Last objective: ..." (idle, after a run)
 --       note_row        flow, horizontal (always)
@@ -85,6 +91,9 @@ local LAST = "autopilot_last"
 local CHOICE_ROW = "autopilot_choice_row"
 local MODEL_DD = "autopilot_model_dd"
 local EFFORT_DD = "autopilot_effort_dd"
+local EXEC_ROW = "autopilot_exec_row"
+local EXEC_MODEL_DD = "autopilot_exec_model_dd"
+local EXEC_EFFORT_DD = "autopilot_exec_effort_dd"
 local CHOICE_NOTICE = "autopilot_choice_notice"
 local NOTE_ROW = "autopilot_note_row"
 local NOTE_LABEL = "autopilot_note_label"
@@ -216,6 +225,24 @@ function gui.choice_model(p, r, idle)
     local pick = r.choice or {}
     want_model, want_effort = pick.model or c.current.id, pick.effort or c.current.effort
   end
+  local exec_labels = {panel.SAME_LABEL}
+  for i, o in ipairs(c.options) do exec_labels[i + 1] = o.label end
+  local want_exec, want_exec_effort
+  if idle then
+    want_exec, want_exec_effort = p.executor_id or c.current.executor,
+                                  p.executor_effort or c.current.executor_effort
+  else
+    local pick = r.choice or {}
+    want_exec = pick.executor_model or c.current.executor
+    want_exec_effort = pick.executor_effort or c.current.executor_effort
+  end
+  local xi, xei = 1, 1
+  for i, o in ipairs(c.options) do
+    if o.id == want_exec then xi = i + 1 end
+  end
+  for i, e in ipairs(panel.EXECUTOR_EFFORTS) do
+    if e == want_exec_effort then xei = i end
+  end
   local mi, ei = 1, #panel.EFFORTS
   for i, o in ipairs(c.options) do
     if o.id == want_model then mi = i end
@@ -224,6 +251,8 @@ function gui.choice_model(p, r, idle)
     if e == want_effort then ei = i end
   end
   return {models = labels, efforts = panel.EFFORTS, model_index = mi, effort_index = ei,
+          executor_models = exec_labels, executor_efforts = panel.EXECUTOR_EFFORT_LABELS,
+          executor_model_index = xi, executor_effort_index = xei,
           enabled = idle, notice = idle and c.notice or nil}
 end
 
@@ -307,6 +336,16 @@ local function build_window(player, location, typed)
   crow.add{type = "drop-down", name = EFFORT_DD, items = {}, selected_index = 0,
            tooltip = "The reasoning effort for the next Take over (default: the companion's own)"}
   crow.visible = false
+  local xrow = body.add{type = "flow", name = EXEC_ROW, direction = "horizontal"}
+  xrow.style.vertical_align = "center"
+  xrow.add{type = "label", name = "autopilot_exec_label", caption = "Executor", style = "bold_label"}
+  local xdd = xrow.add{type = "drop-down", name = EXEC_MODEL_DD, items = {}, selected_index = 0,
+                       tooltip = "The model that carries out the routine work the model above delegates (same: no delegation)"}
+  xdd.style.horizontally_stretchable = true
+  xrow.add{type = "label", name = "autopilot_exec_effort_label", caption = "Effort", style = "bold_label"}
+  xrow.add{type = "drop-down", name = EXEC_EFFORT_DD, items = {}, selected_index = 0,
+           tooltip = "The executor's reasoning effort (same: the planner's)"}
+  xrow.visible = false
   local cn = body.add{type = "label", name = CHOICE_NOTICE, caption = ""}
   cn.style.font_color = {r = 1, g = 0.4, b = 0.3}
   cn.style.maximal_width = TEXT_WIDTH
@@ -439,7 +478,16 @@ local function refresh_window(player, w)
       set(dd, "selected_index", spec[3])
       set(dd, "enabled", ch.enabled)
     end
+    local xrow = body[EXEC_ROW]
+    for _, spec in ipairs({{EXEC_MODEL_DD, ch.executor_models, ch.executor_model_index},
+                           {EXEC_EFFORT_DD, ch.executor_efforts, ch.executor_effort_index}}) do
+      local dd = xrow[spec[1]]
+      if not same_items(dd.items, spec[2]) then dd.items = spec[2] end
+      set(dd, "selected_index", spec[3])
+      set(dd, "enabled", ch.enabled)
+    end
   end
+  set(body[EXEC_ROW], "visible", ch ~= nil)
   local cn = body[CHOICE_NOTICE]
   set(cn, "visible", ch ~= nil and ch.notice ~= nil)
   set(cn, "caption", ch and ch.notice or "")
@@ -479,6 +527,10 @@ function gui.captions(player)
   if crow.visible then
     out.choice = {models = crow[MODEL_DD].items, model_index = crow[MODEL_DD].selected_index,
                   efforts = crow[EFFORT_DD].items, effort_index = crow[EFFORT_DD].selected_index,
+                  executor_models = body[EXEC_ROW][EXEC_MODEL_DD].items,
+                  executor_model_index = body[EXEC_ROW][EXEC_MODEL_DD].selected_index,
+                  executor_efforts = body[EXEC_ROW][EXEC_EFFORT_DD].items,
+                  executor_effort_index = body[EXEC_ROW][EXEC_EFFORT_DD].selected_index,
                   enabled = crow[MODEL_DD].enabled and crow[EFFORT_DD].enabled,
                   notice = body[CHOICE_NOTICE].visible and body[CHOICE_NOTICE].caption or nil}
   end
@@ -557,7 +609,11 @@ local function action(player)
     if c then
       local row = body[CHOICE_ROW]
       local o = c.options[row[MODEL_DD].selected_index]
-      choice = {model = o and o.id, effort = panel.EFFORTS[row[EFFORT_DD].selected_index]}
+      local xrow = body[EXEC_ROW]
+      local xo = c.options[xrow[EXEC_MODEL_DD].selected_index - 1]
+      choice = {model = o and o.id, effort = panel.EFFORTS[row[EFFORT_DD].selected_index],
+                executor_model = xo and xo.id or "same",
+                executor_effort = panel.EXECUTOR_EFFORTS[xrow[EXEC_EFFORT_DD].selected_index] or "same"}
       panel.clear_notice()
     end
     local ok, why = run.request(player.index, body[OBJECTIVE].text, choice)
@@ -578,7 +634,8 @@ end
 function gui.on_selection(event)
   local el = event.element
   if not (el and el.valid) then return false end
-  if el.name ~= MODEL_DD and el.name ~= EFFORT_DD then return false end
+  if el.name ~= MODEL_DD and el.name ~= EFFORT_DD and el.name ~= EXEC_MODEL_DD
+     and el.name ~= EXEC_EFFORT_DD then return false end
   local c = panel.choices()
   local p = prefs(event.player_index)
   if c and el.name == MODEL_DD then
@@ -586,6 +643,11 @@ function gui.on_selection(event)
     p.model_id = o and o.id or p.model_id
   elseif el.name == EFFORT_DD then
     p.effort = panel.EFFORTS[el.selected_index] or p.effort
+  elseif c and el.name == EXEC_MODEL_DD then
+    local o = c.options[el.selected_index - 1]
+    p.executor_id = o and o.id or "same"
+  elseif el.name == EXEC_EFFORT_DD then
+    p.executor_effort = panel.EXECUTOR_EFFORTS[el.selected_index] or p.executor_effort
   end
   return true
 end

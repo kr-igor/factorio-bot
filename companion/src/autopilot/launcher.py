@@ -93,12 +93,29 @@ PACING_RUNNING = ("The game keeps running while you think: results describe the 
 PACING_PAUSED = "The game is paused while you think: nothing changes between your calls."
 
 
-def render_system_prompt(objective: str, pause_while_thinking: bool = False) -> str:
+# Added to the planner's prompt only when the run has a different executor model (delegate.py).
+DELEGATE_PARAGRAPH = (
+    "`delegate` hands a routine task (walking, placing, fetching, filling, retrying) to an "
+    "executor model, a cheaper one, and returns its short report. The executor has the same "
+    "tools and rules, but actions, settings and reads only: no notes, goal, decide, research, "
+    "lessons, scripts, space or combat strategy tools. Your own actions are refused while it "
+    "works. Design, research, notes and goals stay with you.")
+
+
+def render_system_prompt(objective: str, pause_while_thinking: bool = False,
+                         split: bool = False) -> str:
     # replace, not format: the objective and the prompt may contain braces (pacing first: the
     # objective is the player's text and is not looked into).
     pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
-    return (system_prompt_template().replace("{pacing}", pacing)
+    text = (system_prompt_template().replace("{pacing}", pacing)
             .replace("{objective}", objective.strip()))
+    return text + f"\n\n**Delegation.** {DELEGATE_PARAGRAPH}\n" if split else text
+
+
+def render_executor_prompt(pause_while_thinking: bool = False) -> str:
+    pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
+    return ((resources.files("autopilot") / "prompts" / "executor.md")
+            .read_text(encoding="utf-8").replace("{pacing}", pacing))
 
 
 NOTES_ARE_A_RECORD = ("Your notes are a record of what you saw and did, not a verdict: check "

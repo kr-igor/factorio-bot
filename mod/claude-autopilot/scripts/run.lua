@@ -78,7 +78,9 @@ function run.request(player_index, objective, choice)
     objective = objective,
     player_index = player_index,
     requested_tick = game.tick,
-    choice = type(choice) == "table" and {model = choice.model, effort = choice.effort} or nil,
+    choice = type(choice) == "table" and {
+      model = choice.model, effort = choice.effort, executor_model = choice.executor_model,
+      executor_effort = choice.executor_effort} or nil,
   }
   notify()
   return true, storage.run.run_id

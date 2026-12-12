@@ -47,8 +47,8 @@ def split_usage(usage: dict) -> dict[str, int]:
             "output": _n(usage.get("output_tokens"))}
 
 
-def _new_session(model: str | None, now: float) -> dict:
-    return {"model": model, **{f: 0 for f in FIELDS}, "usd": 0.0, "unpriced": 0, "messages": 0,
+def _new_session(model: str | None, now: float, agent: str | None = None) -> dict:
+    return {"agent": agent, "model": model, **{f: 0 for f in FIELDS}, "usd": 0.0, "unpriced": 0, "messages": 0,
             "tool_calls": 0, "first_at": now, "last_at": now,
             "result": {"input": 0, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0,
                        "output": 0, "cost_usd": 0.0, "results": 0}}
@@ -84,7 +84,19 @@ class UsageTracker:
         self._counted = False  # this process counted tokens from assistant events
         self._dirty = False
         self._saved_at = 0.0
+        self.agent: str | None = None  # "executor" on a fork (delegate.py); None: the planner
+        self._parent: UsageTracker | None = None
         self._load()
+
+    def fork(self, agent: str, default_model: str | None) -> "UsageTracker":
+        """A tracker for another process of the same run (the executor): the same sessions and
+        file, its own message ids, current session and default model; its sessions carry
+        `agent`, and are priced by their own model."""
+        t = UsageTracker.__new__(UsageTracker)
+        t.__dict__.update(self.__dict__)
+        t.agent, t._parent, t.default_model = agent, self, default_model
+        t.current, t._seen, t._counted = None, set(), False
+        return t
 
     # ------------------------------------------------------------ persistence
 
@@ -116,6 +128,8 @@ class UsageTracker:
 
     def _touch(self) -> None:
         self._dirty = True
+        if self._parent is not None:
+            self._parent._dirty = True
         if self.clock() - self._saved_at >= SAVE_EVERY_S:
             self.save()
 
@@ -131,7 +145,8 @@ class UsageTracker:
         self.current = sid
         rec = self.sessions.get(sid)
         if rec is None:
-            rec = self.sessions[sid] = _new_session(model or self.default_model, self.clock())
+            rec = self.sessions[sid] = _new_session(model or self.default_model, self.clock(),
+                                                    self.agent)
         elif model and not rec.get("model"):
             rec["model"] = model
         rec["last_at"] = self.clock()
@@ -208,9 +223,18 @@ class UsageTracker:
         return totals_of(list(self.sessions.values())) if self.sessions else \
             {"in": 0, "cache_write": 0, "cache_read": 0, "out": 0}
 
+    def executor_totals(self) -> dict | None:
+        """Totals of the executor's sessions (all models), None when there were none."""
+        recs = [r for r in self.sessions.values() if r.get("agent") == "executor"]
+        return totals_of(recs) if recs else None
+
     def window_payload(self) -> dict:
-        """The ap_usage arguments: the run's totals, the current session's, the session count."""
+        """The ap_usage arguments: the run's totals (planner and executor), the current
+        session's, the session count, and the executor's share when it has one."""
         out: dict[str, Any] = {"run": self.run_totals(), "sessions": len(self.sessions)}
+        ex = self.executor_totals()
+        if ex is not None:
+            out["executor"] = ex
         cur = self.session_totals()
         if cur is not None:
             out["session"] = cur
@@ -218,8 +242,12 @@ class UsageTracker:
 
     def timeline_fields(self) -> dict:
         """What a timeline `usage` entry and run_end's `usage_totals` carry."""
-        return {"run": self.run_totals(), "sessions": len(self.sessions),
-                "session_id": self.current, "session": self.session_totals()}
+        out = {"run": self.run_totals(), "sessions": len(self.sessions),
+               "session_id": self.current, "session": self.session_totals()}
+        ex = self.executor_totals()
+        if ex is not None:
+            out["executor"] = ex
+        return out
 
 
 # ------------------------------------------------------------------ the report
@@ -252,7 +280,8 @@ def report(run_dir: Path) -> str:
                 _tok(t["out"]), usd, _dur(dur), str(calls))
 
     for sid, rec in recs:
-        rows.append(row(sid[:12], rec.get("model"), [rec], rec["last_at"] - rec["first_at"],
+        name = ("[exec] " if rec.get("agent") == "executor" else "") + sid[:12]
+        rows.append(row(name, rec.get("model"), [rec], rec["last_at"] - rec["first_at"],
                         rec["tool_calls"]))
     entries: list[dict] = []
     try:
@@ -270,6 +299,11 @@ def report(run_dir: Path) -> str:
         except (KeyError, ValueError):
             pass
     all_recs = [r for _, r in recs]
+    ex_recs = [r for r in all_recs if r.get("agent") == "executor"]
+    if ex_recs:
+        rows.append(row("executor", None, ex_recs,
+                        sum(r["last_at"] - r["first_at"] for r in ex_recs),
+                        sum(r["tool_calls"] for r in ex_recs)))
     rows.append(row("TOTAL", None, all_recs,
                     wall or sum(r["last_at"] - r["first_at"] for r in all_recs),
                     calls or sum(r["tool_calls"] for r in all_recs)))

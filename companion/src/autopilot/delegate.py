@@ -1,0 +1,303 @@
+"""Delegation: a planning model hands routine work to an executor model.
+
+Offered only when the run's settings name a different executor (config.Settings.executor_settings):
+the planner gets a `delegate {task, done_when, max_calls?, notes?}` tool. A call starts an executor
+session on the same run: its own process (launcher: Claude Code, Codex or a local model), its own
+MCP server (a second FactorioServer on the same game client, run and guard, role "executor": the
+restricted tool list EXECUTOR_TOOLS, no notes, goal, decide, research, lesson, script or
+space and combat strategy tools, no `delegate`), its own system prompt (prompts/executor.md) with
+the rules appended, and a fresh context. Its tool_calls are on the timeline with `agent: executor`;
+its stream is in transcript-executor.jsonl; a `delegation` entry marks the start, the init event
+and the end (status, calls, game minutes, the session's usage by model).
+
+The planner's call blocks while the executor works (one character). After Settings.delegate_yield_s
+of wall time it returns `yielded` with progress; `continue_command` keeps waiting, `cancel` stops
+the executor. The planner's own action tools are refused meanwhile. The executor ends when it
+replies (its report starts DONE, BLOCKED or BUDGET), at max_calls (a call past it is refused; it
+has Settings.delegate_grace_s to reply, then it is killed), when its character dies, on cancel,
+and with the run (take back, end, a new planner session).
+
+Result: {status: done|blocked|budget, calls, game_minutes, report (2 KB), built [unit_numbers],
+failures [...], game_events {event: count}}.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from autopilot.game import error_result
+
+log = logging.getLogger(__name__)
+
+# What an executor session can call: actions, settings and reads that carry out a task (the
+# `do` batch, `wait` with until included); the planner keeps notes, goal, decide, research,
+# lessons, plans and scripts that are written, and the space and combat strategy tools.
+EXECUTOR_TOOLS = (
+    "do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
+    "build_plan", "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
+    "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules", "wire",
+    "set_circuit", "set_combinator", "configure", "wait", "continue_command", "cancel",
+    "set_train_stop", "set_schedule", "place_ghost", "deconstruct_mark", "cancel_mark",
+    "cancel_ghosts",
+    "observe_self", "scan", "entity", "circuit", "area_status", "production", "efficiency",
+    "supply", "bottlenecks", "power", "can_place", "finished", "belt_line", "route", "where",
+    "map", "data", "research", "pollution", "network", "trains", "surfaces", "notes_read",
+    "plan_show", "plan_list", "tool_help")
+
+MAX_TASK_CHARS = 1500
+MAX_DONE_CHARS = 500
+MAX_NOTES_CHARS = 800
+DEFAULT_CALLS = 40
+MAX_CALLS = 120
+REPORT_CHARS = 2000
+BUILT_KEEP = 200
+FAILURES_KEEP = 5
+BUILD_TOOLS = ("place", "place_line", "build_plan", "place_ghost")
+
+
+@dataclass
+class ExecutorSession:
+    """What the daemon's starter returns: the running process, a coroutine that stops its MCP
+    server, and the session's usage (filled by its event handler)."""
+    process: Any  # launcher.ClaudeProcess
+    stop: Callable[[], Awaitable[None]]
+    model: str | None = None
+    player: str | None = None
+    usage: dict = field(default_factory=lambda: {
+        "input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+        "output_tokens": 0, "turns": 0})
+    seen: set = field(default_factory=set)
+    context: int = 0
+
+    def add_usage(self, message_id: str | None, usage: Any) -> None:
+        if not isinstance(usage, dict) or (message_id and message_id in self.seen):
+            return
+        if message_id:
+            self.seen.add(message_id)
+        for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                  "output_tokens"):
+            v = usage.get(k)
+            if isinstance(v, int) and not isinstance(v, bool):
+                self.usage[k] += v
+        self.usage["turns"] += 1
+        self.context = sum(int(usage.get(k) or 0) for k in (
+            "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
+def brief_text(task: str, done_when: str, max_calls: int, notes: str | None) -> str:
+    parts = [f"Task: {task.strip()}", f"Done when: {done_when.strip()}"]
+    if notes and notes.strip():
+        parts.append(f"Notes: {notes.strip()}")
+    parts.append(f"Call budget: {max_calls} tool calls (a `do` batch is one call).")
+    return "\n".join(parts)
+
+
+def trim_report(text: str | None) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= REPORT_CHARS else text[:REPORT_CHARS].rstrip() + " ... (trimmed)"
+
+
+def parse_status(text: str, exit_code: int) -> str:
+    head = (text or "").lstrip()[:12].upper()
+    if exit_code != 0 or head.startswith("BLOCKED"):
+        return "blocked"
+    if head.startswith("BUDGET"):
+        return "budget"
+    return "done"
+
+
+def _built(tool: str, result: dict) -> list[int]:
+    """unit_numbers a build call made (place, place_line, build_plan, and the same steps of a
+    `do`)."""
+    out: list[int] = []
+
+    def take(r: Any) -> None:
+        if not isinstance(r, dict):
+            return
+        n = r.get("unit_number")
+        if isinstance(n, int) and not isinstance(n, bool):
+            out.append(n)
+        for n in r.get("unit_numbers") or []:
+            if isinstance(n, int) and not isinstance(n, bool):
+                out.append(n)
+
+    if tool == "do":
+        for st in result.get("steps") or []:
+            if isinstance(st, dict) and st.get("tool") in BUILD_TOOLS:
+                take(st)
+    elif tool in BUILD_TOOLS:
+        take(result)
+    return out
+
+
+class Delegation:
+    """One run's delegation state; the planner's FactorioServer calls start / wait_more / abort,
+    the executor's FactorioServer calls the hooks (budget_message, after_call, on_events)."""
+
+    def __init__(self, *, timeline, game,
+                 starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
+                 yield_s: float = 100.0, grace_s: float = 20.0):
+        self.timeline = timeline
+        self.game = game
+        self.starter = starter
+        self.yield_s = yield_s
+        self.grace_s = grace_s
+        self.session: ExecutorSession | None = None
+        self._task: asyncio.Task | None = None
+        self._halt = asyncio.Event()
+        self.halt_reason: str | None = None
+        self.max_calls = DEFAULT_CALLS
+        self.calls = 0
+        self.built: list[int] = []
+        self.failures: list[dict] = []
+        self.events: Counter = Counter()
+        self.recent: list[dict] = []
+        self.tick0: int | None = None
+        self.n = 0
+
+    @property
+    def busy(self) -> bool:
+        """A delegation is running, or finished with its result not yet taken."""
+        return self._task is not None
+
+    # ------------------------------------------------------------ the planner's side
+
+    async def start(self, task: str, done_when: str, max_calls: int, notes: str | None) -> dict:
+        self.n += 1
+        self.max_calls, self.calls = max_calls, 0
+        self.built, self.failures, self.events, self.recent = [], [], Counter(), []
+        self.halt_reason = None
+        self._halt = asyncio.Event()
+        self.tick0 = self.game.last_tick
+        self.timeline.record("delegation", stage="start", n=self.n, task=task,
+                             done_when=done_when, max_calls=max_calls, notes=notes)
+        try:
+            self.session = await self.starter(self, brief_text(task, done_when, max_calls, notes))
+        except Exception as e:  # noqa: BLE001 - the planner gets a report, the run goes on
+            log.exception("could not start the executor")
+            self.timeline.record("delegation", stage="end", n=self.n, status="failed",
+                                 error=f"{type(e).__name__}: {e}")
+            return error_result("executor_failed", f"{type(e).__name__}: {e}")
+        self._task = asyncio.create_task(self._supervise())
+        return await self.wait_more()
+
+    async def wait_more(self) -> dict:
+        """Wait for the executor up to yield_s; its result, or `yielded` with progress."""
+        task = self._task
+        if task is None:
+            return error_result("no_delegation", "no delegation is running")
+        await asyncio.wait({task}, timeout=self.yield_s)
+        if not task.done():
+            return {"status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
+                    "game_minutes": self._minutes(), "last": self.recent[-3:],
+                    "next": "continue_command keeps waiting for the executor; cancel stops it"}
+        self._task = None
+        return task.result()
+
+    async def abort(self, reason: str = "aborted") -> None:
+        """Stop the executor (the run is ending, the planner cancelled, a new session starts)."""
+        task = self._task
+        if task is None:
+            return
+        if not task.done():
+            self._set_halt(reason)
+        with contextlib.suppress(BaseException):
+            await task
+        self._task = None
+
+    # ------------------------------------------------------------ the executor's hooks
+
+    def budget_message(self) -> str | None:
+        if self.calls >= self.max_calls:
+            return (f"the call budget of {self.max_calls} is used: reply with your report now "
+                    "(start it with BUDGET)")
+        return None
+
+    def on_events(self, events: Any) -> None:
+        for e in (events.get("events") if isinstance(events, dict) else None) or []:
+            if isinstance(e, dict) and isinstance(e.get("event"), str):
+                self.events[e["event"]] += 1
+
+    def after_call(self, name: str, result: dict) -> None:
+        if result.get("reason") == "delegation_budget":
+            return
+        self.calls += 1
+        for n in _built(name, result):
+            if len(self.built) < BUILT_KEEP:
+                self.built.append(n)
+        self.recent.append({"tool": name, "status": result.get("status")})
+        del self.recent[:-5]
+        failed = result.get("failed") if isinstance(result.get("failed"), dict) else None
+        if result.get("status") == "error" or failed:
+            f = failed or result
+            self.failures.append({"tool": f.get("tool") or name, "reason": f.get("reason"),
+                                  "detail": str(f.get("detail") or "")[:160]})
+            del self.failures[:-FAILURES_KEEP]
+        if result.get("reason") == "died":
+            self._set_halt("died")
+        elif self.calls >= self.max_calls:
+            self._set_halt("budget")
+
+    # ------------------------------------------------------------ internals
+
+    def _set_halt(self, reason: str) -> None:
+        if self.halt_reason is None:
+            self.halt_reason = reason
+        self._halt.set()
+
+    def _minutes(self) -> float | None:
+        now = self.game.last_tick
+        if now is None or self.tick0 is None:
+            return None
+        return round((now - self.tick0) / 3600, 1)
+
+    async def _supervise(self) -> dict:
+        s = self.session
+        assert s is not None
+        waiter = asyncio.ensure_future(s.process.wait())
+        halted = asyncio.ensure_future(self._halt.wait())
+        try:
+            await asyncio.wait({waiter, halted}, return_when=asyncio.FIRST_COMPLETED)
+            if not waiter.done() and self.halt_reason == "budget":
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(waiter), self.grace_s)
+            info = waiter.result() if waiter.done() else await s.process.kill()
+        except asyncio.CancelledError:
+            await s.process.kill()
+            raise
+        finally:
+            halted.cancel()
+            with contextlib.suppress(Exception):
+                await s.stop()
+        reason = self.halt_reason
+        report = trim_report(info.last_result)
+        if reason == "budget":
+            status = "budget"
+        elif reason in ("died", "aborted", "cancelled", "stopped"):
+            status = "blocked"
+        else:
+            status = parse_status(report, info.code)
+        if reason == "died":
+            self.failures.append({"tool": "-", "reason": "died",
+                                  "detail": "the character died; the executor was stopped"})
+        elif reason in ("aborted", "cancelled", "stopped"):
+            self.failures.append({"tool": "-", "reason": reason,
+                                  "detail": "the executor was stopped before it finished"})
+        elif status == "blocked" and info.code != 0 and not report:
+            self.failures.append({"tool": "-", "reason": "executor_exit",
+                                  "detail": f"the executor exited with code {info.code}"})
+        result = {"status": status, "calls": self.calls, "game_minutes": self._minutes(),
+                  "report": report or "(no report)", "built": self.built,
+                  "failures": self.failures[-FAILURES_KEEP:]}
+        if self.events:
+            result["game_events"] = dict(self.events.most_common(8))
+        self.timeline.record("delegation", stage="end", n=self.n, status=status,
+                             halt=reason, calls=self.calls, game_minutes=self._minutes(),
+                             model=s.model, player=s.player, usage=s.usage,
+                             exit_code=info.code)
+        return result

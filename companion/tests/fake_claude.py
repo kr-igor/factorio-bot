@@ -26,7 +26,8 @@ import os
 import signal
 import sys
 
-ENV_KEYS = ("CLAUDE_CONFIG_DIR", "MCP_TOOL_TIMEOUT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+ENV_KEYS = ("AUTOPILOT_CODEX_MODEL", "AUTOPILOT_LOCAL_MODEL", "AUTOPILOT_CODEX_EFFORT",
+            "CLAUDE_CONFIG_DIR", "MCP_TOOL_TIMEOUT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
             "CLAUDECODE", "CLAUDE_CODE_SESSION_ID")
 
 
@@ -87,7 +88,11 @@ async def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
         print("9.9.9 (Claude Code)")
         return 0
-    with open(os.environ["FAKE_CLAUDE_SCENARIO"]) as f:
+    # an executor session (delegate.py) reads its own scenario ($FAKE_CLAUDE_SCENARIO_EXECUTOR)
+    path = os.environ["FAKE_CLAUDE_SCENARIO"]
+    if os.environ.get("AUTOPILOT_AGENT") == "executor":
+        path = os.environ["FAKE_CLAUDE_SCENARIO_EXECUTOR"]
+    with open(path) as f:
         scenario = json.load(f)
     if scenario.get("ignore_sigterm"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -95,7 +100,7 @@ async def main(argv: list[str]) -> int:
     if scenario.get("session_ids_seq") and not arg_after(argv, "--resume"):  # the n-th launch's id
         n = sum(1 for r in _records() if "argv" in r)
         session = scenario["session_ids_seq"][min(n, len(scenario["session_ids_seq"]) - 1)]
-    entry = {"argv": argv, "cwd": os.getcwd(), "cwd_entries": sorted(os.listdir(".")),
+    entry = {"argv": argv, "agent": os.environ.get("AUTOPILOT_AGENT"), "cwd": os.getcwd(), "cwd_entries": sorted(os.listdir(".")),
              "env": {k: os.environ.get(k) for k in ENV_KEYS}, "pid": os.getpid()}
     record(entry)
 
@@ -108,6 +113,7 @@ async def main(argv: list[str]) -> int:
             url = json.load(f)["mcpServers"]["factorio"]["url"]
         async with Client(url) as client:
             tools = [t.name for t in (await client.list_tools()).tools]
+            record({"pid": os.getpid(), "agent": os.environ.get("AUTOPILOT_AGENT"), "tools": tools})
             emit(init_event(session, [f"mcp__factorio__{t}" for t in tools],
                             [{"name": "factorio", "status": "connected"}],
                             scenario.get("init", {})))
@@ -152,7 +158,8 @@ async def main(argv: list[str]) -> int:
           "message": {"content": [{"type": "text", "text": result}]}})
     emit({"type": "result", "subtype": "success" if code == 0 else "error",
           "is_error": code != 0, "result": result, "session_id": session})
-    record({"pid": os.getpid(), "results": results, "exit_code": code})
+    record({"pid": os.getpid(), "agent": os.environ.get("AUTOPILOT_AGENT"), "results": results,
+            "exit_code": code})
     return code
 
 
@@ -230,6 +237,8 @@ class FakeClaude:
 
     def __init__(self, tmp_path, monkeypatch):
         self.scenario_path = tmp_path / "scenario.json"
+        self.executor_path = tmp_path / "scenario-executor.json"
+        monkeypatch.setenv("FAKE_CLAUDE_SCENARIO_EXECUTOR", str(self.executor_path))
         self.record_path = tmp_path / "claude-record.jsonl"
         monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(self.scenario_path))
         monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record_path))
@@ -240,13 +249,16 @@ class FakeClaude:
     def set(self, **scenario):
         self.scenario_path.write_text(json.dumps({"session_id": "sess-1", **scenario}))
 
+    def set_executor(self, **scenario):
+        self.executor_path.write_text(json.dumps({"session_id": "exec-1", **scenario}))
+
     def records(self):
         if not self.record_path.exists():
             return []
         return [json.loads(line) for line in self.record_path.read_text().splitlines()]
 
-    def launches(self):
-        return [r for r in self.records() if "argv" in r]
+    def launches(self, agent=None):
+        return [r for r in self.records() if "argv" in r and r.get("agent") == agent]
 
     def started_with_objective(self, objective):
         return any(objective in r["argv"][r["argv"].index("-p") + 1] for r in self.launches())

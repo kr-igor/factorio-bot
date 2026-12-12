@@ -145,7 +145,8 @@ async def test_models_are_sent_until_the_game_has_them(daemon, fake_game, dsetti
     await step_until(daemon, lambda: fake_game.models is not None)
     opts = fake_game.models["options"]
     assert [o["id"] for o in opts][:2] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
-    assert fake_game.models["current"] == {"id": "claude-sonnet-5-5", "effort": "default"}
+    assert fake_game.models["current"] == {"id": "claude-sonnet-5-5", "effort": "default",
+                                           "executor": "same", "executor_effort": "same"}
     n = len(fake_game.models_calls)
     await daemon.step()
     assert len(fake_game.models_calls) == n  # the game has them: not sent again
