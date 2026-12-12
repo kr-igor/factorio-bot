@@ -120,7 +120,7 @@ def test_destroyed_assembler_is_listed_planned_and_rebuilt_with_its_recipe(h, tm
         assert shown["plan"]["entities"][0]["recipe"] == "iron-gear-wheel"
         r = await call("build_plan", {"plan_name": "back", "why": "put it back"})
         assert r["status"] == "finished", r
-        assert r["report"]["chunk"]["recipes_set"] == 1 and r["report"]["recipes_failed"] == []
+        assert r["report"]["chunk"]["recipes_set"] == 1 and not r["report"].get("recipes_failed")
         h.placed.append(r["report"]["built"][0]["unit_number"])
         again = await call("rebuild_list")
         assert again["missing"] == 0 and again.get("already_rebuilt") == 1, again
