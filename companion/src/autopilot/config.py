@@ -13,6 +13,14 @@ resume with `python -m autopilot resume <run> --max-...`), AUTOPILOT_CHECKPOINT_
 minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHECKPOINT_TECHS
 (comma-separated technologies whose research finishing saves a checkpoint; default: the green
 science path, CHECKPOINT_TECHS).
+Planner and executor (delegate.py): AUTOPILOT_PLANNER and AUTOPILOT_EXECUTOR, each
+`[claude|codex|local:]model`, with AUTOPILOT_PLANNER_EFFORT and AUTOPILOT_EXECUTOR_EFFORT. The
+planner defaults to AUTOPILOT_PLAYER / AUTOPILOT_CLAUDE_MODEL / AUTOPILOT_EFFORT (these name the
+same thing; the PLANNER ones win); the executor defaults to the planner's model and effort, which
+is no split: no `delegate` tool, the prompt unchanged. A different executor model, player or
+effort turns the split on. AUTOPILOT_DELEGATE_YIELD_S (wall seconds a `delegate` call waits
+before it yields, default 100) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
+report after its call budget is used, default 20).
 Wiki (wiki.py): AUTOPILOT_WIKI_LOOKUPS (lookups per run for wiki_search and wiki together;
 default 30, 0 turns both tools off).
 Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
@@ -173,6 +181,35 @@ def _effort(value):
     return value
 
 
+def _split_from_env(env: Mapping[str, str]) -> dict:
+    """AUTOPILOT_PLANNER / AUTOPILOT_EXECUTOR (`[player:]model`) and their _EFFORT settings, as
+    Settings fields. A planner given here replaces AUTOPILOT_PLAYER, AUTOPILOT_CLAUDE_MODEL and
+    AUTOPILOT_EFFORT; an executor left unset is the planner's own."""
+    out: dict = {}
+
+    def spec(key: str) -> tuple[str | None, str | None]:
+        raw = env.get(key, "").strip()
+        if not raw:
+            return None, None
+        head, sep, rest = raw.partition(":")
+        player, model = (head.strip().lower(), rest) if sep and head.strip().lower() in (
+            "claude", "local", "codex") else (None, raw)
+        return player, model.strip() or None
+
+    p_player, p_model = spec("AUTOPILOT_PLANNER")
+    if p_player or p_model:
+        out["player"] = p_player or _player(env.get("AUTOPILOT_PLAYER"))
+        if p_model:
+            out["claude_model" if out["player"] == "claude" else "player_model_id"] = p_model
+    if env.get("AUTOPILOT_PLANNER_EFFORT"):
+        out["effort"] = _effort(env["AUTOPILOT_PLANNER_EFFORT"])
+    e_player, e_model = spec("AUTOPILOT_EXECUTOR")
+    out["executor_player"], out["executor_model_id"] = e_player, e_model
+    if env.get("AUTOPILOT_EXECUTOR_EFFORT"):
+        out["executor_effort"] = _effort(env["AUTOPILOT_EXECUTOR_EFFORT"])
+    return out
+
+
 @dataclass
 class Settings:
     rcon_host: str = "127.0.0.1"
@@ -246,6 +283,39 @@ class Settings:
     # The window's Model options [{id, label, player}] (AUTOPILOT_MODEL_CHOICES; None: the
     # built-in list, default_choices).
     model_choices: tuple | None = None
+    # The executor (delegate.py); None: the same as the planner (these three together say so).
+    # executor_model_id is a model id for whichever player runs it.
+    executor_player: str | None = None
+    executor_model_id: str | None = None
+    executor_effort: str | None = None
+    delegate_yield_s: float = 100.0
+    delegate_grace_s: float = 20.0
+
+    def executor_settings(self) -> Settings | None:
+        """These settings for the executor session, or None when it would be the planner's own
+        model, player and effort (no split)."""
+        if not (self.executor_player or self.executor_model_id or self.executor_effort):
+            return None
+        player = self.executor_player or self.player
+        changes: dict = {"player": player, "effort": self.executor_effort or self.effort,
+                         "executor_player": None, "executor_model_id": None,
+                         "executor_effort": None}
+        if self.executor_model_id:
+            if player == "claude":
+                changes.update(claude_model=self.executor_model_id, player_model_id=None)
+            else:
+                changes["player_model_id"] = self.executor_model_id
+        elif player != self.player:  # that player's own configured model
+            changes["player_model_id"] = None
+        ex = replace(self, **changes)
+        if (ex.player, ex.player_model()[0], ex.effort) == \
+                (self.player, self.player_model()[0], self.effort):
+            return None
+        return ex
+
+    @property
+    def split(self) -> bool:
+        return self.executor_settings() is not None
 
     def choices(self) -> list[dict]:
         """The options the window offers: the configured list, plus the configured model itself
@@ -260,7 +330,12 @@ class Settings:
     def current_choice(self) -> dict:
         """What the window shows first: the configured model id and effort ("default": none)."""
         model, _ = self.player_model()
-        return {"id": model, "effort": self.effort if self.effort in WINDOW_EFFORTS else "default"}
+        ex_model = self.executor_model_id if self.executor_model_id and self.executor_settings() \
+            else "same"
+        ex_effort = self.executor_effort if self.executor_effort in ("low", "medium", "high") \
+            and self.executor_settings() else "same"
+        return {"id": model, "effort": self.effort if self.effort in WINDOW_EFFORTS else "default",
+                "executor": ex_model, "executor_effort": ex_effort}
 
     def for_choice(self, choice: dict | None) -> tuple[Settings | None, str | None]:
         """(these settings with the window's choice {model, effort} applied for one run, None) or
@@ -283,6 +358,19 @@ class Settings:
                 changes["player_model_id"] = c["id"]
         if effort not in (None, "default"):
             changes["effort"] = effort
+        ex_model, ex_effort = choice.get("executor_model"), choice.get("executor_effort")
+        if ex_effort is not None and ex_effort not in ("same", "low", "medium", "high"):
+            return None, f"Unknown executor effort {str(ex_effort)[:40]!r}."
+        if ex_model is not None:
+            if ex_model == "same":
+                changes.update(executor_player=None, executor_model_id=None)
+            else:
+                matches = [c for c in self.choices() if c["id"] == ex_model]
+                if not matches:
+                    return None, f"Unknown executor model {str(ex_model)[:60]!r}; the run did not start."
+                changes.update(executor_player=matches[0]["player"], executor_model_id=ex_model)
+        if ex_effort is not None:
+            changes["executor_effort"] = None if ex_effort == "same" else ex_effort
         return replace(self, **changes), None
 
     def player_model(self) -> tuple[str | None, str]:
@@ -344,9 +432,12 @@ class Settings:
             "game_speed": _game_speed(env),
             "player": _player(env.get("AUTOPILOT_PLAYER")),
             "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
+            "delegate_yield_s": _non_negative(env, "AUTOPILOT_DELEGATE_YIELD_S", 100.0),
+            "delegate_grace_s": _non_negative(env, "AUTOPILOT_DELEGATE_GRACE_S", 20.0),
             "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
             if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
         }
+        kwargs.update(_split_from_env(env))
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:
             kwargs["checkpoint_techs"] = tuple(t.strip() for t in techs.split(",") if t.strip())

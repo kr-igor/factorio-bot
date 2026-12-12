@@ -45,7 +45,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import compact, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import compact, delegate, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -672,8 +672,13 @@ def _wait_condition(u: Any) -> dict[str, Any]:
 class FactorioServer(MCPServer):
     def __init__(self, game: GameClient, run: Run, settings: Settings, *, guard=None,
                  gate: Callable[[], Awaitable[str | None]] | None = None,
-                 context_notice: Callable[[], str | None] | None = None):
+                 context_notice: Callable[[], str | None] | None = None,
+                 role: str = "planner", delegation: delegate.Delegation | None = None):
         self.game = game
+        self.role = role  # "planner", or "executor" (delegate.py: a restricted tool list)
+        # planner: the Delegation behind `delegate` (None: no split, no such tool); executor:
+        # the same object, whose hooks count the executor's calls
+        self.delegation = delegation
         self.context_notice = context_notice  # the daemon's handoff notice (None: none due)
         self.run_record = run  # not self.run: MCPServer.run() is the transport runner
         self.app_settings = settings
@@ -736,6 +741,11 @@ class FactorioServer(MCPServer):
         }
         self._handlers.update(self._script_handlers())
         self._handlers["tool_help"] = self._tool_help
+        if role == "planner" and delegation is not None:
+            self._handlers["delegate"] = self._delegate
+        if role == "executor":
+            for k in [k for k in self._handlers if k not in delegate.EXECUTOR_TOOLS]:
+                del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
         self._snapshots = shaping.SnapshotStore()
         self._attacks = attacks.AttackLog()
@@ -748,6 +758,9 @@ class FactorioServer(MCPServer):
         self._gamedata: GameData | None = None
         tools = []
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
+            if fn.__name__ not in self._handlers and (
+                    role == "executor" or fn.__name__ == "delegate"):
+                continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
                 self._handlers.pop(fn.__name__, None)  # AUTOPILOT_WIKI_LOOKUPS=0: tools off
                 continue
@@ -802,6 +815,15 @@ class FactorioServer(MCPServer):
                                    f"this Claude Code session is not isolated: {refused}")
             if self.guard is not None and self.guard.check():
                 raise _CapReached()
+            if self.role == "executor" and self.delegation is not None:
+                over = self.delegation.budget_message()
+                if over:
+                    raise ArgError("delegation_budget", over)
+            if self.role == "planner" and self.delegation is not None \
+                    and self.delegation.busy and name in ACTION_TOOLS \
+                    and name not in ("continue_command", "cancel"):
+                raise ArgError("delegation_running", "the executor is working with your "
+                               "character: continue_command waits for its report, cancel stops it")
             if not isinstance(arguments, dict):
                 raise ArgError("bad_args", "arguments must be an object")
             unknown = sorted(set(args) - self._allowed[name])
@@ -847,6 +869,8 @@ class FactorioServer(MCPServer):
             result = error_result("internal_error", f"{type(e).__name__}: {e}")
         events = self.game.take_events()
         if events is not None:
+            if self.role == "executor" and self.delegation is not None:
+                self.delegation.on_events(events)  # the planner gets a summary, once
             result["game_events"] = compact.slim(events)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
@@ -863,7 +887,7 @@ class FactorioServer(MCPServer):
             self._attack_notice_sent = False
         notice = self.context_notice() if self.context_notice is not None else None
         if notice:
-            result["context_handoff"] = notice
+            result["context_handoff" if self.role == "planner" else "context_full"] = notice
         if name == "goal" and result.get("status") == "ok":
             self._actions_without_goal, self._goal_set_here = 0, True
         elif name in ACTION_TOOLS:
@@ -893,6 +917,8 @@ class FactorioServer(MCPServer):
             perf=call_perf.summary(tick_after - tick_before
                                    if tick_after is not None and tick_before is not None
                                    else None))
+        if self.role == "executor" and self.delegation is not None:
+            self.delegation.after_call(name, result)
         if self.guard is not None:
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
@@ -2267,7 +2293,41 @@ class FactorioServer(MCPServer):
             raise ArgError("no_command", "no command has been started in this run")
         return self.game.current_command_id
 
+    async def _delegate(self, args: dict) -> dict:
+        d = self.delegation
+        assert d is not None
+        if d.busy:
+            raise ArgError("delegation_running", "an executor is already working: "
+                           "continue_command waits for its report, cancel stops it")
+        task, done_when = args.get("task"), args.get("done_when")
+        if not isinstance(task, str) or not task.strip() \
+                or len(task) > delegate.MAX_TASK_CHARS:
+            raise ArgError("bad_args", f"task must be a string of 1 to {delegate.MAX_TASK_CHARS} "
+                           "characters")
+        if not isinstance(done_when, str) or not done_when.strip() \
+                or len(done_when) > delegate.MAX_DONE_CHARS:
+            raise ArgError("bad_args", f"done_when must be a string of 1 to "
+                           f"{delegate.MAX_DONE_CHARS} characters")
+        calls = args.get("max_calls")
+        if calls is None:
+            calls = delegate.DEFAULT_CALLS
+        if not _is_int(calls) or not 1 <= calls <= delegate.MAX_CALLS:
+            raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
+                           f"{delegate.MAX_CALLS}, got {calls!r}")
+        notes = args.get("notes")
+        if notes is not None and (not isinstance(notes, str)
+                                  or len(notes) > delegate.MAX_NOTES_CHARS):
+            raise ArgError("bad_args", f"notes must be a string of at most "
+                           f"{delegate.MAX_NOTES_CHARS} characters")
+        self.thinking_since, self._thinking_sent = None, None
+        try:
+            return await d.start(task, done_when, calls, notes)
+        finally:
+            self.thinking_since = self._clock()
+
     async def _continue_command(self, args: dict) -> dict:
+        if self.delegation is not None and self.role == "planner" and self.delegation.busy:
+            return await self.delegation.wait_more()
         batch = self._batch
         if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
             return await self._do_loop(batch, batch["index"], None)
@@ -2429,6 +2489,10 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"stop_on must be one of {', '.join(DO_STOP_ON)}, "
                            f"got {stop_on!r}")
         steps = self._do_steps(args)
+        for i, st in enumerate(steps, 1):
+            if st["tool"] not in self._handlers:
+                raise ArgError("bad_args", f"steps[{i}]: tool {st['tool']!r} is not available "
+                               "to this session")
         self._batch_n += 1
         batch = {"id": f"b{self._batch_n}-{uuid.uuid4().hex[:6]}", "steps": steps,
                  "stop_on": stop_on, "why": args["why"], "results": [], "failures": [],
@@ -2536,6 +2600,15 @@ class FactorioServer(MCPServer):
         return self._ok(await self.game.belt_line({**game_args, **_surface_arg(args)}))
 
     async def _cancel(self, args: dict) -> dict:
+        if self.delegation is not None and self.role == "planner" and self.delegation.busy:
+            await self.delegation.abort("cancelled")  # the executor stops; so does its command
+            try:
+                self._batch = None
+                await self.game.cancel(self._current_command())
+            except (ArgError, GameError, RconUnavailable):
+                pass
+            return {"status": "ok", "cancelled": "delegation",
+                    "note": "the executor was stopped; what it built stays built"}
         self._batch = None
         return self._action_result(await self.game.cancel(self._current_command()))
 
@@ -5418,6 +5491,28 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         everything)."""
         return dumps(await server.dispatch("finished", {"recipe": recipe}))
 
+    async def delegate(
+        task: Annotated[str, Field(description="What to do, in at most 1500 characters: "
+                                   "coordinates, unit_numbers and plan names it needs.")],
+        done_when: Annotated[str, Field(description="A condition the executor can check.")],
+        max_calls: Annotated[int | None, Field(
+            description="Tool calls the executor may make (default 40, at most 120; a `do` "
+                        "batch is one call).")] = None,
+        notes: Annotated[str | None, Field(
+            description="Facts the executor needs that are not in the task.")] = None,
+    ) -> str:
+        """Hand a routine task (walking, placing, fetching, filling, retrying) to the executor
+        model, a cheaper one, and wait for its report. It uses the same tools and rules, with
+        actions, settings and reads only: no notes, goal, decide, research, lessons, scripts,
+        space or combat strategy. You keep design and decisions. Your character belongs to it
+        until it replies; your own actions are refused meanwhile. Result: {status: done |
+        blocked | budget, calls, game_minutes, report, built [unit_numbers], failures,
+        game_events}. After about two minutes you get status yielded with progress:
+        continue_command keeps waiting, cancel stops the executor."""
+        args = {"task": task, "done_when": done_when, "max_calls": max_calls, "notes": notes}
+        return dumps(await server.dispatch("delegate", {k: v for k, v in args.items()
+                                                        if v is not None}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it yielded (the real-time cap per call, about 2
         minutes). The game runs until it ends or yields again."""
@@ -5834,7 +5929,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel, do, belt_line,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 
@@ -5970,8 +6065,11 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
                  gate: Callable[[], Awaitable[str | None]] | None = None,
-                 context_notice: Callable[[], str | None] | None = None) -> FactorioServer:
-    """The `factorio` MCP server. The cap is read from `settings` on every call."""
+                 context_notice: Callable[[], str | None] | None = None,
+                 role: str = "planner",
+                 delegation: delegate.Delegation | None = None) -> FactorioServer:
+    """The `factorio` MCP server. The cap is read from `settings` on every call. `role`
+    "executor" is a delegated session (delegate.py)."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
     if settings.action_cap_s + settings.unreachable_give_up_s > budget:
         raise ValueError(
@@ -5979,4 +6077,4 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"({settings.unreachable_give_up_s:g}) must stay under {budget} s so a tool call "
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
     return FactorioServer(game, run, settings, guard=guard, gate=gate,
-                         context_notice=context_notice)
+                          context_notice=context_notice, role=role, delegation=delegation)

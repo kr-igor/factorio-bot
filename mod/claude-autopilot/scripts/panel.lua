@@ -131,6 +131,10 @@ end
 -- Display and a request field only: the choice is stored with Take over and read by the companion.
 panel.EFFORTS = {"low", "medium", "high", "default"}
 panel.MAX_OPTIONS = 12
+-- The executor row: the model that carries out what the chosen model delegates ("same": none).
+panel.SAME_LABEL = "Same as planner"
+panel.EXECUTOR_EFFORTS = {"same", "low", "medium", "high"}
+panel.EXECUTOR_EFFORT_LABELS = {panel.SAME_LABEL, "low", "medium", "high"}
 
 -- Returns the stored choices, or nil and a message when `options` is not a list of
 -- {id, label, player?} (at most MAX_OPTIONS, ids distinct).
@@ -153,7 +157,10 @@ function panel.set_choices(options, current, notice)
   local d = data()
   d.choices = {options = list,
                current = {id = type(cur.id) == "string" and cur.id or nil,
-                          effort = type(cur.effort) == "string" and cur.effort or nil},
+                          effort = type(cur.effort) == "string" and cur.effort or nil,
+                          executor = type(cur.executor) == "string" and cur.executor or nil,
+                          executor_effort = type(cur.executor_effort) == "string"
+                                            and cur.executor_effort or nil},
                notice = type(notice) == "string" and notice ~= "" and panel.shorten(notice, 200) or nil}
   return d.choices
 end

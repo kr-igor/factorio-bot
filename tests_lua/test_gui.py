@@ -62,7 +62,8 @@ def test_element_tree_and_styles(lua_mod):
     b = body(lua_mod)
     assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_progress",
                         "autopilot_objective_row", "autopilot_objective",
-                        "autopilot_choice_row", "autopilot_choice_notice", "autopilot_last",
+                        "autopilot_choice_row", "autopilot_exec_row", "autopilot_choice_notice",
+                        "autopilot_last",
                         "autopilot_note_row", "autopilot_note_box", "autopilot_note_buttons"]
     assert b.autopilot_goal.style.name == "bold_label" and b.autopilot_goal.style.single_line is False
     assert b.autopilot_now.style.name == "grey_label"
@@ -547,7 +548,8 @@ def test_choice_goes_with_take_over_and_shows_in_poll(lua_mod):
     lua_mod.click(header(lua_mod).autopilot_action)
     poll = lua_mod.invoke("ap_poll", "{}")
     assert poll["state"] == "requested"
-    assert poll["choice"] == {"model": "gpt-6.2-sol", "effort": "low"}
+    assert poll["choice"] == {"model": "gpt-6.2-sol", "effort": "low",
+                              "executor_model": "same", "executor_effort": "same"}
 
 
 def test_dropdowns_disabled_while_running_and_show_the_run_model(lua_mod):
@@ -572,3 +574,47 @@ def test_refusal_notice_shows_and_the_next_take_over_clears_it(lua_mod):
     body(lua_mod).autopilot_objective.text = "make iron"
     lua_mod.click(header(lua_mod).autopilot_action)
     assert n.visible is False
+
+
+def xrow(m):
+    return body(m).autopilot_exec_row
+
+
+def test_executor_row_offers_same_then_the_models(lua_mod):
+    assert xrow(lua_mod).visible is False
+    call(lua_mod, "ap_models", MODELS)
+    x = xrow(lua_mod)
+    assert x.visible is True
+    assert items(x.autopilot_exec_model_dd) == ["Same as planner", "Fable 5.2", "Sonnet 5.5",
+                                                "Codex Sol"]
+    assert items(x.autopilot_exec_effort_dd) == ["Same as planner", "low", "medium", "high"]
+    assert x.autopilot_exec_model_dd.selected_index == 1  # same as planner by default
+    assert x.autopilot_exec_effort_dd.selected_index == 1
+    assert x.autopilot_exec_model_dd.enabled is True
+    assert "Claude" not in x.autopilot_exec_label.caption
+
+
+def test_executor_row_shows_the_companions_executor(lua_mod):
+    call(lua_mod, "ap_models", dict(MODELS, current=dict(MODELS["current"], executor="gpt-6.2-sol",
+                                                         executor_effort="low")))
+    x = xrow(lua_mod)
+    assert x.autopilot_exec_model_dd.selected_index == 4
+    assert x.autopilot_exec_effort_dd.selected_index == 2
+
+
+def test_executor_choice_goes_with_take_over_and_locks_while_running(lua_mod):
+    call(lua_mod, "ap_models", MODELS)
+    x = xrow(lua_mod)
+    lua_mod.select(x.autopilot_exec_model_dd, 4)
+    lua_mod.select(x.autopilot_exec_effort_dd, 2)
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    poll = lua_mod.invoke("ap_poll", "{}")
+    assert poll["choice"]["executor_model"] == "gpt-6.2-sol"
+    assert poll["choice"]["executor_effort"] == "low"
+    call(lua_mod, "ap_start", {"run_id": poll["run_id"]})
+    assert x.autopilot_exec_model_dd.enabled is False and x.autopilot_exec_effort_dd.enabled is False
+    assert x.autopilot_exec_model_dd.selected_index == 4
+    call(lua_mod, "ap_end", {"run_id": poll["run_id"], "reason": "done"})
+    assert x.autopilot_exec_model_dd.enabled is True
+    assert x.autopilot_exec_model_dd.selected_index == 4  # the pick is kept
