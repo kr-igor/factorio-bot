@@ -83,7 +83,7 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol
+from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol, usage as usage_mod
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -105,6 +105,8 @@ EXECUTOR_TRANSCRIPT_FILE = "transcript-executor.jsonl"
 EXECUTOR_STDERR_FILE = "executor-stderr.log"
 EXECUTOR_CONTEXT_FRACTION = 0.6  # of handoff_tokens: past it the executor is told to report
 SERVER_STOP_TIMEOUT_S = 3.0
+USAGE_SEND_S = 30.0  # the window's token line (ap_usage) this often while a run is live
+USAGE_RECORD_S = 300.0  # a timeline `usage` entry this often
 PERF_EVERY_S = 60.0  # a timeline `perf` entry (the mod's tick cost, the poll's cost) this often
 INIT_WAIT_S = 30.0  # a tool call waits this long for the init event's isolation verdict
 RESUMABLE_ENDS = ("suspended", "capped")
@@ -209,6 +211,9 @@ class ActiveRun:
     handoff_reason: str | None = None  # "hard": the daemon is stopping the process
     handoffs: int = 0  # planned handoffs to a fresh session so far (the run's)
     delegation: delegate.Delegation | None = None  # the planner's `delegate` (a split run only)
+    usage: usage_mod.UsageTracker | None = None  # the run's token accounting (usage.json)
+    usage_sent_at: float | None = None  # monotonic: last ap_usage
+    usage_recorded_at: float | None = None  # monotonic: last timeline `usage`
 
     def reset_context(self) -> None:
         self.context, self.handoff_noticed = 0, False
@@ -361,6 +366,7 @@ class Daemon:
             log.info("game reachable again")
             self._unreachable = False
         await self._perf_due(a)
+        await self._usage_due(a)
         await self._send_models(reply)
         self._player_notes(a, reply)
         if self._pending_end and not await self._retry_pending_end(reply):
@@ -429,6 +435,31 @@ class Daemon:
             self._poll_stats.take()
             return
         a.run.timeline.record("perf", mod=perf.mod_perf(reply), poll=self._poll_stats.take())
+
+    async def _send_usage(self, a: ActiveRun) -> None:
+        """ap_usage: the window's token line (display only). Never fails the poll."""
+        if a.usage is None:
+            return
+        a.usage.save()
+        try:
+            await self.game.usage(a.usage.window_payload())
+        except (GameError, RconUnavailable) as e:
+            log.debug("ap_usage failed: %s", e)
+
+    async def _usage_due(self, a: ActiveRun | None) -> None:
+        """While a run is live: ap_usage every USAGE_SEND_S of wall time (the first poll after
+        a session starts sends at once) and a timeline `usage` entry every USAGE_RECORD_S."""
+        if a is None or a.suspended or a.usage is None:
+            return
+        now = time.monotonic()
+        if a.usage_recorded_at is None:
+            a.usage_recorded_at = now
+        elif now - a.usage_recorded_at >= USAGE_RECORD_S:
+            a.usage_recorded_at = now
+            a.run.timeline.record("usage", **a.usage.timeline_fields())
+        if a.usage_sent_at is None or now - a.usage_sent_at >= USAGE_SEND_S:
+            a.usage_sent_at = now
+            await self._send_usage(a)
 
     @staticmethod
     def _thinking(a: ActiveRun | None) -> int | None:
@@ -630,6 +661,11 @@ class Daemon:
             await self._end_run(a, "isolation_refused", problems=problems)
             return
         a.guard = longrun.RunGuard(run, s, tick=tick)
+        if a.usage is None:  # the run's totals so far are in usage.json (a resume carries on)
+            a.usage = usage_mod.UsageTracker(run.dir / usage_mod.USAGE_FILE,
+                                             default_model=s.player_model()[0])
+        a.usage.begin_process()
+        a.usage_sent_at = None  # the window shows this session's tokens at the next poll
         a.reset_context()
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                                 give_up_s=s.unreachable_give_up_s, observation_events=True)
@@ -729,8 +765,14 @@ class Daemon:
                               role="executor", delegation=d)
         http = McpHttpServer(server)
 
+        tracker = a.usage.fork("executor", model) if a.usage is not None else None
+        if tracker is not None:
+            tracker.begin_process()
+
         def on_event(event: dict) -> None:
             nonlocal verdict
+            if tracker is not None:  # priced by the executor's own model, by message id
+                tracker.on_event(event)
             etype = event.get("type")
             if etype == "system" and event.get("subtype") == "init":
                 problems = launcher.isolation_problems(event)
@@ -776,6 +818,8 @@ class Daemon:
 
     def _on_claude_event(self, a: ActiveRun, event: dict) -> None:
         etype, subtype = event.get("type"), event.get("subtype")
+        if a.usage is not None:  # only the usage numbers are read
+            a.usage.on_event(event)
         if etype == "system" and subtype == "init":
             a.session_id = event.get("session_id") or a.session_id
             seen = launcher.init_summary(event)
@@ -876,6 +920,8 @@ class Daemon:
         assert a is not None and a.claude is not None
         info = await a.claude.wait()
         session = info.session_id or a.session_id
+        if a.usage is not None:
+            a.usage.save()
         if a.guard is not None and a.guard.cap_hit:
             await self._cap_run(a, exit_info=info)
             return
@@ -919,6 +965,7 @@ class Daemon:
         a.run.timeline.record("run_end", reason="suspended", session_id=session,
                               exit_code=info.code, last_result=info.last_result,
                               checkpoint=cp, **self._usage(a))
+        await self._send_usage(a)
         log.warning("run %s: Claude Code exited with code %d; the run is suspended and stays "
                     "in the game. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
@@ -1045,6 +1092,7 @@ class Daemon:
                               exit_code=exit_info.code if exit_info else None,
                               last_result=exit_info.last_result if exit_info else None,
                               **self._usage(a))
+        await self._send_usage(a)
         flag = CAP_FLAGS.get(cap.get("cap"), "--max-tool-calls")
         log.warning("run %s reached its %s cap (%s of %s); Claude stopped, the run stays%s. "
                     "To go on: stop this companion (Ctrl-C), then run `python -m autopilot "
@@ -1061,7 +1109,11 @@ class Daemon:
 
     @staticmethod
     def _usage(a: ActiveRun) -> dict:
-        return {"usage": a.guard.usage()} if a.guard is not None else {}
+        out = {"usage": a.guard.usage()} if a.guard is not None else {}
+        if a.usage is not None:  # the run's tokens (and price) over all its sessions
+            a.usage.save()
+            out["usage_totals"] = a.usage.timeline_fields()
+        return out
 
     async def _end_run(self, a: ActiveRun, reason: str, *, send_end: bool = True,
                        exit_info: launcher.ExitInfo | None = None, **extra) -> None:
@@ -1092,6 +1144,7 @@ class Daemon:
         if send_end:
             await self._send_end(a.run_id, reason)
         a.run.timeline.record("run_end", reason=reason, **fields)
+        await self._send_usage(a)
         await self._stop_http(a)
         log.info("run %s ended: %s", a.run.dir_name, reason)
 

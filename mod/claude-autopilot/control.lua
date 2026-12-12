@@ -1048,6 +1048,17 @@ bridge.register("ap_model", function(args)
   return {model = m and m.model or nil}
 end)
 
+-- ap_usage {run: {in, cache_write, cache_read, out, usd?}, session?: {same}, sessions?: n,
+-- executor?: {same}}: the
+-- window's token line (the companion sends it about every 30 s while a run is live, and at its
+-- end). Display only; the idle window keeps the last run's.
+bridge.register("ap_usage", function(args)
+  local u, why = panel.set_usage(args.run, args.session, args.sessions, args.executor)
+  if u == nil then bridge.fail("bad_args", why) end
+  gui.refresh_all()
+  return {sessions = u.sessions}
+end)
+
 -- ap_models {options: [{id, label, player?}], current?: {id, effort}, notice?}: what the window's
 -- Model and Effort drop-downs offer (the companion's list; at most panel.MAX_OPTIONS), what they
 -- show first, and a notice shown under them (a refused Take over). Display only; ap_poll's

@@ -124,6 +124,104 @@ function panel.model_line(live)
           tooltip = live and "The model playing this run." or "The model of the last run."}
 end
 
+------------------------------------------------------------------------------ token usage
+
+-- The run's token use, sent by the companion (ap_usage; display only): {run = totals,
+-- session = totals?, sessions = n}, totals {in, cache_write, cache_read, out, usd?}. `in` is the
+-- uncached input; the input side shown is in + cache_write + cache_read. A new run clears it
+-- (reset_run); an ended run keeps its last totals for the idle window.
+local USAGE_KEYS = {"in", "cache_write", "cache_read", "out"}
+
+local function clean_totals(t)
+  if type(t) ~= "table" then return nil end
+  local out = {}
+  for _, k in ipairs(USAGE_KEYS) do
+    local v = t[k]
+    if type(v) ~= "number" or v ~= v or v < 0 then return nil end
+    out[k] = v
+  end
+  if t.usd ~= nil then
+    if type(t.usd) ~= "number" or t.usd ~= t.usd or t.usd < 0 then return nil end
+    out.usd = t.usd
+  end
+  return out
+end
+
+-- Returns the stored usage, or nil and a message when the arguments are not numbers.
+function panel.set_usage(run_totals, session_totals, sessions, executor_totals)
+  local r = clean_totals(run_totals)
+  if r == nil then return nil, "run needs in, cache_write, cache_read, out (numbers >= 0)" end
+  local s = nil
+  if session_totals ~= nil then
+    s = clean_totals(session_totals)
+    if s == nil then return nil, "session needs in, cache_write, cache_read, out (numbers >= 0)" end
+  end
+  if sessions ~= nil and (type(sessions) ~= "number" or sessions < 0) then
+    return nil, "sessions must be a number >= 0"
+  end
+  local x = nil
+  if executor_totals ~= nil then
+    x = clean_totals(executor_totals)
+    if x == nil then return nil, "executor needs in, cache_write, cache_read, out (numbers >= 0)" end
+  end
+  local d = data()
+  d.usage = {run = r, session = s, sessions = sessions and math.floor(sessions) or nil,
+             executor = x}
+  return d.usage
+end
+
+-- 950 -> "950", 48200 -> "48.2k", 610000 -> "0.61M", 48200000 -> "48.2M".
+function panel.tokens(n)
+  if n < 1000 then return string.format("%d", math.floor(n + 0.5)) end
+  if n < 100000 then return string.format("%.1fk", n / 1000) end
+  if n < 10000000 then return string.format("%.2fM", n / 1e6) end
+  return string.format("%.1fM", n / 1e6)
+end
+
+local function usd_text(v)
+  if v < 100 then return string.format("$%.2f", v) end
+  return string.format("$%d", math.floor(v + 0.5))
+end
+
+local function totals_text(t)
+  local cache = t.cache_write + t.cache_read
+  return panel.tokens(t["in"] + cache) .. " (cache " .. panel.tokens(cache) .. ") · out "
+         .. panel.tokens(t.out)
+end
+
+-- The usage line: {caption, tooltip}, or nil when none was sent. `live`: a run is live; idle
+-- shows the last run's totals.
+function panel.usage_line(live)
+  local u = data().usage
+  if u == nil then return nil end
+  local r = u.run
+  local caption = (live and "Tokens: " or "Last run tokens: ") .. totals_text(r)
+  if r.usd then caption = caption .. " · ~" .. usd_text(r.usd) end
+  if u.sessions then
+    caption = caption .. " · " .. u.sessions .. (u.sessions == 1 and " session" or " sessions")
+  end
+  local lines = {"Tokens used by " .. (live and "this run" or "the last run")
+                 .. ": input side (uncached + cache writes + cache reads) and output."}
+  lines[#lines + 1] = string.format("Run: uncached in %s, cache write %s, cache read %s, out %s",
+    panel.tokens(r["in"]), panel.tokens(r.cache_write), panel.tokens(r.cache_read),
+    panel.tokens(r.out))
+  local s = u.session
+  if s then
+    lines[#lines + 1] = string.format("This session: uncached in %s, cache write %s, cache read %s, out %s%s",
+      panel.tokens(s["in"]), panel.tokens(s.cache_write), panel.tokens(s.cache_read),
+      panel.tokens(s.out), s.usd and (", ~" .. usd_text(s.usd)) or "")
+  end
+  local x = u.executor
+  if x then
+    lines[#lines + 1] = string.format("executor: %s tokens%s", panel.tokens(x["in"] + x.cache_write
+      + x.cache_read + x.out), x.usd and (" ~" .. usd_text(x.usd)) or "")
+  end
+  lines[#lines + 1] = r.usd
+    and "The price is approximate: on-demand API rates, not what a subscription bills."
+    or "No price: the model's rates are unknown."
+  return {caption = caption, tooltip = table.concat(lines, "\n")}
+end
+
 ------------------------------------------------------------------------------ model choices
 
 -- What the window's Model / Effort drop-downs offer, sent by the companion (ap_models; the mod
@@ -183,6 +281,7 @@ function panel.reset_run()
   d.thinking_s = nil
   d.rate_target = nil
   d.rate = nil
+  d.usage = nil
 end
 
 -- The three lines for a live run: {goal, now, thinking} (each {caption, tooltip}; thinking is

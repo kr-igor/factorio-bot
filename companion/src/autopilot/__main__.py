@@ -2,7 +2,9 @@
 `python -m autopilot resume <run> [--max-tool-calls N] [--max-wall-s S] [--max-game-ticks T]
 [--max-game-min M]`: resume a suspended or capped run (a run directory name or the mod's run id),
 raising (or setting; 0: removing) its caps first, then carry on as the daemon. A run stopped at
-a cap must be given a higher one."""
+a cap must be given a higher one.
+`python -m autopilot usage <run_dir>`: print a run's tokens and approximate API price per session
+and in total (from its usage.json and timeline)."""
 from __future__ import annotations
 
 import argparse
@@ -36,7 +38,22 @@ def main(argv: list[str] | None = None) -> int:
                           help="the run's game-time cap in ticks from its start (0: none)")
     p_resume.add_argument("--max-game-min", type=float,
                           help="the same in game minutes (3600 ticks each)")
+    p_usage = sub.add_parser("usage", help="print a run's token usage and approximate price")
+    p_usage.add_argument("run_dir", help="the run directory (or its name under the runs dir)")
     args = parser.parse_args(argv)
+    if args.command == "usage":
+        from pathlib import Path
+
+        from autopilot import usage
+        path = Path(args.run_dir)
+        if not path.is_dir():
+            path = Settings.from_env().runs_dir / args.run_dir
+        try:
+            print(usage.report(path))
+        except FileNotFoundError as e:
+            print(e, file=sys.stderr)
+            return 1
+        return 0
     caps: dict = {}
     if args.command == "resume":
         for key in ("max_tool_calls", "max_wall_s", "max_game_ticks"):

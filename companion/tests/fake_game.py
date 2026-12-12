@@ -513,6 +513,10 @@ class FakeGame:
         self.model_player = args.get("player")
         return {"model": self.model}
 
+    def _cmd_usage(self, args: dict) -> dict:
+        self.usage_calls = getattr(self, "usage_calls", []) + [json.loads(json.dumps(args))]
+        return {"sessions": args.get("sessions")}
+
     def _cmd_models(self, args: dict) -> dict:
         if not isinstance(args.get("options"), list) or not args["options"]:
             raise _BadArgs("options must be a list of models")

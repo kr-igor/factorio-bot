@@ -157,6 +157,10 @@ class GameClient:
             args["notice"] = notice
         return await self._call(protocol.MODELS, args)
 
+    async def usage(self, payload: dict) -> dict:
+        """ap_usage: the window's token line ({run, session?, sessions}; display only)."""
+        return await self._call(protocol.USAGE, payload)
+
     async def end(self, run_id: str, reason: str) -> dict:
         return await self._call(protocol.END, {"run_id": run_id, "reason": reason})
 

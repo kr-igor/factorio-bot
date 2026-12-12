@@ -1,6 +1,8 @@
 """gui.lua against fake LuaGuiElements: the window's layout per run state, minimise, the
 objective's collapse, and windows from older versions. The real look and feel is on the player's
 checklist (the element tree is described at the top of gui.lua)."""
+import pytest
+
 from conftest import LuaMod, new_runtime
 
 
@@ -60,7 +62,8 @@ def test_element_tree_and_styles(lua_mod):
     assert h.autopilot_minimise.style.name == "frame_action_button"
     assert h.autopilot_minimise.sprite == "utility/collapse"
     b = body(lua_mod)
-    assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_progress",
+    assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_usage",
+                        "autopilot_progress",
                         "autopilot_objective_row", "autopilot_objective",
                         "autopilot_choice_row", "autopilot_exec_row", "autopilot_choice_notice",
                         "autopilot_last",
@@ -618,3 +621,55 @@ def test_executor_choice_goes_with_take_over_and_locks_while_running(lua_mod):
     call(lua_mod, "ap_end", {"run_id": poll["run_id"], "reason": "done"})
     assert x.autopilot_exec_model_dd.enabled is True
     assert x.autopilot_exec_model_dd.selected_index == 4  # the pick is kept
+
+
+USAGE_RUN = ('{"in":700000,"cache_write":1900000,"cache_read":45000000,"out":610000,'
+             '"usd":14.2}')
+
+
+def test_usage_line_shows_the_run_tokens_and_the_last_run_when_idle(lua_mod):
+    b = body(lua_mod)
+    assert b.autopilot_usage.visible is False
+    lua_mod.run.request(1, "x")
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}')
+    assert lua_mod.invoke("ap_usage", '{"run":' + USAGE_RUN + ',"sessions":12,'
+                          '"session":{"in":10,"cache_write":0,"cache_read":2000,"out":5}}')["ok"]
+    cap = b.autopilot_usage.caption
+    assert cap == "Tokens: 47.6M (cache 46.9M) · out 0.61M · ~$14.20 · 12 sessions"
+    tip = b.autopilot_usage.tooltip
+    assert "approximate" in tip and "on-demand API rates" in tip and "This session" in tip
+    assert "Claude" not in cap and "Claude" not in tip
+    lua_mod.invoke("ap_end", f'{{"run_id":"{rid}","reason":"claude_finished"}}')
+    assert b.autopilot_usage.caption.startswith("Last run tokens: 47.6M")
+    # a new run clears it until the companion sends that run's
+    lua_mod.run.request(1, "y")
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    lua_mod.invoke("ap_start", f'{{"run_id":"{rid}"}}')
+    assert b.autopilot_usage.visible is False
+
+
+def test_usage_line_without_a_price_or_with_one_session(lua_mod):
+    b = body(lua_mod)
+    assert lua_mod.invoke("ap_usage", '{"run":{"in":5,"cache_write":0,"cache_read":0,"out":950},'
+                          '"sessions":1}')["ok"]
+    assert b.autopilot_usage.caption == "Last run tokens: 5 (cache 0) · out 950 · 1 session"
+    assert "No price" in b.autopilot_usage.tooltip
+
+
+@pytest.mark.parametrize("args", ['{}', '{"run":{"in":1}}', '{"run":5}',
+                                  '{"run":{"in":-1,"cache_write":0,"cache_read":0,"out":0}}',
+                                  '{"run":{"in":1,"cache_write":0,"cache_read":0,"out":0},'
+                                  '"sessions":"x"}'])
+def test_usage_bad_args_are_refused(lua_mod, args):
+    assert lua_mod.invoke("ap_usage", args)["error"] == "bad_args"
+
+
+def test_usage_tooltip_shows_the_executors_share(lua_mod):
+    b = body(lua_mod)
+    ok = lua_mod.invoke("ap_usage", '{"run":' + USAGE_RUN + ',"executor":{"in":100000,'
+                        '"cache_write":0,"cache_read":12000000,"out":100000,"usd":0.4}}')
+    assert ok["ok"]
+    assert "executor: 12.2M tokens ~$0.40" in b.autopilot_usage.tooltip
+    bad = lua_mod.invoke("ap_usage", '{"run":' + USAGE_RUN + ',"executor":{"in":1}}')
+    assert bad["error"] == "bad_args"

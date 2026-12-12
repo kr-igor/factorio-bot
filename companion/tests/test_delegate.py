@@ -283,3 +283,27 @@ async def test_other_players_launch_as_executor(daemon, fake_game, fake_claude, 
     ex = fake_claude.launches("executor")[0]
     assert ex["env"][env_key] == model
     assert fake_claude.launches()[0]["env"][env_key] is None  # the planner is still Claude
+
+
+# ------------------------------------------------------------------ usage
+
+
+async def test_executor_usage_is_its_own_rows_in_the_run_usage(daemon, fake_game, fake_claude,
+                                                              split):
+    import json as _json
+    fake_claude.set(steps=[DELEGATE], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "observe_self"}, {"call": "observe_self"}],
+                             result="DONE")
+    run = await play(daemon, fake_game, split)
+    data = _json.loads((run.dir / "usage.json").read_text())["sessions"]
+    ex = [v for v in data.values() if v.get("agent") == "executor"]
+    planner = [v for v in data.values() if v.get("agent") is None]
+    assert len(ex) == 1 and len(planner) == 1
+    assert ex[0]["messages"] >= 2 and ex[0]["output"] > 0
+    assert planner[0]["messages"] >= 1
+    from autopilot import usage as usage_mod
+    tr = usage_mod.UsageTracker(run.dir / "usage.json")
+    assert tr.executor_totals()["out"] == ex[0]["output"]
+    assert tr.window_payload()["executor"]["out"] == ex[0]["output"]
+    assert tr.run_totals()["out"] == ex[0]["output"] + planner[0]["output"]
+    assert "[exec]" in usage_mod.report(run.dir)
