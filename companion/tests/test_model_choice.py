@@ -1,0 +1,169 @@
+"""The game window's Model / Effort choice (config.Settings.for_choice, daemon._start_run): the
+choice sent with Take over launches the run, for this run only; it holds across handoffs and
+resumes; an unknown model is refused in the window; no choice: the env defaults."""
+import sys
+from pathlib import Path
+
+import pytest
+
+from autopilot import launcher
+from autopilot.config import Settings, default_choices
+from autopilot.daemon import Daemon
+from autopilot.runs import Run
+from test_fake_claude_judges import kinds, step_until
+
+OBJ = "Walk to the nearest tree and chop it down"
+HIGH = 135_000
+DONE = "OBJECTIVE COMPLETE"
+
+
+@pytest.fixture(autouse=True)
+def no_real_players(dsettings, monkeypatch):
+    """Codex and local choices must never start the real players: every kind launches the fake."""
+    monkeypatch.setattr(launcher, "claude_command", lambda s: list(dsettings.claude_bin))
+    monkeypatch.setenv("AUTOPILOT_LOCAL_MODEL", "my-local")
+    monkeypatch.setenv("AUTOPILOT_CODEX_MODEL", "gpt-6.2-sol")
+    dsettings.model_choices = (
+        {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "player": "claude"},
+        {"id": "claude-haiku-5-5", "label": "Haiku 5.5", "player": "claude"},
+        {"id": "gpt-6.2-sol", "label": "Codex Sol", "player": "codex"},
+        {"id": "my-local", "label": "Local model", "player": "local"})
+
+
+def argv_of(launch, flag):
+    a = launch["argv"]
+    return a[a.index(flag) + 1] if flag in a else None
+
+
+async def play(daemon, fake_game, dsettings, choice):
+    fake_game.press_take_over(OBJ, choice=choice)
+    await step_until(daemon, lambda: fake_game.state == "idle")
+    return Run.open(dsettings.runs_dir, "run-1")
+
+
+async def test_a_choice_launches_with_that_model_and_effort(daemon, fake_game, fake_claude,
+                                                            dsettings):
+    dsettings.effort = "high"
+    fake_claude.set(steps=[], result=DONE)
+    run = await play(daemon, fake_game, dsettings,
+                     {"model": "claude-haiku-5-5", "effort": "low"})
+    launch = fake_claude.launches()[0]
+    assert argv_of(launch, "--model") == "claude-haiku-5-5"
+    assert argv_of(launch, "--effort") == "low"
+    assert fake_game.model == "claude-haiku-5-5" and fake_game.model_player == "claude"
+    start = run.timeline_entries()[0]
+    assert start["kind"] == "run_start"
+    assert (start["setup"]["model"], start["setup"]["effort"], start["setup"]["player"]) == \
+        ("claude-haiku-5-5", "low", "claude")
+    assert dsettings.claude_model == "claude-sonnet-5-5" and dsettings.effort == "high"  # run only
+
+
+async def test_default_effort_keeps_the_companions(daemon, fake_game, fake_claude, dsettings):
+    dsettings.effort = "medium"
+    fake_claude.set(steps=[], result=DONE)
+    await play(daemon, fake_game, dsettings, {"model": "claude-haiku-5-5", "effort": "default"})
+    assert argv_of(fake_claude.launches()[0], "--effort") == "medium"
+
+
+async def test_no_choice_uses_the_env_defaults(daemon, fake_game, fake_claude, dsettings):
+    dsettings.effort = "medium"
+    fake_claude.set(steps=[], result=DONE)
+    run = await play(daemon, fake_game, dsettings, None)
+    launch = fake_claude.launches()[0]
+    assert argv_of(launch, "--model") == dsettings.claude_model
+    assert argv_of(launch, "--effort") == "medium"
+    assert run.setup["player"] == "claude" and run.setup["effort"] == "medium"
+
+
+async def test_codex_and_local_choices_switch_the_player_kind(fake_game, fake_claude, dsettings):
+    for model, kind in (("gpt-6.2-sol", "codex"), ("my-local", "local")):
+        d = Daemon(dsettings)
+        fake_game.model = fake_game.model_player = None
+        try:
+            fake_claude.set(steps=[{"sleep": 30}])
+            fake_game.press_take_over("x", choice={"model": model, "effort": "high"})
+            await step_until(d, lambda: fake_game.state == "running")
+            assert (fake_game.model, fake_game.model_player) == (model, kind)
+            run = Run.open(dsettings.runs_dir, fake_game.run_id)
+            assert run.setup["player"] == kind and run.setup["effort"] == "high"
+            assert d._run_settings(run).player == kind
+        finally:
+            await d.shutdown()
+        fake_game.state = "idle"
+    assert dsettings.player == "claude"
+
+
+async def test_the_choice_persists_across_a_handoff(daemon, fake_game, fake_claude, dsettings):
+    fake_claude.set(steps=[{"call": "observe_self", "args": {}, "context": HIGH}],
+                    results_seq=["Notes saved. HANDOFF", DONE])
+    await play(daemon, fake_game, dsettings, {"model": "claude-haiku-5-5", "effort": "low"})
+    launches = fake_claude.launches()
+    assert len(launches) == 2
+    for launch in launches:
+        assert argv_of(launch, "--model") == "claude-haiku-5-5"
+        assert argv_of(launch, "--effort") == "low"
+
+
+async def test_the_choice_persists_across_a_resume(fake_game, fake_claude, dsettings):
+    fake_claude.set(session_id="sess-42", steps=[], exit_code=1, result="crashed")
+    first = Daemon(dsettings)
+    try:
+        fake_game.press_take_over(OBJ, choice={"model": "claude-haiku-5-5", "effort": "low"})
+        await step_until(first, lambda: first.active and first.active.suspended)
+    finally:
+        await first.shutdown()
+    fake_game.model = fake_game.model_player = None
+    fake_claude.set(session_id="x", steps=[], result=DONE)
+    second = Daemon(dsettings, resume="run-1")  # the env default is another model
+    try:
+        await step_until(second, lambda: fake_game.state == "idle")
+    finally:
+        await second.shutdown()
+    launch = fake_claude.launches()[-1]
+    assert "--resume" in launch["argv"]
+    assert argv_of(launch, "--model") == "claude-haiku-5-5" and argv_of(launch, "--effort") == "low"
+    assert fake_game.model == "claude-haiku-5-5"
+
+
+async def test_an_unknown_model_is_refused_in_the_window(daemon, fake_game, fake_claude,
+                                                         dsettings):
+    fake_game.press_take_over(OBJ, choice={"model": "claude-nonexistent", "effort": "low"})
+    await step_until(daemon, lambda: fake_game.state == "idle")
+    assert not fake_claude.launches()
+    assert fake_game.last_ended["reason"] == "model_refused"
+    assert "Unknown model" in fake_game.models_calls[-1]["notice"]
+    assert not dsettings.runs_dir.exists()  # no run directory was made
+
+
+async def test_an_unknown_effort_is_refused(daemon, fake_game, fake_claude, dsettings):
+    fake_game.press_take_over(OBJ, choice={"model": "claude-haiku-5-5", "effort": "extreme"})
+    await step_until(daemon, lambda: fake_game.state == "idle")
+    assert not fake_claude.launches() and "effort" in fake_game.models_calls[-1]["notice"]
+
+
+async def test_models_are_sent_until_the_game_has_them(daemon, fake_game, dsettings):
+    await step_until(daemon, lambda: fake_game.models is not None)
+    opts = fake_game.models["options"]
+    assert [o["id"] for o in opts][:2] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert fake_game.models["current"] == {"id": "claude-sonnet-5-5", "effort": "default"}
+    n = len(fake_game.models_calls)
+    await daemon.step()
+    assert len(fake_game.models_calls) == n  # the game has them: not sent again
+
+
+def test_default_choices_follow_the_machine(monkeypatch):
+    monkeypatch.setattr("autopilot.config.shutil.which", lambda b: None)
+    ids = [c["id"] for c in default_choices({})]
+    assert ids == ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    monkeypatch.setattr("autopilot.config.shutil.which", lambda b: "/bin/codex")
+    out = default_choices({"AUTOPILOT_LOCAL_MODEL": "q"})
+    assert [(c["player"], c["id"]) for c in out[-2:]] == [("codex", "gpt-6.2-sol"), ("local", "q")]
+
+
+def test_model_choices_env_and_the_configured_model_is_always_offered():
+    s = Settings.from_env({"AUTOPILOT_MODEL_CHOICES": "a=Alpha, codex:gpt-x=Codex X",
+                           "AUTOPILOT_CLAUDE_MODEL": "claude-z", "FACTORIO_RCON_PASSWORD": "p"})
+    assert [(c["player"], c["id"], c["label"]) for c in s.choices()] == [
+        ("claude", "claude-z", "claude-z"), ("claude", "a", "Alpha"), ("codex", "gpt-x", "Codex X")]
+    with pytest.raises(ValueError):
+        Settings.from_env({"AUTOPILOT_MODEL_CHOICES": "bogus:x", "FACTORIO_RCON_PASSWORD": "p"})

@@ -63,7 +63,9 @@ function run.current()
   return data()
 end
 
-function run.request(player_index, objective)
+-- `choice`: {model = id, effort} the window's drop-downs showed (nil: none; the companion's own
+-- defaults apply); kept in the record for ap_poll.
+function run.request(player_index, objective, choice)
   local r = data()
   if r.state ~= "idle" then return false, "busy" end
   if type(objective) ~= "string" then return false, "no_objective" end
@@ -76,6 +78,7 @@ function run.request(player_index, objective)
     objective = objective,
     player_index = player_index,
     requested_tick = game.tick,
+    choice = type(choice) == "table" and {model = choice.model, effort = choice.effort} or nil,
   }
   notify()
   return true, storage.run.run_id
