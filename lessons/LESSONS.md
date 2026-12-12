@@ -68,3 +68,8 @@ evidence, never about one map. The newest 8 KB are sent.
   capacity even if only part of it is used now. Expanding later then means adding producers
   and consumers, not rebuilding the trunk. The balance rule still applies to the machines that
   feed and use these lines.
+- **Don't wait for production; build meanwhile.** Machines run while you work, so never stand
+  in `wait` to let items accumulate or to see a rate: start the next build, and measure later
+  with `production` or `finished`. `wait` only when your very next action needs the result and
+  nothing else useful can be done, and then with `until` and a short `max_ticks`. A factory you
+  keep feeding by hand and waiting on is not automated: automate the feed instead.
