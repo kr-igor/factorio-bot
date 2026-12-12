@@ -117,7 +117,9 @@ DEFAULT_CHOICES = (("claude", "claude-fable-5-2", "Fable 5.2"),
                    ("claude", "claude-opus-5-5", "Opus 5.5"),
                    ("claude", "claude-sonnet-5-5", "Sonnet 5.5"),
                    ("claude", "claude-haiku-5-5", "Haiku 5.5"))
-DEFAULT_CODEX_CHOICE = ("codex", "gpt-6.2-sol", "Codex Sol")
+DEFAULT_CODEX_CHOICES = (("codex", "gpt-6.2-astra", "Codex Astra"),
+                         ("codex", "gpt-6.2-sol", "Codex Sol"),
+                         ("codex", "gpt-6-luna", "Codex Luna"))
 
 
 def _parse_choices(raw: str) -> list[dict]:
@@ -141,12 +143,14 @@ def _parse_choices(raw: str) -> list[dict]:
 
 
 def default_choices(env: Mapping[str, str]) -> list[dict]:
-    """The built-in list: the four Claude models; Codex Sol when the codex binary is found; the
+    """The built-in list: the four Claude models; Codex Astra, Sol and Luna (and AUTOPILOT_CODEX_MODEL) when the codex binary is found; the
     local model when any AUTOPILOT_LOCAL_* is set."""
     out = [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CHOICES]
     if shutil.which(env.get("AUTOPILOT_CODEX_BIN") or "codex"):
-        p, i, label = DEFAULT_CODEX_CHOICE
-        out.append({"id": env.get("AUTOPILOT_CODEX_MODEL") or i, "label": label, "player": p})
+        out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CODEX_CHOICES]
+        own = env.get("AUTOPILOT_CODEX_MODEL")
+        if own and own not in {c["id"] for c in out}:
+            out.append({"id": own, "label": f"Codex ({own})", "player": "codex"})
     if any(k.startswith("AUTOPILOT_LOCAL_") for k in env):
         model = env.get("AUTOPILOT_LOCAL_MODEL") or "default"
         out.append({"id": model, "label": f"Local model ({model})", "player": "local"})

@@ -157,7 +157,11 @@ def test_default_choices_follow_the_machine(monkeypatch):
     assert ids == ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
     monkeypatch.setattr("autopilot.config.shutil.which", lambda b: "/bin/codex")
     out = default_choices({"AUTOPILOT_LOCAL_MODEL": "q"})
-    assert [(c["player"], c["id"]) for c in out[-2:]] == [("codex", "gpt-6.2-sol"), ("local", "q")]
+    assert [(c["player"], c["id"]) for c in out[4:]] == [
+        ("codex", "gpt-6.2-astra"), ("codex", "gpt-6.2-sol"), ("codex", "gpt-6-luna"),
+        ("local", "q")]
+    out = default_choices({"AUTOPILOT_CODEX_MODEL": "gpt-7-x"})
+    assert out[-1] == {"id": "gpt-7-x", "label": "Codex (gpt-7-x)", "player": "codex"}
 
 
 def test_model_choices_env_and_the_configured_model_is_always_offered():
