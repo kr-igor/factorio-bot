@@ -92,6 +92,9 @@ async def main(argv: list[str]) -> int:
     if scenario.get("ignore_sigterm"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     session = arg_after(argv, "--resume") or scenario.get("session_id", "fake-session")
+    if scenario.get("session_ids_seq") and not arg_after(argv, "--resume"):  # the n-th launch's id
+        n = sum(1 for r in _records() if "argv" in r)
+        session = scenario["session_ids_seq"][min(n, len(scenario["session_ids_seq"]) - 1)]
     entry = {"argv": argv, "cwd": os.getcwd(), "cwd_entries": sorted(os.listdir(".")),
              "env": {k: os.environ.get(k) for k in ENV_KEYS}, "pid": os.getpid()}
     record(entry)

@@ -22,7 +22,10 @@ reply sent back to the session), `decision` (the `decide` tool: options, chosen,
 before any trimming) and `perf` (where its time went: perf.py). `perf` entries (daemon.py, every
 PERF_EVERY_S of wall time while a run is live): the mod's own per-tick and event-handler cost
 (ap_perf) and the daemon's poll cost since the last one. Values JSON can't encode are written
-with str() rather than failing the run.
+with str() rather than failing the run. `usage` entries (daemon.py, every USAGE_RECORD_S of wall
+time while a run is live; run_end carries the same as `usage_totals`): the run's tokens {in,
+cache_write, cache_read, out, usd?} over all its sessions, the current session's, and the session
+count (usage.py; usd is an approximate on-demand API price, see pricing.py). Only numbers.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
          "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
-         "wiki")
+         "wiki", "usage")
 
 
 def utc_now_iso() -> str:
