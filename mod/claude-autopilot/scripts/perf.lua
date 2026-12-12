@@ -17,7 +17,6 @@ local perf = {}
 
 local buckets = {}   -- name -> {acc = LuaProfiler (stopped), calls = n}
 local since_tick = nil
-local scratch = nil  -- the profiler each wrapped call is timed with
 
 local function can_profile()
   return helpers ~= nil and helpers.create_profiler ~= nil
@@ -41,9 +40,8 @@ function perf.wrap(name, fn)
   return function(...)
     if not can_profile() then return fn(...) end
     if since_tick == nil and game then since_tick = game.tick end
-    if scratch == nil then scratch = helpers.create_profiler(true) end
-    local s = scratch
-    s.reset()
+    -- one profiler per call: wrapped parts nest (tick_watch holds tick_machines ...)
+    local s = helpers.create_profiler()
     fn(...)
     s.stop()
     local b = bucket(name)

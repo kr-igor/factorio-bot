@@ -15,10 +15,14 @@
 -- POWER_TICKS (1 minute): {network, satisfaction, demand_w, production_max_w, minutes, position}.
 -- Once per network, again every REMIND_TICKS while it lasts; recovery clears it.
 --
--- Cost: one find_entities_filtered per CHECK_TICKS (capped at SCAN_CAP entities), then PER_TICK
--- entities read per game tick, whatever the size of the factory (like construction.lua's scan).
+-- Cost and coverage: scripts/sweep.lua's chunk cursor: a sweep starts every CHECK_TICKS (or right
+-- after the last one ended, when it took longer), reading PER_TICK entities per game tick, so
+-- every machine of any factory is visited (no entity cap) and a sweep lasts as long as the
+-- factory is big. Thresholds use each machine's own first-seen tick (u.since). Each alert carries
+-- sweep_s, the duration of the last sweep: the alert is late by at most STALL_TICKS plus that.
 
 local observe = require("scripts.observe")
+local sweep = require("scripts.sweep")
 
 local machines = {}
 
@@ -27,13 +31,12 @@ machines.TYPES = {"assembling-machine", "furnace", "mining-drill", "lab", "inser
 machines.REASONS = {no_fuel = true, no_power = true, low_power = true,
                     no_minable_resources = true, low_input_fluid = true}
 machines.CHECK_TICKS = 600
-machines.PER_TICK = 60
-machines.SCAN_CAP = 6000
+machines.PER_TICK = 15
 machines.STALL_TICKS = 7200      -- two game minutes
 machines.POWER_TICKS = 3600      -- one game minute
 machines.REMIND_TICKS = 18000    -- five game minutes
 machines.MAX_GROUPS = 6
-machines.MAX_NETS = 20
+machines.MAX_NETS = 20          -- power_short events per sweep (every network is checked)
 machines.CELL = 32
 
 local function try(f)
@@ -45,49 +48,57 @@ local function r1(v) return math.floor(v * 10 + 0.5) / 10 end
 
 local function key_of(g) return g.reason .. "|" .. g.name end
 
-local function report_machines(st, tick, push)
-  local groups, order, total, oldest = {}, {}, 0, 0
-  for _, u in pairs(st.units) do
-    local age = tick - u.since
-    if age >= machines.STALL_TICKS then
-      local k = u.reason .. "|" .. u.name
-      local g = groups[k]
-      if g == nil then
-        g = {reason = u.reason, name = u.name, count = 0, oldest = 0, cells = {}, example = u.pos}
-        groups[k] = g
-        order[#order + 1] = g
-      end
-      g.count = g.count + 1
-      total = total + 1
-      g.oldest = math.max(g.oldest, age)
-      oldest = math.max(oldest, age)
-      if u.pos.x < g.example.x or (u.pos.x == g.example.x and u.pos.y < g.example.y) then
-        g.example = u.pos
-      end
-      local cx = math.floor(u.pos.x / machines.CELL)
-      local cy = math.floor(u.pos.y / machines.CELL)
-      local ck = cx .. "," .. cy
-      local c = g.cells[ck]
-      if c == nil then
-        c = {x = cx * machines.CELL + machines.CELL / 2, y = cy * machines.CELL + machines.CELL / 2,
-             count = 0}
-        g.cells[ck] = c
-      end
-      c.count = c.count + 1
-    end
+-- Adds a unit down for STALL_TICKS or more to the sweep's tally (done as the sweep visits it, so
+-- the report at the end of the sweep reads groups, not every down machine of the factory).
+local function tally(acc, u, tick)
+  local age = tick - u.since
+  if age < machines.STALL_TICKS then return end
+  local k = u.key
+  if k == nil then k = u.reason .. "|" .. u.name; u.key = k end
+  local g = acc.groups[k]
+  if g == nil then
+    g = {reason = u.reason, name = u.name, count = 0, oldest = 0, cells = {}, example = u.pos}
+    acc.groups[k] = g
+    acc.order[#acc.order + 1] = g
   end
-  if total == 0 then st.reported, st.reported_tick = {}, nil; return end
+  g.count = g.count + 1
+  acc.total = acc.total + 1
+  g.oldest = math.max(g.oldest, age)
+  acc.oldest = math.max(acc.oldest, age)
+  if u.pos.x < g.example.x or (u.pos.x == g.example.x and u.pos.y < g.example.y) then
+    g.example = u.pos
+  end
+  local cx = math.floor(u.pos.x / machines.CELL)
+  local cy = math.floor(u.pos.y / machines.CELL)
+  local ck = cx * 65536 + cy   -- (a number key: no string made per visit)
+  local c = g.cells[ck]
+  if c == nil then
+    c = {x = cx * machines.CELL + machines.CELL / 2, y = cy * machines.CELL + machines.CELL / 2,
+         count = 0}
+    g.cells[ck] = c
+  end
+  c.count = c.count + 1
+end
+
+local function report_machines(st, tick, push, acc)
+  local order, total, oldest = acc.order, acc.total, acc.oldest
+  if total == 0 then st.reported, st.reported_tick, st.last_counts = {}, nil, {}; return end
   table.sort(order, function(a, b)
     if a.count ~= b.count then return a.count > b.count end
     return key_of(a) < key_of(b)
   end)
-  local fresh, now = false, {}
+  -- A group is news once its count is the same as at the previous sweep: machines reach the
+  -- threshold at different visits of a long sweep, so a count still growing is not settled yet.
+  local fresh, now, counts = false, {}, {}
+  local last = st.last_counts or {}
   for _, g in ipairs(order) do
     local k = key_of(g)
     now[k] = true
+    counts[k] = g.count
     local prev = st.reported[k]
-    if prev == nil or g.count >= 2 * prev then fresh = true end
+    if last[k] == g.count and (prev == nil or g.count >= 2 * prev) then fresh = true end
   end
+  st.last_counts = counts
   for k in pairs(st.reported) do
     if not now[k] then st.reported[k] = nil end
   end
@@ -110,7 +121,7 @@ local function report_machines(st, tick, push)
               oldest_minutes = math.floor(g.oldest / 3600), places = places,
               example = {x = r1(g.example.x), y = r1(g.example.y)}}
   end
-  local ev = {event = "machines_down", count = total,
+  local ev = {event = "machines_down", count = total, sweep_s = sweep.seconds(st.sweep_ticks),
               oldest_minutes = math.floor(oldest / 3600), groups = out}
   if #order > #out then ev.more_groups = #order - #out end
   push(ev)
@@ -120,8 +131,6 @@ local function report_power(st, tick, push, nets)
   local seen = {}
   local n = 0
   for id, pole in pairs(nets) do
-    n = n + 1
-    if n > machines.MAX_NETS then break end
     local flow = pole.valid and try(function() return pole.electric_network.parent_network.flow_last_tick end)
     if flow and (flow.maximum_consumption or 0) > 0 then
       seen[id] = true
@@ -131,13 +140,15 @@ local function report_power(st, tick, push, nets)
         if p == nil then p = {since = tick}; st.power[id] = p end
         local due = tick - p.since >= machines.POWER_TICKS and
                     (p.reported == nil or tick - p.reported >= machines.REMIND_TICKS)
-        if due then
+        if due and n < machines.MAX_NETS then
+          n = n + 1
           p.reported = tick
           push({event = "power_short", network = id,
                 satisfaction = math.floor(s * 100 + 0.5) / 100,
                 demand_w = math.floor(flow.maximum_consumption * 60 + 0.5),
                 production_max_w = math.floor((flow.maximum_production or 0) * 60 + 0.5),
                 minutes = math.floor((tick - p.since) / 3600),
+                sweep_s = sweep.seconds(st.sweep_ticks),
                 position = {x = r1(pole.position.x), y = r1(pole.position.y)}})
         end
       else
@@ -155,50 +166,53 @@ function machines.tick(d, force, surface, push)
   local tick = game.tick
   local st = d.machines
   if st == nil then
-    st = {units = {}, last = tick - machines.CHECK_TICKS, reported = {}, power = {}}
+    st = {units = {}, lasts = {}, reported = {}, power = {}}
     d.machines = st
   end
-  if st.scan == nil then
-    if tick - st.last < machines.CHECK_TICKS then return end
-    st.last = tick
-    local list = surface.find_entities_filtered{force = force, type = machines.TYPES}
-    local scan = {list = {}, i = 1, seen = {}, nets = {}}
-    for _, e in ipairs(list) do
-      if #scan.list >= machines.SCAN_CAP then break end
-      if e.valid and e.unit_number then scan.list[#scan.list + 1] = e end
-    end
-    st.scan = scan
+  local cur
+  if not sweep.active(st, surface) then
+    local last = st.lasts[sweep.index(surface)]
+    if last ~= nil and tick - last < machines.CHECK_TICKS then return end
+    st.lasts[sweep.index(surface)] = tick
+    cur = sweep.cursor(d, st, surface, tick)
+    cur.scratch = {no = sweep.stamp(st), nets = {},
+                   acc = {groups = {}, order = {}, total = 0, oldest = 0}}
+  else
+    cur = st.cursors[sweep.index(surface)]
   end
-  local scan = st.scan
-  local last = math.min(scan.i + machines.PER_TICK - 1, #scan.list)
-  for i = scan.i, last do
-    local e = scan.list[i]
+  local function find(area)
+    return surface.find_entities_filtered{force = force, type = machines.TYPES, area = area}
+  end
+  local batch, done, ticks = sweep.next(st, surface, cur, find, machines.PER_TICK, tick)
+  local sc = cur.scratch
+  for _, e in ipairs(batch) do
     if e.valid then
       local n = e.unit_number
       if e.type == "electric-pole" then
         local id = try(function() return e.electric_network_id end)
-        if id ~= nil and scan.nets[id] == nil then scan.nets[id] = e end
-      else
-        scan.seen[n] = true
+        if id ~= nil and sc.nets[id] == nil then sc.nets[id] = e end
+      elseif n ~= nil then
         local reason = observe.status_name(try(function() return e.status end))
         local u = st.units[n]
         if reason == nil or not machines.REASONS[reason] then
           st.units[n] = nil
-        elseif u == nil or u.reason ~= reason then
-          st.units[n] = {since = tick, reason = reason, name = e.name,
-                         pos = {x = e.position.x, y = e.position.y}}
+        else
+          if u == nil or u.reason ~= reason then
+            u = {since = tick, reason = reason, name = e.name, s = sweep.index(surface),
+                 pos = {x = e.position.x, y = e.position.y}}
+            st.units[n] = u
+          end
+          u.sw = sc.no
+          tally(sc.acc, u, tick)
         end
       end
     end
   end
-  scan.i = last + 1
-  if scan.i <= #scan.list then return end
-  for n in pairs(st.units) do
-    if not scan.seen[n] then st.units[n] = nil end
-  end
-  st.scan = nil
-  report_machines(st, tick, push)
-  report_power(st, tick, push, scan.nets)
+  if not done then return end
+  sweep.prune(st.units, sc.no, sweep.index(surface))
+  st.sweep_ticks = ticks
+  report_machines(st, tick, push, sc.acc)
+  report_power(st, tick, push, sc.nets)
 end
 
 return machines

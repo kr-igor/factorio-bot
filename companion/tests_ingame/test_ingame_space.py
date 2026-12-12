@@ -137,7 +137,7 @@ def test_silo_platform_build_requests_and_a_schedule(h):
         silo_row(h)), ticks=1200)
     assert row["cargo_slots"] >= 1
     events = []
-    for _ in range(4):
+    for _ in range(10):
         run_ticks(h, 600)
         events += [e for e in h.rcon("ap_poll", {"game_events": True}).get("game_events") or []
                    if e["event"] == "rocket_ready"]

@@ -21,10 +21,13 @@
 -- more_groups?}. Fired when a defence newly confirmed low is not yet reported, and again after
 -- REMIND_TICKS while any stays low.
 
+local sweep = require("scripts.sweep")
+
 local defences = {}
 
 defences.TYPES = {"ammo-turret", "fluid-turret", "electric-turret", "artillery-turret"}
 defences.CHECK_TICKS = 600
+defences.PER_TICK = 8        -- turrets read per game tick
 defences.CONFIRM_CHECKS = 2
 defences.LOW_FRAC = 0.25
 defences.OK_FRAC = 0.5
@@ -196,26 +199,42 @@ end
 
 function defences.reset_cache() cache = {} end
 
--- One check; `d` is watch's storage table (d.defence is ours).
+-- One step; `d` is watch's storage table (d.defence is ours). A sweep (sweep.lua's chunk cursor)
+-- starts every CHECK_TICKS and visits PER_TICK turrets per tick, whatever their number; a turret
+-- counts as low after CONFIRM_CHECKS of its own visits in a row found it low.
 function defences.check(d, force, surface, push)
   local tick = game.tick
   local st = d.defence
   if st == nil then
-    st = {units = {}, last = tick - defences.CHECK_TICKS}
+    st = {units = {}, lasts = {}}
     d.defence = st
   end
-  if tick - st.last < defences.CHECK_TICKS then return end
-  st.last = tick
-  local found = surface.find_entities_filtered{force = force, type = defences.TYPES}
-  local seen, rows, fresh = {}, {}, false
-  for _, e in ipairs(found) do
+  local cur
+  if not sweep.active(st, surface) then
+    local last = st.lasts[sweep.index(surface)]
+    if last ~= nil and tick - last < defences.CHECK_TICKS then return end
+    st.lasts[sweep.index(surface)] = tick
+    cur = sweep.cursor(d, st, surface, tick)
+    cur.scratch = {no = sweep.stamp(st), rows = {}, fresh = false}
+  else
+    cur = st.cursors[sweep.index(surface)]
+  end
+  local function find(area)
+    return surface.find_entities_filtered{force = force, type = defences.TYPES, area = area}
+  end
+  local batch, done, ticks = sweep.next(st, surface, cur, find, defences.PER_TICK, tick)
+  local sc = cur.scratch
+  for _, e in ipairs(batch) do
     if e.valid and e.unit_number then
-      seen[e.unit_number] = true
       local s = supply_of(e)
       if s ~= nil then
         local level = level_of(s)
         local u = st.units[e.unit_number]
-        if u == nil then u = {checks = 0, low = false}; st.units[e.unit_number] = u end
+        if u == nil then
+          u = {checks = 0, low = false, s = sweep.index(surface)}
+          st.units[e.unit_number] = u
+        end
+        u.sw = sc.no
         if u.low then
           if level >= defences.OK_FRAC then u.low, u.checks, u.reported = false, 0, nil end
         elseif level < defences.LOW_FRAC then
@@ -223,21 +242,30 @@ function defences.check(d, force, surface, push)
         end
         if u.low then u.checks = u.checks + 1 end
         if u.low and u.checks >= defences.CONFIRM_CHECKS then
-          rows[#rows + 1] = {e = e, s = s, level = level}
-          if not u.reported then fresh = true end
+          sc.rows[#sc.rows + 1] = {e = e, s = s, level = level, n = e.unit_number}
+          if not u.reported then sc.fresh = true end
         end
       end
     end
   end
-  for n in pairs(st.units) do
-    if not seen[n] then st.units[n] = nil end
+  if not done then return end
+  sweep.prune(st.units, sc.no, sweep.index(surface))
+  st.sweep_ticks = ticks
+  local rows = {}   -- a turret seen low may be gone by the end of a long sweep
+  for _, r in ipairs(sc.rows) do
+    if r.e.valid then rows[#rows + 1] = r end
   end
   if #rows == 0 then st.reported_tick = nil return end
   local remind = st.reported_tick ~= nil and tick - st.reported_tick >= defences.REMIND_TICKS
-  if not (fresh or remind) then return end
+  if not (sc.fresh or remind) then return end
   st.reported_tick = tick
-  for _, r in ipairs(rows) do st.units[r.e.unit_number].reported = true end
-  push(build(rows))
+  for _, r in ipairs(rows) do
+    local u = st.units[r.n]
+    if u then u.reported = true end
+  end
+  local ev = build(rows)
+  ev.sweep_s = sweep.seconds(ticks)
+  push(ev)
 end
 
 return defences

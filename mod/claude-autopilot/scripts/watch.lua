@@ -54,6 +54,11 @@
 --                          {item, line_at, enters_at?, via?, entry_unknown?, consumers_on_line,
 --                          belts}; once per line and item, again after 5 minutes while it persists.
 --
+-- Coverage of the factory: machines, defences, construction, contamination, trains and space are
+-- walked by scripts/sweep.lua (a chunk cursor per watcher and surface, a fixed budget per tick, no
+-- entity cap): a sweep lasts as long as the factory is big, thresholds count from each entity's own
+-- first-seen tick, and those alerts carry sweep_s (seconds the last sweep took: how fresh they are).
+--
 -- Cost: nothing is read in on_tick except small slices. on_chunk_charted queues the chunk (once
 -- per RESCAN_TICKS); SCAN_PER_TICK queued chunks are read per tick (one find_entities_filtered for
 -- resources, one for enemies, over that chunk's area); the chunks charted before the run are read
@@ -84,6 +89,7 @@ local construction_tick = perf.wrap("tick_construction", construction.tick)
 local machines_tick = perf.wrap("tick_machines", machines.tick)
 local trains_check = perf.wrap("tick_trains", trains.check)
 local space_check = perf.wrap("tick_space", space.check)
+local defences_check = perf.wrap("tick_defences", defences.check)
 
 watch.SCAN_PER_TICK = 2
 watch.BASELINE_PER_TICK = 100     -- chunks looked at per tick to queue the already charted map
@@ -513,7 +519,7 @@ local function other_surface_tick(d, force, home)
   local push = surface_push(r.name)
   x.supply = x.supply or supply.new_state()
   supply.tick(x.supply, force, r.surface, push)
-  defences.check(x, force, r.surface, push)
+  defences_check(x, force, r.surface, push)
   trains_check(x, force, r.surface, push)
   contamination_tick(x, force, r.surface, push)
   construction_tick(x, force, r.surface, push)
@@ -546,7 +552,7 @@ function watch.on_tick()
   local push = surface_push(surface.name)
   d.supply = d.supply or supply.new_state()
   supply.tick(d.supply, force, surface, push)
-  defences.check(d, force, surface, push)
+  defences_check(d, force, surface, push)
   trains_check(d, force, surface, push)
   bases.check(d, force, surface, push)
   space_check(d, force, surface, push)
