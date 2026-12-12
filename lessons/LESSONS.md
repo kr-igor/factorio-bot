@@ -99,3 +99,9 @@ evidence, never about one map. The newest 8 KB are sent.
   never side-load an item onto a lane that already carries another. To split or sort lanes, use
   a splitter with a filter, filtered inserters, or side-loading onto a new belt. Before joining
   belts, read what each lane carries.
+- **Plan in batches, then execute.** Think once for several steps: decide the next 2 to 10
+  actions that together finish one piece of the factory (supply, machines, output, power, all
+  connected), then carry them out back to back without stopping to re-plan after each. Check
+  the result once at the end (`efficiency`, `production`, the alerts) and plan the next batch
+  from that. Re-plan early only when a step fails or an alert needs you. Make reads that don't
+  depend on each other in the same turn.
