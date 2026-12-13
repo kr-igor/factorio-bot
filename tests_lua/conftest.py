@@ -637,6 +637,9 @@ for name, r in pairs(world.recipes) do
   r.name = name
   r.prototype = { main_product = r.products[1], hidden_from_player_crafting = false }
 end
+world.recipes["fast-inserter"] = R(0.5, { ["iron-plate"] = 2 }, "fast-inserter")
+world.recipes["fast-inserter"].name = "fast-inserter"
+world.recipes["fast-inserter"].prototype = { main_product = world.recipes["fast-inserter"].products[1], hidden_from_player_crafting = false }
 world.force = { name = "player", recipes = world.recipes, manual_crafting_speed_modifier = 0 }
 
 -- Rotation as measured on 2.1.25: entity.rotatable is true for an assembler and a furnace, but
@@ -1114,6 +1117,9 @@ world.surface = {
   can_place_entity = function(spec)
     world.place_checks[#world.place_checks + 1] = copy(spec)
     if world.cannot_place then return false end
+    if world.cannot_place_at and world.cannot_place_at[spec.position.x .. "," .. spec.position.y] then
+      return false
+    end
     return world.blocker(spec.name, spec.position, spec.direction or 0) == nil
   end,
   -- world.water["x,y"] (tile left-top corner) = true: a water tile; nothing is built there
@@ -1488,7 +1494,9 @@ prototypes.entity["assembling-machine-2"].crafting_categories =
   prototypes.entity["assembling-machine-1"].crafting_categories
 prototypes.entity["inserter"] = proto("inserter", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 })
 prototypes.entity["inserter"].name = "inserter"
-for n, g in pairs({ ["assembling-machine-1"] = "assembling-machine",
+prototypes.entity["fast-inserter"] = proto("inserter", 1, 1, { -0.15, -0.15 }, { 0.15, 0.15 })
+prototypes.entity["fast-inserter"].name = "fast-inserter"
+for n, g in pairs({ ["fast-inserter"] = "inserter", ["assembling-machine-1"] = "assembling-machine",
                     ["assembling-machine-2"] = "assembling-machine",
                     ["burner-inserter"] = "inserter", inserter = "inserter" }) do
   prototypes.entity[n].fast_replaceable_group = g

@@ -135,7 +135,7 @@ tool.
   `surfaces`, `circuit`, `belt_line`), the planning tools and the notebook. Each result carries the `tick` it
   was taken at. Many reads take a `surface` to read or order on another surface in remote view
   (`surfaces` lists them); alerts and `under_attack` name their `surface`.
-- **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`,
+- **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`, `upgrade`,
   `service`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`, `wire`,
@@ -346,7 +346,7 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 
 **Other planning tools:** `route` lays a belt or pipe between two points you choose; `rail_line`
 lays rail pieces as a `build_plan` plan; `plan_transform` moves or turns a plan, `plan_footprint`
-measures it; `mine_area` clears trees and rocks from a site, `pickup_many` takes buildings back.
+measures it; `mine_area` clears trees and rocks from a site, `pickup_many` takes buildings back; `upgrade` fast-replaces an area's inserters, belts or machines with a better tier you hold.
 
 **Layout scripts:** `script_save` stores Python you write for this game (yours only;
 `script_list`, `script_show`, `script_delete`). A script defines `layout(params)` and returns a
