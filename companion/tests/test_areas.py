@@ -123,6 +123,25 @@ async def test_area_notes_limit(game, run, spec):
     r = await server.dispatch("area_notes", {"text": "boilers at 10,10"})
     assert r["status"] == "ok" and run.area_notes_read("power") == "boilers at 10,10"
     assert run.area_notes_read("research") == ""
+    r = await server.dispatch("area_notes", {"notes": "boilers at 20,20"})  # the alias
+    assert r["status"] == "ok" and run.area_notes_read("power") == "boilers at 20,20"
+    for args in ({}, {"text": "  "}):
+        r = await server.dispatch("area_notes", args)
+        assert r["reason"] == "bad_args" and "text" in r["detail"], args
+    assert run.area_notes_read("power") == "boilers at 20,20"
+
+
+async def test_a_research_alert_is_short_and_stays_in_its_area(daemon, fake_game, fake_claude,
+                                                                spec):
+    fake_game.game_events.append({"event": "research_finished", "technology": "logistics"})
+    fake_claude.set(steps=[{"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[], result="DONE queued automation")
+    run = await play(daemon, fake_game, spec)
+    first = fake_claude.launches("specialist:research")[0]["argv"]
+    brief = first[first.index("-p") + 1]
+    assert "Call budget: 15" in brief and "supply area" in brief
+    start = [e for e in kinds(run, "delegation") if e["stage"] == "start"][0]
+    assert start["max_calls"] == 15 and "labs have" not in start["done_when"]
 
 
 # ------------------------------------------------------------------ end to end (fake claude)

@@ -114,9 +114,15 @@ def area_of(event: Any, areas: tuple[str, ...]) -> str | None:
 
 
 ALERT_ASK = {
-    "research_finished": "Nothing is being researched now: choose the next research toward the "
-                         "objective, queue several, and make sure the labs have their packs.",
+    "research_finished": "Nothing is being researched now: queue the next several researches "
+                         "toward the objective. If the labs lack packs or power, name what is "
+                         "missing in your report and stop there: making packs is the supply "
+                         "area's work and power the power area's.",
 }
+
+# An alert's call budget where the area's usual one is too much: queueing research takes a few
+# calls (5-12 in the live run of 2026-12-13); the rest was spent on packs, another area's work.
+ALERT_CALLS = {"research": 15}
 
 
 def alert_text(event: dict) -> str:
@@ -131,8 +137,8 @@ def alert_text(event: dict) -> str:
 ALERT_DONE = {
     "power": "every electric network's satisfaction is back to 1 (read `power`), or you report "
              "what stops it",
-    "research": "a technology is researching, more are queued, and the labs have the packs it "
-                "needs",
+    "research": "a technology is researching and more are queued, or you report what stops "
+                "research",
     "defence": "the attacked place has working, supplied turrets and no enemies are near it",
     "supply": "the short item is made at least as fast as it is used, or you report why not",
 }

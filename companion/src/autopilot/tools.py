@@ -2472,6 +2472,7 @@ class FactorioServer(MCPServer):
                 continue
             self.run_record.timeline.record("specialist_alert", area=area, alert=event)
             calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
+            calls = min(calls, areas.ALERT_CALLS.get(area, calls))
             left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
             return await self._run_specialist(area, areas.alert_text(event),
                                               areas.ALERT_DONE[area], calls,
@@ -2479,8 +2480,11 @@ class FactorioServer(MCPServer):
 
     async def _area_notes(self, args: dict) -> dict:
         text = args.get("text")
-        if not isinstance(text, str):
-            raise ArgError("bad_args", f"text must be a string, got {text!r}")
+        if text is None:
+            text = args.get("notes")  # the name specialists reach for first (live run 2026-12-13)
+        if not isinstance(text, str) or not text.strip():
+            raise ArgError("bad_args", "pass all of your area's notes as text, e.g. "
+                           "area_notes(text=\"Boilers at (-36, 37), fed by ...\")")
         size = len(text.encode("utf-8"))
         if size > areas.AREA_NOTES_MAX_BYTES:
             raise ArgError("notes_too_long", f"area notes hold at most "
@@ -5737,12 +5741,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                           if v is not None}))
 
     async def area_notes(
-        text: Annotated[str, Field(description="All of your area's notes (replaces them), at "
-                                   "most 3000 bytes.")],
+        text: Annotated[str | None, Field(description="All of your area's notes (replaces "
+                                          "them), at most 3000 bytes.")] = None,
+        notes: Annotated[str | None, Field(description="Same as text.")] = None,
     ) -> str:
         """Replace your area's notes: what the next session of your area needs (where its
         buildings are, what is fuelled or supplied how, open problems). Only your area's."""
-        return dumps(await server.dispatch("area_notes", {"text": text}))
+        return dumps(await server.dispatch("area_notes", {"text": text, "notes": notes}))
 
     async def continue_command(why: Why) -> str:
         """Resume your last command after it yielded (the real-time cap per call, about 2
