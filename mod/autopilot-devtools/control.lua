@@ -1767,6 +1767,28 @@ handlers.dev_scene = function(args)
     out.first, out.join, out.dropper, out.taker = brief_of(first), brief_of(belts[5]),
       brief_of(dropper), brief_of(taker)
     out.start, out.last = brief_of(belts[3]), brief_of(belts[17])
+  elseif kind == "belt_through" then
+    -- iron plates from an infinity chest (loader) east along row 4 over 10 belts into a loader
+    -- that empties them into an infinity chest that keeps nothing: the belt runs full and at
+    -- its full speed; with `radar` true a powered radar stands in the scene too
+    scene = new_scene(kind)
+    local src = put(scene, "infinity-chest", 2.5, 4.5)
+    src.set_infinity_container_filter(1, {name = "iron-plate", count = 100, mode = "exactly"})
+    put(scene, "loader-1x1", 3.5, 4.5, {direction = E, type = "output"})
+    local belts = {}
+    for x = 4, 13 do belts[#belts + 1] = put(scene, "transport-belt", x + 0.5, 4.5, {direction = E}) end
+    put(scene, "loader-1x1", 14.5, 4.5, {direction = args.sink_dir == "west" and defines.direction.west or E,
+                                          type = "input"})
+    local sink = put(scene, "infinity-chest", 15.5, 4.5)
+    sink.remove_unfiltered_items = true
+    if args.radar then
+      put(scene, "substation", 4, 10)
+      local eei = put(scene, "electric-energy-interface", 4, 13)
+      eei.electric_buffer_size = 1e9
+      eei.power_production = 1e7
+      out.radar = brief_of(put(scene, "radar", 7.5, 10.5))
+    end
+    out.first_belt, out.last_belt = brief_of(belts[1]), brief_of(belts[#belts])
   elseif kind == "belt_dense" then
     scene = new_scene(kind)
     put(scene, "substation", 4, 8)
@@ -1782,7 +1804,7 @@ handlers.dev_scene = function(args)
     out.assembler = brief_of(am)
   else
     return {ok = false, error = "bad_args",
-            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line, contamination_line, furnace_feed, belt_lanes or belt_dense"}
+            detail = "kind must be no_gears, full_chest, power, route_belt, furnace, starved_line, contamination_line, furnace_feed, belt_lanes, belt_through or belt_dense"}
   end
   out.area = {x1 = scene.ox, y1 = scene.oy, x2 = scene.ox + SCENE_SLOT, y2 = scene.oy + SCENE_SLOT}
   return out

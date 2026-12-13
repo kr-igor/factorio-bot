@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-21, G, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-27, G, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -116,7 +116,10 @@
 --     the belts' neighbours and transport-line contents, machine recipes). So does belts.lua /
 --     belt_line.lua (ap_belt_line, and contamination's lane reading: belt_neighbours, transport
 --     lines, find_entities_filtered of inserters and the tile in front of a line's end, the
---     force's sight; one read, no writes).
+--     force's sight; one read, no writes; a belt beyond 64 tiles only in a charted chunk the
+--     force watches now: chunk_watched below, is_chunk_visible or a working radar's coverage).
+--     belt_flow.lua (belt_line's measured flow) reads one belt's transport lines item by item
+--     every 2 ticks and writes only its own mod storage (storage.belt_flow: probes, samples).
 --     surfaces.lua / watch.lua / events.lua read every surface the force has buildings on (nauvis, a
 --     landed planet, a platform) the same way, and the commands' optional `surface` argument reads
 --     another such surface in remote view (the same sight rules: its charted ground and the force's
@@ -204,6 +207,15 @@
 --     a combinator, a constant combinator's section (`add_section`, `set_slot`, `clear_slot`,
 --     `enabled`). Nothing is set out of reach; no item is involved. Reads (circuit.read, shown by
 --     ap_circuit) write nothing.
+-- 27. actions/belt_clear.lua, through take_from_belt below: a player holding the pick-up key (F)
+--     while walking along a belt picks the items off it into the main inventory. For each belt of
+--     the character's force within reach_entity (the game's can_reach_entity, checked at the tick
+--     of the pick), per transport line and item: `character main inventory.insert{name, count,
+--     quality}` first, then `transport_line.remove_item{name, count, quality}` of exactly what
+--     went in (what did not go in stays on the belt and the action ends blocked inventory_full).
+--     One belt holding items per TICKS_PER_BELT game ticks (a tile walked at the character's
+--     running speed). Nothing goes on the ground or is lost: belt + character sums are equal
+--     before and after (tests). Belts out of reach are only counted.
 --  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
 --     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
 --     orders a player gives with the cursor and the planner, from anywhere the force's map is
@@ -844,6 +856,32 @@ function honesty.take_from(ctl, inv, name, count)
   return moved, stayed
 end
 
+-- Picks `name` (nil = every item) off one transport line of a belt into the character's main
+-- inventory (audit item 27): each item goes into the inventory first and only what went in is
+-- removed from the line. Returns moved ({name = n}) and stayed ({name = n}: did not fit).
+function honesty.take_from_belt(ctl, line, name)
+  local cinv = main_inventory(ctl)
+  local moved, stayed = {}, {}
+  local ok, contents = pcall(function() return line.get_contents() end)
+  for _, it in pairs(ok and contents or {}) do
+    if name == nil or it.name == name then
+      local q = it.quality or "normal"
+      if type(q) == "table" then q = q.name or "normal" end
+      local got = cinv and cinv.insert{name = it.name, count = it.count, quality = q} or 0  -- audit: 27
+      if got > 0 then
+        local removed = line.remove_item{name = it.name, count = got, quality = q}  -- audit: 27
+        if removed < got then
+          cinv.remove{name = it.name, count = got - removed, quality = q}  -- audit: 27
+        end
+        got = removed
+        moved[it.name] = (moved[it.name] or 0) + got
+      end
+      if got < it.count then stayed[it.name] = (stayed[it.name] or 0) + (it.count - got) end
+    end
+  end
+  return moved, stayed
+end
+
 -- Items that could not go into the character (give_items' overflow) are dropped at the
 -- character's feet with the game's own spill (surface.spill_item_stack, as the game does with
 -- what doesn't fit a player's inventory), never deleted. Returns {name = count} spilled.
@@ -1161,6 +1199,37 @@ function honesty.chunk_charted(force, surface, cx, cy)
   local ok, v = pcall(function() return force.is_chunk_charted(surface, {x = cx, y = cy}) end)
   if ok and v then return true end
   return test_charted(surface, cx, cy)
+end
+
+-- Whether `force` watches the chunk (cx, cy) of `surface` now: the game shows it live
+-- (force.is_chunk_visible: a radar's continuous coverage, a player nearby), or a working radar of
+-- the force covers it continuously (its prototype's max_distance_of_nearby_sector_revealed, in
+-- chunks around the radar's chunk). Reads only.
+function honesty.chunk_watched(force, surface, cx, cy)
+  local ok, v = pcall(function() return force.is_chunk_visible(surface, {x = cx, y = cy}) end)
+  if ok and v then return true end
+  local radars = {}
+  pcall(function()
+    radars = surface.find_entities_filtered{type = "radar", force = force}
+  end)
+  local working = defines.entity_status and defines.entity_status.working
+  for _, r in pairs(radars) do
+    if r.valid then
+      -- (2.x: a method taking the radar's quality; older games: a field)
+      local okd, dist = pcall(function()
+        return r.prototype.get_max_distance_of_nearby_sector_revealed(r.quality)
+      end)
+      if not (okd and type(dist) == "number") then
+        okd, dist = pcall(function() return r.prototype.max_distance_of_nearby_sector_revealed end)
+      end
+      local st = (pcall(function() return r.status end)) and r.status or nil
+      if okd and type(dist) == "number" and (working == nil or st == working) then
+        local rc = honesty.chunk_of(r.position)
+        if math.abs(rc.x - cx) <= dist and math.abs(rc.y - cy) <= dist then return true end
+      end
+    end
+  end
+  return false
 end
 
 local function same_force(a, b)

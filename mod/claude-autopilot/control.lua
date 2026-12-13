@@ -26,6 +26,7 @@ local spm = require("scripts.spm")
 local stock = require("scripts.stock")
 local belts = require("scripts.belts")
 local belt_line = require("scripts.belt_line")
+local belt_flow = require("scripts.belt_flow")
 
 runner.register("walk_to", require("scripts.actions.walk"))
 runner.register("mine", require("scripts.actions.mine"))
@@ -59,6 +60,7 @@ runner.register("cancel_ghosts", ghost_actions.cancel_ghosts)
 runner.register("wait", require("scripts.actions.wait"))
 runner.register("mine_area", require("scripts.actions.mine_area"))
 runner.register("pickup_many", require("scripts.actions.pickup_many"))
+runner.register("belt_clear", require("scripts.actions.belt_clear"))
 runner.register("upgrade", require("scripts.actions.upgrade"))
 runner.register("service",require("scripts.actions.service"))
 local checkpoint = require("scripts.checkpoint")
@@ -150,6 +152,7 @@ local tick_events = perf.wrap("tick_events", events.on_tick)
 local tick_watch = perf.wrap("tick_watch", watch.on_tick)
 local tick_gui = perf.wrap("tick_gui", gui.on_tick)
 local tick_efficiency   -- set below, once observer() exists
+local tick_belt_flow = perf.wrap("tick_belt_flow", belt_flow.on_tick)
 script.on_event(defines.events.on_tick, function()
   tick_take_back()
   tick_runner()
@@ -159,6 +162,7 @@ script.on_event(defines.events.on_tick, function()
   if tick_efficiency and storage.efficiency and game.tick % efficiency.SAMPLE_TICKS == 0 then
     tick_efficiency()
   end
+  if storage.belt_flow and game.tick % belt_flow.SAMPLE_TICKS == 0 then tick_belt_flow() end
 end)
 
 script.on_event(defines.events.on_script_path_request_finished, perf.wrap("ev_path", runner.on_path))
@@ -540,8 +544,9 @@ bridge.register("ap_entity", function(args)
 end)
 
 -- {unit_number | x, y, max_belts?}: the belt line through one belt (belt_line.read), as facts. The
--- belt must be one the force can see within observe.MAX_RADIUS of the character (remote view with
--- `surface`: any charted belt); the walk follows belts the force can see.
+-- belt must be one the force can see within observe.MAX_RADIUS of the character, or farther in a
+-- charted chunk the force watches now (honesty.chunk_watched: radar coverage); remote view with
+-- `surface`: any charted belt. The walk follows belts the force can see.
 bridge.register("ap_belt_line", function(args)
   local real = observed_character()
   local character = real
@@ -573,9 +578,18 @@ bridge.register("ap_belt_line", function(args)
     bridge.fail("bad_args", "no belt there (give the unit_number of a belt, underground belt or "
                 .. "splitter, or x and y on one) within " .. observe.MAX_RADIUS .. " tiles of you")
   end
+  local remote_read = false
   if character == real and geom.distance(real.position, e.position) > observe.MAX_RADIUS then
-    bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
-                " tiles from you: walk closer to read its line")
+    -- beyond sight: a belt in a charted chunk the force watches now (radar coverage) is read
+    local c = honesty.chunk_of(e.position)
+    if honesty.chunk_charted(real.force, real.surface, c.x, c.y) and
+       honesty.chunk_watched(real.force, real.surface, c.x, c.y) then
+      remote_read = true
+    else
+      bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
+                  " tiles from you and not in a chunk your radars watch: walk closer to read " ..
+                  "its line")
+    end
   end
   local max = args.max_belts
   if max ~= nil and not (type(max) == "number" and max >= 1) then
@@ -583,6 +597,7 @@ bridge.register("ap_belt_line", function(args)
   end
   local sight = honesty.sight(character.force, character.surface)
   local out = belt_line.read(character, e, max, function(b) return sight.entity(b) end)
+  if remote_read then out.remote = "radar" end
   out.tick = game.tick
   return out
 end)

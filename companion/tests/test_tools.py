@@ -14,7 +14,7 @@ from fake_game import PASSWORD
 
 ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "craft_cancel",
              "place", "place_line",
-             "build_plan", "pickup", "mine_area", "pickup_many", "upgrade",
+             "build_plan", "pickup", "mine_area", "pickup_many", "belt_clear", "upgrade",
              "insert", "take", "service", "equip", "unequip", "set_filters", "set_splitter", "set_requests",
              "insert_modules", "remove_modules", "set_train_stop", "set_schedule", "configure",
              "shoot", "attack_base", "use_item", "grid_insert", "grid_remove", "enemies",
@@ -1320,7 +1320,7 @@ VALID = {
                                                "count": 1},
     "take": {"unit_number": 103}, "configure": {"unit_number": 103, "rotate": "cw"},
     "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
-    "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
+    "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]}, "belt_clear": {"unit_number": 103},
     "upgrade": {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "from": "inserter",
                 "to": "fast-inserter"},
     "service": {"targets": [103], "insert": {"iron-plate": 2}},

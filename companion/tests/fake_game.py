@@ -57,7 +57,7 @@ PASSWORD = "test-password"
 TEST_QUIET_S = 0.005
 
 KINDS = ("walk_to", "mine", "craft", "place", "pickup", "insert", "take", "configure",
-         "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many", "upgrade",
+         "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many", "upgrade", "belt_clear",
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
          "set_requests", "insert_modules", "remove_modules", "wire", "set_circuit", "set_combinator", "place_ghost", "deconstruct_mark",
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",

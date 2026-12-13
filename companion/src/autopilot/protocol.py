@@ -86,6 +86,7 @@ WAIT = "wait"
 MINE_AREA, PICKUP_MANY = "mine_area", "pickup_many"
 SERVICE = "service"
 UPGRADE = "upgrade"
+BELT_CLEAR = "belt_clear"
 PLACE_GHOST, DECONSTRUCT_MARK = "place_ghost", "deconstruct_mark"
 CANCEL_MARK, CANCEL_GHOSTS = "cancel_mark", "cancel_ghosts"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).

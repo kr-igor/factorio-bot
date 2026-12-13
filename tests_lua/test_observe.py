@@ -400,6 +400,48 @@ SCALE_HELPERS = """
 function status_of(name) return defines.entity_status[name] end
 -- a belt at (x, y) facing `dir` (defines.direction name) with lane contents {left = {item = n},
 -- right = ...}; neighbours are linked with link(a, b) (a outputs into b)
+-- a transport line holding `contents` ({item = n}, copied): get_contents, remove_item (what the
+-- pick-up key takes) and get_detailed_contents (one entry per item, ids from a world counter)
+function belt_line_fake(contents, l)
+  local c = {}
+  for n, k in pairs(contents or {}) do c[n] = k end
+  local t = { line_length = l or 1, contents = c }
+  t.get_contents = function()
+    local out = {}
+    for n, k in pairs(c) do
+      if k > 0 then out[#out + 1] = { name = n, count = k, quality = "normal" } end
+    end
+    return out
+  end
+  -- t.moving = function(tick) -> {{name, id}, ...}: the items on the line at that tick (a test's
+  -- moving belt); else the contents, each item with a fixed id
+  t.get_detailed_contents = function()
+    local out = {}
+    if t.moving then
+      for _, it in ipairs(t.moving(game.tick)) do
+        out[#out + 1] = { stack = { name = it[1], count = 1 }, unique_id = it[2], position = 0 }
+      end
+      return out
+    end
+    local names = {}
+    for n in pairs(c) do names[#names + 1] = n end
+    table.sort(names)
+    for ni, n in ipairs(names) do
+      for j = 1, c[n] do
+        out[#out + 1] = { stack = { name = n, count = 1 }, unique_id = ni * 1000 + j, position = 0 }
+      end
+    end
+    return out
+  end
+  t.remove_item = function(s)
+    local n = math.min(s.count or 1, c[s.name] or 0)
+    c[s.name] = (c[s.name] or 0) - n
+    if c[s.name] == 0 then c[s.name] = nil end
+    world.belt_removed = (world.belt_removed or 0) + n
+    return n
+  end
+  return t
+end
 function belt(unit, x, y, dir, left, right, opts)
   opts = opts or {}
   local e = world.add_entity{ name = opts.name or "transport-belt", type = opts.type or "transport-belt",
@@ -409,11 +451,7 @@ function belt(unit, x, y, dir, left, right, opts)
   local lines = {}
   local len = opts.len or 1
   local function line(contents, l)
-    return { line_length = l, get_contents = function()
-      local out = {}
-      for n, c in pairs(contents or {}) do out[#out + 1] = { name = n, count = c, quality = "normal" } end
-      return out
-    end }
+    return belt_line_fake(contents, l)
   end
   lines[1], lines[2] = line(left, len), line(right, len)
   if opts.type == "underground-belt" then

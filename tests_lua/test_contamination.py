@@ -28,14 +28,7 @@ def crt(rt):
         return out
       end
       function carry(b, left, right)
-        local function line(c)
-          return {line_length = 1, get_contents = function()
-            local out = {}
-            for n, k in pairs(c) do out[#out + 1] = {name = n, count = k, quality = "normal"} end
-            return out
-          end}
-        end
-        local l = {line(left), line(right)}
+        local l = {belt_line_fake(left, 1), belt_line_fake(right, 1)}
         b.get_transport_line = function(i) return l[i] end
       end
     

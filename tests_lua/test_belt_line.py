@@ -1,7 +1,7 @@
 """belt_line.lua / belts.lua: ap_belt_line, the belt line through one belt as facts."""
 import pytest
 from test_contamination import crt  # noqa: F401  (the fixture: Lua helpers chain, carry, ...)
-from test_watch import start
+from test_watch import settle, start
 
 
 def inserter(rt, unit, x, y, pick, drop, held=None):
@@ -202,3 +202,78 @@ def test_not_a_belt_or_too_far_is_refused(crt):
     assert "farther than" in bad(crt.invoke("ap_belt_line", {"unit_number": 500}))
     bad(crt.invoke("ap_belt_line", {}))
     bad(crt.invoke("ap_belt_line", {"unit_number": 100, "max_belts": 0}))
+
+
+# ------------------------------------------------------------------ measured flow and lane state
+
+def moving(rt, b, lane, n_items, every, item="iron-plate"):
+    """Lane `lane` (1 left, 2 right) of belt b holds n_items; one leaves every `every` ticks (0:
+    none moves)."""
+    fn = rt.lua.eval("""function(n, every, item)
+      return function(tick)
+        local base = every > 0 and math.floor(tick / every) or 0
+        local out = {}
+        for j = 0, n - 1 do out[#out + 1] = {item, base + j} end
+        return out
+      end
+    end""")(n_items, every, item)
+    b.get_transport_line(lane).moving = fn
+    b.get_transport_line(lane).contents[item] = n_items
+
+
+def test_the_first_read_starts_measuring_and_a_later_one_gives_flow_and_state(crt):
+    belts = line(crt, 5)
+    moving(crt, belts[3], 1, 4, 8)      # full and moving at 7.5/s: saturated
+    moving(crt, belts[3], 2, 4, 0)      # full and still: backed up
+    r = read(crt, 102)
+    assert r["flow"]["measuring"] is True and r["flow"]["ready_in_s"] == 2
+    assert r["flow"]["at"] == {"x": 2.5, "y": 10.5}
+    assert r["lanes"]["left"]["capacity_per_s"] == 7.5
+    assert "flow_per_s" not in r["lanes"]["left"] and "state" not in r["lanes"]["left"]
+    settle(crt, 300)
+    r = crt.invoke("ap_belt_line", {"unit_number": 102})
+    left, right = r["lanes"]["left"], r["lanes"]["right"]
+    assert 7.0 <= left["flow_per_s"] <= 8.0 and left["state"] == "saturated", left
+    assert left["flow_items"]["iron-plate"] == left["flow_per_s"]
+    assert right["flow_per_s"] == 0 and right["state"] == "backed_up", right
+    assert r["flow"]["measured_s"] >= 4
+
+
+def test_a_thin_moving_lane_is_flowing_and_an_empty_one_empty(crt):
+    belts = line(crt, 5)
+    moving(crt, belts[1], 1, 2, 16)
+    read(crt, 100)
+    settle(crt, 300)
+    r = crt.invoke("ap_belt_line", {"unit_number": 100})
+    assert r["lanes"]["left"]["state"] == "flowing" and 3 <= r["lanes"]["left"]["flow_per_s"] <= 4.5
+    assert r["lanes"]["right"]["state"] == "empty"
+
+
+def test_waiting_consumers_on_a_thin_line_are_starved_and_demand_is_given(crt):
+    belts = line(crt, 5)
+    asm = crt.add_entity(name="assembling-machine-1", type="assembling-machine", x=2.5, y=14,
+                         unit_number=200, recipe="iron-gear-wheel")
+    ins = inserter(crt, 201, 2.5, 11.5, belts[3], asm)
+    ins.status = crt.lua.globals().defines.entity_status.waiting_for_source_items
+    r = read(crt, 100)
+    assert r["consumers_waiting"] == 1
+    assert r["lanes"]["left"]["state"] == "starved"   # told before any flow is measured
+    assert set(r["demand_per_s"]) == {"iron-plate"} and r["demand_per_s"]["iron-plate"] > 0
+
+
+def test_a_far_belt_is_read_when_a_working_radar_covers_its_chunk(crt):
+    g = crt.lua.globals()
+    g.chain(500, 200.5, 10.5, 3, t(crt, {"coal": 1}))
+    start(crt)
+    r = crt.invoke("ap_belt_line", {"unit_number": 500})
+    assert r["ok"] is False and "radars watch" in r["detail"]
+    radar = crt.add_entity(name="radar", type="radar", x=180.5, y=10.5, unit_number=600,
+                           status=g.defines.entity_status.working)
+    radar.prototype.max_distance_of_nearby_sector_revealed = 3   # chunks 2..8 around chunk 5
+    r = crt.invoke("ap_belt_line", {"unit_number": 500})
+    assert r["ok"] is True and r["remote"] == "radar" and r["line"]["belts"] == 3
+    radar.status = g.defines.entity_status.no_power           # an unpowered radar watches nothing
+    assert crt.invoke("ap_belt_line", {"unit_number": 500})["ok"] is False
+    radar.status = g.defines.entity_status.working
+    crt.world.uncharted["6,0"] = True                         # covered but not charted
+    assert crt.invoke("ap_belt_line", {"unit_number": 500})["ok"] is False

@@ -1,15 +1,32 @@
 -- ap_belt_line: the belt line through one belt, as facts (reads only; honesty.lua's audit list,
 -- item 12). Followed both ways (belts.lua: belt_neighbours, undergrounds, splitters; not across a
--- side-load), bounded by MAX_BELTS and the force's sight. No advice, and no flow measured: a read
--- takes no game time, so it gives the items per lane at the head and the tail of the line.
+-- side-load), bounded by MAX_BELTS and the force's sight. No advice.
+--
+-- Flow: a read takes no game time, so the flow is measured by belt_flow.lua's probe on one plain
+-- belt of the line (the belt asked about, else the nearest transport belt along the line): the
+-- first read starts it and says measuring / ready_in_s, a read from 2 s on gives the items that
+-- left that belt per second on each lane over the last 10 s at most.
+-- Per lane: capacity_per_s (the probe belt's tier: belt_speed x 60 x 4 items a lane; yellow 7.5,
+-- red 15, blue 22.5, turbo 30) and a state:
+--   saturated   occupancy at the probe >= FULL and flow >= SATURATED x capacity
+--   backed_up   occupancy >= FULL and a lower flow (the belt is full and held back)
+--   starved     occupancy < LOW while an inserter taking from the line waits for items
+--   empty       nothing on the lane, nothing moved, no inserter waiting
+--   flowing     anything else
+-- Before the flow is measured only starved (from the line's fill) is told. demand_per_s: what the
+-- machines that the line's inserters feed use at full speed (recipe ingredients x crafting speed
+-- / recipe time; they may get some of it from elsewhere); consumers_waiting: those inserters
+-- waiting for items (their status).
 --
 -- Reply: {line = {start, end, belts, length, tiers}, starts? / ends? (several), branches?, loop?,
--- truncated?, lanes = {left = {items, belts_with_items, fill}, right = ...}, head = {left, right},
--- tail = {left, right} (the items on the first / last HEAD_TAIL belts of the main thread),
--- entries = [inserter | side_load | splitter], exits = [inserter | side_load_into | splitter
--- | end]}.
+-- truncated?, lanes = {left = {items, belts_with_items, fill, capacity_per_s, flow_per_s?,
+-- flow_items?, occupancy?, state?}, right = ...}, flow = {at, unit_number, measured_s |
+-- measuring, ready_in_s}, demand_per_s?, consumers_waiting?, head = {left, right}, tail = {left,
+-- right} (the items on the first / last HEAD_TAIL belts of the main thread), entries =
+-- [inserter | side_load | splitter], exits = [inserter | side_load_into | splitter | end]}.
 
 local belts = require("scripts.belts")
+local belt_flow = require("scripts.belt_flow")
 
 local belt_line = {}
 
@@ -18,6 +35,11 @@ belt_line.HEAD_TAIL = 6
 belt_line.MAX_LISTED = 40
 local CELL = 16
 local LANE_SLOTS = 4   -- items one belt tile holds on one lane
+belt_line.FULL = 0.85        -- occupancy a full lane reaches (items keep a small gap in motion)
+belt_line.SATURATED = 0.9    -- share of the capacity a saturated lane moves
+belt_line.LOW = 0.5          -- occupancy under which a lane with waiting consumers is starved
+local BELT_FALLBACK = {["transport-belt"] = 0.03125, ["fast-transport-belt"] = 0.0625,
+                       ["express-transport-belt"] = 0.09375, ["turbo-transport-belt"] = 0.125}
 
 local function try(f)
   local ok, v = pcall(f)
@@ -102,6 +124,57 @@ local function inserters_near(nodes, list, surface, force)
   return out
 end
 
+-- Items a lane of belt `name` carries per second at most: belt_speed (tiles a tick) x 60 x 4.
+function belt_line.lane_capacity(name)
+  local sp = try(function() return prototypes.entity[name].belt_speed end)
+  if type(sp) ~= "number" or sp <= 0 then sp = BELT_FALLBACK[name] or BELT_FALLBACK["transport-belt"] end
+  return r2(sp * 60 * LANE_SLOTS)
+end
+
+-- What the machines fed by the line's inserters use at full speed, per item, and how many of
+-- those inserters wait for items.
+local function demand_of(pickers)
+  local demand, seen, waiting = {}, {}, 0
+  local W = defines.entity_status and defines.entity_status.waiting_for_source_items
+  for _, i in ipairs(pickers) do
+    local st = try(function() return i.e.status end)
+    if W ~= nil and st == W then waiting = waiting + 1 end
+    local m = i.drop_e
+    if m and m.valid and m.unit_number and not seen[m.unit_number] and not belts.TYPES[m.type] then
+      seen[m.unit_number] = true
+      local rname = recipe_of(m)
+      local r = rname and try(function() return prototypes.recipe[rname] end)
+      if r then
+        local energy = try(function() return r.energy end) or 0.5
+        if energy <= 0 then energy = 0.5 end
+        local speed = try(function() return m.crafting_speed end) or 1
+        for _, ing in pairs(try(function() return r.ingredients end) or {}) do
+          if ing.type ~= "fluid" then
+            demand[ing.name] = (demand[ing.name] or 0) + (ing.amount or 1) * speed / energy
+          end
+        end
+      end
+    end
+  end
+  for k, v in pairs(demand) do demand[k] = r2(v) end
+  return demand, waiting
+end
+
+-- The lane's state from its measured flow (nil: not measured yet; only starved is told).
+function belt_line.lane_state(m, fill, has_items, cap, waiting)
+  if m == nil then
+    if waiting > 0 and fill < belt_line.LOW then return "starved" end
+    return nil
+  end
+  if m.occupancy >= belt_line.FULL then
+    if m.flow_per_s >= belt_line.SATURATED * cap then return "saturated" end
+    return "backed_up"
+  end
+  if waiting > 0 and m.occupancy < belt_line.LOW then return "starved" end
+  if not has_items and m.flow_per_s == 0 then return "empty" end
+  return "flowing"
+end
+
 -- What the line's end touches: the tile in front of a belt that outputs nowhere.
 local function end_of(n, surface, nodes)
   local f = belts.front(n.e)
@@ -124,7 +197,7 @@ local function end_of(n, surface, nodes)
   return {kind = "end", at = pos_of(n.e.position), faces = pos_of(at), what = what}
 end
 
-function belt_line.read(character, start, max, visible)
+function belt_line.read(character, start, max, visible, measure)
   local surface = start.surface
   local force = character.force
   max = math.min(max or belt_line.MAX_BELTS, belt_line.MAX_BELTS)
@@ -211,7 +284,37 @@ function belt_line.read(character, start, max, visible)
     end
   end
   -- inserters
-  for _, i in ipairs(inserters_near(w.nodes, list, surface, force)) do
+  local near = inserters_near(w.nodes, list, surface, force)
+  local pickers = {}
+  for _, i in ipairs(near) do if i.pick then pickers[#pickers + 1] = i end end
+  local demand, waiting = demand_of(pickers)
+  if next(demand) ~= nil then out.demand_per_s = demand end
+  if waiting > 0 then out.consumers_waiting = waiting end
+  -- the measured flow at the probe belt (belt_flow.lua)
+  local probe = nil
+  for _, n in ipairs(list) do
+    if n.e.type == "transport-belt" then probe = n.e break end
+  end
+  local m, ready, why = nil, nil, nil
+  if probe and measure ~= false then m, ready, why = belt_flow.measure(probe) end
+  local cap = belt_line.lane_capacity((probe or start).name)
+  if probe then
+    out.flow = {at = pos_of(probe.position), unit_number = probe.unit_number}
+    if m then out.flow.measured_s = r2(m.ticks / 60)
+    elseif why then out.flow.unknown = why
+    elseif ready then out.flow.measuring = true; out.flow.ready_in_s = ready end
+  end
+  for _, lane in ipairs({"left", "right"}) do
+    local L = out.lanes[lane]
+    L.capacity_per_s = cap
+    local ml = m and m.lanes[lane]
+    if ml then
+      L.flow_per_s, L.occupancy = ml.flow_per_s, ml.occupancy
+      if next(ml.items_per_s) ~= nil then L.flow_items = ml.items_per_s end
+    end
+    L.state = belt_line.lane_state(ml, L.fill, next(L.items) ~= nil, cap, waiting)
+  end
+  for _, i in ipairs(near) do
     if i.drop then
       local dp = try(function() return i.e.drop_position end)
         or {x = 2 * i.drop.e.position.x - i.e.position.x, y = 2 * i.drop.e.position.y - i.e.position.y}
@@ -246,7 +349,6 @@ function belt_line.read(character, start, max, visible)
   if trim(entries) then out.entries_truncated = true end
   if trim(exits) then out.exits_truncated = true end
   out.entries, out.exits = entries, exits
-  out.note = "a read takes no game time: items per lane at the head and the tail, not a flow"
   return out
 end
 
