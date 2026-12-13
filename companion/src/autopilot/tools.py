@@ -5905,6 +5905,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         which lane it fills), splitters with filter / priorities; exits: inserters picking
         from it (their machine and recipe), splitters, the line's end (a machine, a chest, a
         belt beyond, a loader, or open ground). truncated: the walk hit max_belts.
+        junction_risks: where a side-load or an inserter joins a lane, what happens once that
+        lane has a gap: unwanted (items no consumer downstream takes: they stay and block the
+        lane), mixes_with (the lane already carries another item upstream), why.
         Mechanics: a side-load fills only the lane nearest the joining belt, and only where
         that lane has gaps; a belt joining head-on (end to end) or around a curve keeps its
         lanes; an inserter drops onto the far lane and picks from both; a splitter keeps
@@ -6236,7 +6239,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         the plan's belt carries its items in, and your poles count as a power source only
         when their network has power (world_network_unpowered warns otherwise). Then
         no_power names the nearest pole and burner_not_fed the nearest belt of yours carrying
-        a fuel it burns. It reports problems; the design is yours."""
+        a fuel it burns. junction_risk warnings: where a side-load, an inserter's or drill's
+        drop or a splitter input joins a lane, the items it can bring that nothing downstream
+        takes (unwanted) or that mix into a lane carrying another item (mixes_with): a
+        side-load fills only the near lane, and only whenever that lane has a gap, so a
+        perpendicular belt contaminates the line as soon as it gaps. It reports problems; the
+        design is yours."""
         args = {"plan": plan, "plan_name": plan_name, "tiled": tiled, "inputs": inputs,
                 "context": context}
         return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()

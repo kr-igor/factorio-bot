@@ -1113,6 +1113,22 @@ def _fuel(gd, plan, plan_parts, ends, rep, stats, world, inputs, lanes_ok) -> No
                         "fuel_unknown": unknown}
 
 
+def _junctions(gd, plan, plan_parts, world, inputs, rep) -> None:
+    """junction_risk warnings (flow.junction_risks): where a side-load, a drop or a splitter's
+    input joins a lane, what happens once that lane has a gap: an item nothing downstream takes,
+    or a side-load mixing an item into a lane that carries another."""
+    from autopilot.planning import flow
+    try:
+        flow_inputs = _context_inputs(gd, plan_parts, world, inputs) if world.context else inputs
+        risks = flow.junction_risks(gd, plan, flow_inputs, world.raw if world.given else None)
+    except (ValueError, KeyError):
+        return
+    for r in risks:
+        extra = {k: r[k] for k in ("joins_lane", "from", "kind", "items", "unwanted",
+                                   "mixes_with") if k in r}
+        rep.warn("junction_risk", r["part"], r["why"] + ".", **extra)
+
+
 def _context_inputs(gd: GameData, plan_parts: list[dict], world: _World, inputs: Any) -> Any:
     """The plan's inputs plus, for each belt of yours in the world that runs into one of the
     plan's belts, what is on it now (at a nominal 1 item/s: only which items matter here). A
@@ -1179,6 +1195,8 @@ def validate(gd: GameData, plan: dict, world: dict | None = None, inputs: Any = 
     _power(gd, parts, w, rep, stats)
     lanes_ok = not any(f["code"] in ("unknown_entity", "bad_line") for f in rep.errors)
     _fuel(gd, plan, parts, ends, rep, stats, w, inputs, lanes_ok)
+    if lanes_ok:
+        _junctions(gd, plan, parts, w, inputs, rep)
     tiles = {t for p in parts for t in p["tiles"]}
     box = g._rect(list(tiles)) if tiles else None
     names: dict[str, int] = {}

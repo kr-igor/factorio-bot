@@ -419,3 +419,53 @@ def test_a_lane_within_its_capacity_is_not_flagged(gd):
     r = flow.estimate(gd, plan, {"0.5,0.5": {"iron-plate": 15}})
     assert r["belt_lanes_over_capacity"] == 0
     assert all("over_capacity" not in b for b in r["belts"])
+
+
+# ------------------------------------------------------------------ junction risks
+
+def junction_plan(side_item_input, consumer_recipe="iron-gear-wheel", side_lane_items=None):
+    """An iron line east along y 0 (x 0..7) feeding an assembler at the end through an
+    inserter; a belt from the south side-loads at x 3 (onto the right lane)."""
+    ents = [*[E("transport-belt", x + 0.5, 0.5, "east") for x in range(8)],
+            E("transport-belt", 3.5, 2.5, "north"), E("transport-belt", 3.5, 1.5, "north"),
+            E("inserter", 7.5, 1.5, "north"),
+            E("assembling-machine-2", 7.5, 3.5, recipe=consumer_recipe)]
+    inputs = {"0.5,0.5": {"iron-plate": 3, "lane": side_lane_items or "both"},
+              "3.5,2.5": side_item_input}
+    return {"entities": ents}, inputs
+
+
+def risks(gd, plan, inputs):
+    return [r for r in flow.junction_risks(gd, plan, inputs) if r["kind"] == "side_load"]
+
+
+def test_coal_side_loaded_onto_an_iron_line_is_a_junction_risk(gd):
+    plan, inputs = junction_plan({"coal": 2})
+    (r,) = risks(gd, plan, inputs)
+    assert r["at"] == "entities[4]" and r["joins_lane"] == "right" and r["items"] == ["coal"]
+    assert r["unwanted"] == ["coal"] and r["mixes_with"] == ["iron-plate"]
+    assert r["why"].startswith("a side-load from the south fills the right lane whenever it "
+                               "has a gap")
+    assert "take only iron-plate" in r["why"]
+    # plan_check says it as a warning
+    rep = v.validate(gd, plan, inputs=inputs)
+    (w,) = [x for x in rep["warnings"] if x["code"] == "junction_risk"]
+    assert w["ref"] == "entities[4]" and w["unwanted"] == ["coal"] and w["joins_lane"] == "right"
+
+
+def test_a_side_load_of_the_same_item_is_no_risk(gd):
+    plan, inputs = junction_plan({"iron-plate": 2})
+    assert risks(gd, plan, inputs) == []
+
+
+def test_a_side_load_onto_an_empty_lane_the_consumers_take_is_no_risk(gd):
+    # iron on the left lane only: cable onto the empty right lane, and the circuits take both
+    plan, inputs = junction_plan({"copper-cable": 2}, consumer_recipe="electronic-circuit",
+                                 side_lane_items="left")
+    assert risks(gd, plan, inputs) == []
+
+
+def test_a_side_load_mixing_into_a_lane_of_another_wanted_item_is_told(gd):
+    plan, inputs = junction_plan({"copper-cable": 2}, consumer_recipe="electronic-circuit")
+    (r,) = risks(gd, plan, inputs)
+    assert "unwanted" not in r and r["mixes_with"] == ["iron-plate"]

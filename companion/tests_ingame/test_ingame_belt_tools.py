@@ -85,3 +85,18 @@ def test_belt_line_reads_a_far_belt_only_under_a_working_radar(h):
     r = ok(h, "ap_belt_line", {"x": w["position"]["x"], "y": w["position"]["y"]})
     print("remote:", r["line"], r.get("remote"))
     assert r["remote"] == "radar" and r["line"]["belts"] == 10
+
+
+def test_belt_line_names_the_coal_side_load_onto_the_iron_line_as_a_junction_risk(h):
+    sc = ok(h, "dev_scene", {"kind": "contamination_line", "coal": True})
+    wait_ticks(h, "w1", 60 * 15)
+    j = sc["join"]
+    teleport(h, j["position"]["x"], j["position"]["y"] + 6)
+    r = ok(h, "ap_belt_line", {"unit_number": j["unit_number"]})
+    print("junction_risks:", r.get("junction_risks"))
+    risks = [x for x in r.get("junction_risks", []) if x["kind"] == "side_load"]
+    assert len(risks) == 1, r.get("junction_risks")
+    x = risks[0]
+    assert x["at"] == j["position"] and x["from"] == sc["entry"]["position"]
+    assert x["joins_lane"] == "right" and x["unwanted"] == ["coal"], x
+    assert x["mixes_with"] == ["iron-plate"], x

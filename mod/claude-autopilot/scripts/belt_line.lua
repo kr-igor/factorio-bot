@@ -23,10 +23,12 @@
 -- flow_items?, occupancy?, state?}, right = ...}, flow = {at, unit_number, measured_s |
 -- measuring, ready_in_s}, demand_per_s?, consumers_waiting?, head = {left, right}, tail = {left,
 -- right} (the items on the first / last HEAD_TAIL belts of the main thread), entries =
--- [inserter | side_load | splitter], exits = [inserter | side_load_into | splitter | end]}.
+-- [inserter | side_load | splitter], exits = [inserter | side_load_into | splitter | end],
+-- junction_risks? = [{kind, at, joins_lane, from, items, unwanted?, mixes_with?, why}] (below)}.
 
 local belts = require("scripts.belts")
 local belt_flow = require("scripts.belt_flow")
+local contamination = require("scripts.contamination")
 
 local belt_line = {}
 
@@ -175,6 +177,146 @@ function belt_line.lane_state(m, fill, has_items, cap, waiting)
   return "flowing"
 end
 
+-- Junction risks: where something joins the line (a side-load, an inserter's drop), what happens
+-- once the lane it joins has a gap (facts, no advice; belt_line's reply junction_risks):
+--   unwanted    items the source can carry that no consumer downstream of the junction takes
+--               (contamination.accepts: a machine's recipe ingredients and fuel, a lab's
+--               inputs); not told when something downstream takes anything (a chest, a loader,
+--               a belt beyond the line or the walk's cap, a side-load into another line) or
+--               nothing downstream takes items at all
+--   mixes_with  (side-loads) the items the joined lane carries upstream, when the side-load
+--               brings an item it does not
+-- What a side-load can carry: the items now on the joining belt's line (JOIN_WALK belts of it);
+-- an inserter's: the item it holds or its machine makes.
+belt_line.JOIN_WALK = 200
+belt_line.MAX_RISKS = 8
+
+local function compass(from, to)
+  local dx, dy = from.x - to.x, from.y - to.y
+  if math.abs(dx) >= math.abs(dy) then return dx > 0 and "east" or "west" end
+  return dy > 0 and "south" or "north"
+end
+
+local function sorted_keys(t)
+  local out = {}
+  for k in pairs(t) do out[#out + 1] = k end
+  table.sort(out)
+  return out
+end
+
+local function junction_risks(w, near, inserter_entries, visible)
+  local nodes = w.nodes
+  local pick_at = {}
+  for _, i in ipairs(near) do
+    if i.pick then
+      local l = pick_at[i.pick.id]
+      if l == nil then l = {}; pick_at[i.pick.id] = l end
+      l[#l + 1] = i.drop_e
+    end
+  end
+  local dmemo = {}
+  local function down(n)
+    local m = dmemo[n.id]
+    if m == "busy" then return {set = {}, wild = false} end
+    if m then return m end
+    dmemo[n.id] = "busy"
+    local res = {set = {}, wild = n.open or #n.side_out > 0}
+    for _, t in ipairs(pick_at[n.id] or {}) do
+      local acc = contamination.accepts(t)
+      if acc.wild then res.wild = true
+      else for k in pairs(acc.set) do res.set[k] = true end end
+    end
+    for _, o in ipairs(n.outs) do
+      local on = nodes[o.unit_number]
+      if on == nil then res.wild = true
+      else
+        local d = down(on)
+        res.wild = res.wild or d.wild
+        for k in pairs(d.set) do res.set[k] = true end
+      end
+    end
+    dmemo[n.id] = res
+    return res
+  end
+  -- the items on a lane upstream of a node (not on the node itself)
+  local umemo = {}
+  local function up(n, lane)
+    local key = n.id .. lane
+    local m = umemo[key]
+    if m == "busy" then return {} end
+    if m then return m end
+    umemo[key] = "busy"
+    local res = {}
+    for _, i in ipairs(n.ins) do
+      local inode = nodes[i.unit_number]
+      if inode then
+        for k in pairs(belts.lane_items(inode.e)[lane]) do res[k] = true end
+        for k in pairs(up(inode, lane)) do res[k] = true end
+      end
+    end
+    umemo[key] = res
+    return res
+  end
+  local out = {}
+  local function judge(n, lane, items, rec, how, side)
+    local d = down(n)
+    local whys = {}
+    if not d.wild and next(d.set) ~= nil then
+      local bad = {}
+      for k in pairs(items) do if not d.set[k] then bad[k] = true end end
+      if next(bad) ~= nil then
+        rec.unwanted = sorted_keys(bad)
+        whys[#whys + 1] = "consumers downstream take only " ..
+          table.concat(sorted_keys(d.set), ", ") .. ", not " .. table.concat(rec.unwanted, ", ") ..
+          ": it stays on the lane and blocks it"
+      end
+    end
+    if side then
+      local main = up(n, lane)
+      local new = {}
+      for k in pairs(items) do if not main[k] then new[k] = true end end
+      if next(main) ~= nil and next(new) ~= nil then
+        rec.mixes_with = sorted_keys(main)
+        whys[#whys + 1] = "the lane already carries " .. table.concat(rec.mixes_with, ", ") ..
+          " from upstream: " .. table.concat(sorted_keys(new), ", ") .. " mixes in"
+      end
+    end
+    if #whys > 0 and #out < belt_line.MAX_RISKS then
+      rec.why = how .. "; " .. table.concat(whys, "; ")
+      out[#out + 1] = rec
+    end
+  end
+  for _, n in ipairs(w.list) do
+    for _, s in ipairs(n.side_in) do
+      local items = {}
+      local jw = belts.walk(s.from, belt_line.JOIN_WALK, visible)
+      for _, jn in ipairs(jw.list) do
+        local li = belts.lane_items(jn.e)
+        for _, l in ipairs({"left", "right"}) do
+          for k, c in pairs(li[l]) do if c > 0 then items[k] = true end end
+        end
+      end
+      if next(items) ~= nil then
+        judge(n, s.lane, items,
+              {kind = "side_load", at = pos_of(n.e.position), joins_lane = s.lane,
+               from = pos_of(s.from.position), items = sorted_keys(items)},
+              "a side-load from the " .. compass(s.from.position, n.e.position) .. " fills the " ..
+              s.lane .. " lane whenever it has a gap", true)
+      end
+    end
+  end
+  for _, ent in ipairs(inserter_entries) do
+    local n = ent.node
+    if ent.item and n then
+      judge(n, ent.lane, {[ent.item] = true},
+            {kind = "inserter", at = ent.drops_on, joins_lane = ent.lane, from = ent.at,
+             items = {ent.item}},
+            "the inserter drops onto the " .. ent.lane .. " lane whenever it has a gap", false)
+    end
+  end
+  return out
+end
+
 -- What the line's end touches: the tile in front of a belt that outputs nowhere.
 local function end_of(n, surface, nodes)
   local f = belts.front(n.e)
@@ -314,6 +456,7 @@ function belt_line.read(character, start, max, visible, measure)
     end
     L.state = belt_line.lane_state(ml, L.fill, next(L.items) ~= nil, cap, waiting)
   end
+  local ins_entries = {}
   for _, i in ipairs(near) do
     if i.drop then
       local dp = try(function() return i.e.drop_position end)
@@ -335,6 +478,8 @@ function belt_line.read(character, start, max, visible, measure)
         if #prods > 0 then ent.item = prods[1] end
       end
       entries[#entries + 1] = ent
+      ins_entries[#ins_entries + 1] = {node = i.drop, item = ent.item, lane = ent.lane,
+                                       at = ent.at, drops_on = ent.drops_on}
     end
     if i.pick then
       exits[#exits + 1] = {kind = "inserter", at = pos_of(i.e.position), unit_number = i.e.unit_number,
@@ -346,6 +491,8 @@ function belt_line.read(character, start, max, visible, measure)
     while #list2 > belt_line.MAX_LISTED do list2[#list2] = nil end
     return cut
   end
+  local risks = junction_risks(w, near, ins_entries, visible)
+  if #risks > 0 then out.junction_risks = risks end
   if trim(entries) then out.entries_truncated = true end
   if trim(exits) then out.exits_truncated = true end
   out.entries, out.exits = entries, exits

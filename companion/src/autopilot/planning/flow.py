@@ -1553,6 +1553,130 @@ def estimate_tiled(gd: GameData, plan: dict, k: int, dx: int, dy: int, inputs: A
 
 
 # ------------------------------------------------------------------ for the validator
+JOIN_KINDS = {"side": "side-load", "drop": "drop"}
+MAIN_KINDS = ("straight", "turn", "under", "source")
+
+
+def _drains(gd: GameData, G: _Graph) -> dict[int, set[str] | None]:
+    """Per lane: the items something downstream of it takes (None: anything; a belt leaving the
+    plan, a chest, an inserter onto another belt). Lanes are not clogged here."""
+    lanes = [n for n in G.nodes if n.kind == "lane"]
+    accepts: dict[int, set[str] | None] = {}
+    drains: dict[int, set[str] | None] = {id(n): set() for n in lanes}
+    for _ in range(len(lanes) + 2):
+        changed = False
+        for n in lanes:
+            cur = drains[id(n)]
+            if cur is None:
+                continue
+            new: set[str] | None = set(cur)
+            for e in n.outs:
+                d = e.dst
+                if d.kind == "sink":
+                    new = None
+                elif d.kind == "inserter":
+                    if id(d) not in accepts:
+                        accepts[id(d)] = _accepts(gd, d)
+                    a = accepts[id(d)]
+                    new = None if a is None else new | a
+                elif d.kind == "lane":
+                    dd = drains[id(d)]
+                    new = None if dd is None else new | dd
+                if new is None:
+                    break
+            if new != cur:
+                drains[id(n)] = new
+                changed = True
+        if not changed:
+            break
+    return drains
+
+
+def _compass(src: dict, dst: dict) -> str:
+    dx, dy = src["x"] - dst["x"], src["y"] - dst["y"]
+    if abs(dx) >= abs(dy):
+        return "east" if dx > 0 else "west"
+    return "south" if dy > 0 else "north"
+
+
+def junction_risks(gd: GameData, plan: dict, inputs: Any = None, world: dict | None = None
+                   ) -> list[dict]:
+    """Where something joins a lane (a side-load, an inserter's or a drill's drop, a splitter's
+    inputs), what happens once that lane has a gap: {at (the joined belt's ref), part,
+    joins_lane, from (the source's ref), kind, items, unwanted?, mixes_with?, why}. unwanted: items
+    the source can carry that nothing downstream takes (told only when something downstream
+    takes items and nothing takes anything); mixes_with (side-loads and splitters): what the lane
+    carries from upstream, when the source brings an item it does not."""
+    G = _build(gd, plan, inputs, world)
+    for p in G.parts:
+        p["_type"] = gd.entities[p["name"]].type
+    _propagate(gd, G)
+    drains = _drains(gd, G)
+    out: list[dict] = []
+    for n in G.nodes:
+        if n.kind != "lane":
+            continue
+        d = drains[id(n)]
+        straight = [e for e in n.ins if e.kind in MAIN_KINDS]
+        groups: dict[int, list[_Edge]] = {}
+        order: list[int] = []
+        for e in n.ins:
+            if e.kind in JOIN_KINDS:
+                key = id(e.src.part) if e.src.kind == "lane" else id(e.src)
+            elif n.balanced and e.kind == "straight" and \
+                    len({id(x.src.part) for x in straight}) > 1:
+                key = id(e.src.part)
+            else:
+                continue
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(e)
+        for key in order:
+            edges = groups[key]
+            e0 = edges[0]
+            items: set[str] = set()
+            for e in edges:
+                items |= e.items
+            items.discard(UNKNOWN)
+            if not items:
+                continue
+            main: set[str] = set()
+            for e in straight:
+                if key != (id(e.src.part) if e.src.kind == "lane" else id(e.src)):
+                    main |= e.items
+            main.discard(UNKNOWN)
+            src = e0.src.part or {}
+            lane = LANES[n.lane]
+            if e0.kind == "side":
+                kind = "side_load"
+                how = (f"a side-load from the {_compass(src, n.part)} fills the {lane} lane "
+                       "whenever it has a gap")
+            elif e0.kind == "drop":
+                kind = e0.src.kind  # inserter / drill
+                how = f"the {e0.src.name} drops onto the {lane} lane whenever it has a gap"
+            else:
+                kind = "splitter"
+                how = f"the splitter takes this input onto its {lane} lane whenever it has a gap"
+            rec: dict[str, Any] = {"at": n.label, "part": n.part, "joins_lane": lane,
+                                   "from": e0.src.label, "kind": kind, "items": sorted(items)}
+            whys = []
+            if d:  # something downstream takes items, nothing takes anything
+                bad = sorted(items - d)
+                if bad:
+                    rec["unwanted"] = bad
+                    whys.append(f"consumers downstream take only {', '.join(sorted(d))}, not "
+                                f"{', '.join(bad)}: it stays on the lane and blocks it")
+            if kind in ("side_load", "splitter") and main and items - main:
+                rec["mixes_with"] = sorted(main)
+                whys.append(f"the lane already carries {', '.join(sorted(main))} from upstream: "
+                            f"{', '.join(sorted(items - main))} mixes in")
+            if whys:
+                rec["why"] = how + "; " + "; ".join(whys)
+                out.append(rec)
+    return out
+
+
 
 def pickup_items(gd: GameData, plan: dict, inputs: Any = None, world: dict | None = None
                  ) -> dict[str, set[str]]:
