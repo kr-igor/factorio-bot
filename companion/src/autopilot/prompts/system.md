@@ -103,7 +103,8 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
 - `machines_underused`: groups of crafting machines, drills or labs working under 60% of the
   time over 5 to 10 minutes: count, `working_pct`, the main idle state (`output_full`: more is
   made than taken away; `no_ingredients`: inputs arrive slower than used, with the
-  `missing_item`) and places; repeated every 10 minutes.
+  `missing_item`) and places; repeated every 10 minutes. A group of these two unchanged since
+  the last one comes `again`, without places.
 - `outdated_machines`: 4+ machines of a name whose better tier you can craft (`from`, `to`,
   places); every 30 minutes. A better tier is more output per machine and tile: make it in an
   assembler and `upgrade` them.

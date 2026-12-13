@@ -18,7 +18,7 @@ has Settings.delegate_grace_s to reply, then it is killed), when its character d
 and with the run (take back, end, a new planner session).
 
 Result: {status: done|blocked|budget, calls, game_minutes, report (2 KB), built [unit_numbers],
-failures [...], game_events {event: count}}.
+failures [{tool, reason, detail, times? (the same failure in a row)}], game_events {event: count}}.
 
 The same object runs area specialists (areas.py): `start(..., area=..., brief=...)` sets `area`
 for that session (the daemon's starter reads it: the specialist's prompt, tools and notes), its
@@ -288,8 +288,13 @@ class Delegation:
         failed = result.get("failed") if isinstance(result.get("failed"), dict) else None
         if result.get("status") == "error" or failed:
             f = failed or result
-            self.failures.append({"tool": f.get("tool") or name, "reason": f.get("reason"),
-                                  "detail": str(f.get("detail") or "")[:160]})
+            row = {"tool": f.get("tool") or name, "reason": f.get("reason"),
+                   "detail": str(f.get("detail") or "")[:160]}
+            last = self.failures[-1] if self.failures else None
+            if last is not None and {k: last.get(k) for k in row} == row:
+                last["times"] = last.get("times", 1) + 1  # the same failure again: counted
+            else:
+                self.failures.append(row)
             del self.failures[:-FAILURES_KEEP]
         if result.get("reason") == "died":
             self._set_halt("died")

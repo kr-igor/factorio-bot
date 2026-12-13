@@ -228,6 +228,9 @@ async def test_can_place_passes_positions_and_returns_the_verdicts(tools, fake_g
     assert r["status"] == "ok", r
     assert r["placeable"] == [[1.5, 2.5]]
     assert [f["reason"] for f in r["refused"]] == ["collides_with_entity", "uncharted"]
+    assert r["refused"][0] == {"reason": "collides_with_entity", "with": "stone-furnace",
+                               "at": [[3.5, 0.5, 3, 0]]}  # the blocker stands elsewhere
+    assert r["refused"][1] == {"reason": "uncharted", "at": [[40.5, 0.5]]}
     assert r["counts"] == {"ok": 1, "refused": 1, "uncharted": 1}
     assert fake_game.can_place_calls[-1] == {"name": "wooden-chest", "direction": "east",
                                              "positions": [[1.2, 2.7], [3.5, 0.5], [40, 0]]}

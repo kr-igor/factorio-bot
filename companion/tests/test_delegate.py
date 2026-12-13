@@ -134,6 +134,17 @@ def test_a_death_stops_the_executor(game, run):
     assert d.halt_reason == "died" and d._halt.is_set()
 
 
+def test_the_same_failure_in_a_row_is_counted_once(game, run):
+    d = Delegation(timeline=run.timeline, game=game, starter=None)
+    bad = {"status": "error", "reason": "bad_args", "detail": "no belt there"}
+    for _ in range(3):
+        d.after_call("belt_line", dict(bad))
+    d.after_call("map", {"status": "error", "reason": "bad_args", "detail": "other"})
+    assert d.failures == [{"tool": "belt_line", "reason": "bad_args", "detail": "no belt there",
+                           "times": 3},
+                          {"tool": "map", "reason": "bad_args", "detail": "other"}]
+
+
 # ------------------------------------------------------------------ a delegation end to end
 
 

@@ -207,6 +207,34 @@ def remove_area(h, x0, y0):
         h.rcon("dev_remove", {"unit_numbers": gone})
 
 
+async def compact_reads(server, x0, y0):
+    """The reads over the built block, default (summary) and detail: their sizes in bytes, and
+    the summary's shape: positions as [unit_number, x, y], inserters / runs / refusals grouped."""
+    import json
+    size = lambda r: len(json.dumps({k: v for k, v in r.items() if k != "game_events"},  # noqa
+                                    separators=(",", ":")))
+    out = {}
+    reads = [("scan", {"radius": 24}),
+             ("scan_types", {"radius": 24, "types": ["container", "transport-belt"]}),
+             ("area_status", {"x1": x0 - 2, "y1": y0 - 2, "x2": x0 + 34, "y2": y0 + 14}),
+             ("belt_line", {"x": x0 + 10.5, "y": y0 + 4.5})]
+    for key, args in reads:
+        tool = key.split("_types")[0]
+        short = await server.dispatch(tool, args)
+        full = await server.dispatch(tool, {**args, "detail": True})
+        assert short["status"] == full["status"] == "ok", (short, full)
+        out[key] = (size(short), size(full))
+        if tool == "scan":
+            chests = short["entities"]["wooden-chest"]
+            assert chests["count"] >= 3 and len(chests["at"][0]) == 3, chests
+    positions = [[x0 + 0.5 + i, y0 + 6.5] for i in range(0, 30, 2)]
+    r = await server.dispatch("can_place", {"name": "wooden-chest", "positions": positions})
+    assert r["refused"][0]["with"] == "wooden-chest" and len(r["refused"]) == 1, r
+    out["can_place"] = size(r)
+    print("compact sizes (default, detail):", out)
+    return out
+
+
 def test_stored_plan_built_in_three_calls_with_an_interrupt(h, tmp_path):
     import asyncio
     teleport(h, 0, 0)
@@ -305,6 +333,7 @@ def _stored_plan_in_three_calls(h, tmp_path, x0, y0, asyncio):
                                                   for k in ("walked", "ticks", "chunk")}}
         again = await server.dispatch("build_plan", {"plan_name": "test-block", "why": "x"})
         assert again["status"] == "finished" and again["report"]["progress"]["done"] is True
+        measured["compact"] = await compact_reads(server, x0, y0)
         world = await game.tiles(x0 - 2, y0 - 2, x0 + 34, y0 + 14)
         await client.close()
         return world

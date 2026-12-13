@@ -3,11 +3,17 @@
 `apply(name, result, detail, limit)` runs on the result of one of COMPACT_TOOLS after the tool
 ran (and after the snapshot diff, so `since` keeps working on the full result):
 - `slim`: drops empty values (None, "", [], {}) and rounds floats to 2 decimals;
-- one function per tool (`_research`, `_scan`, `_area_status`, `_observe_self`) that shows the
-  summary first and keeps the full lists behind `detail: true` (or `limit` for scan);
+- one function per tool (`_research`, `_scan`, `_area_status`, `_observe_self`, `_belt_line`)
+  that shows the summary first and keeps the full lists behind `detail: true` (or `limit` for
+  scan): positions of the entities a summary names stay, as [unit_number, x, y];
 - `cap`: a hard size cap (CAP_DEFAULT bytes, CAP_DETAIL with `detail`): the longest lists and
   maps are cut from the end and `truncated` says which and how many there were.
 Errors and blocked results are not touched. Nothing here changes what the game was asked.
+
+`events(events, seen)` shortens the game_events every result carries (they are the biggest
+share of all results): the machines_underused / machines_down groups lose their fixed hint
+text, and a group reported unchanged in the previous event of its kind comes `again` without
+its places.
 """
 from __future__ import annotations
 
@@ -22,19 +28,27 @@ SCAN_NEAREST = 3          # nearest entities listed per name (scan `limit`, defa
 SCAN_NAMES = 14           # names listed in a scan's entity groups, most numerous first
 AREA_GROUPS = 6           # problem groups listed by area_status
 AREA_AT = 3               # places per problem group
+AREA_RUNS = 3             # belt runs listed by area_status: backed up or empty only
+SCAN_TYPES_AT = 10        # places per name of a scan with `types` (default)
+BELT_UNITS = 6            # inserters listed per group by belt_line
 QUEUE_LISTED = 5          # crafting_queue entries listed by observe_self
 AVAILABLE_NAMES = 40
 ROUND = 2
 MAP_CUTTABLE = 12         # a map is cut only above this many entries
 _MORE = "true: the full result (up to 8 KB; the default is a short summary under 2 KB)."
 DETAIL_HELP = {
-    "area_status": "true: every problem group with all its places, not the top few.",
-    "scan": "true: every entity name with 5 nearest each, not the most numerous few.",
+    "area_status": "true: every problem group with all its places, not the top few, and the "
+                   "moving belt runs too.",
+    "scan": "true: every entity name with 5 nearest each as {unit_number, position, distance} "
+            "(with types: one row per entity), not the most numerous few as [unit_number, x, y].",
     "research": "true: every available technology with its cost or trigger, not just names.",
     "observe_self": "true: also the reach distances and the whole crafting queue.",
-    "build_plan": _MORE, "wait": _MORE, "walk_to": _MORE, "do": _MORE, "belt_line": _MORE,
+    "build_plan": _MORE, "wait": _MORE, "walk_to": _MORE, "do": _MORE,
+    "belt_line": "true: one row per inserter in entries / exits (default: grouped by machine "
+                 "and recipe) and up to 8 KB.",
 }
-LIMIT_HELP = "Nearest entities listed per name (default 3; with detail 5), 1 to 200."
+LIMIT_HELP = ("Entities listed per name (default 3, with types 10; with detail 5), nearest "
+              "first, 1 to 200.")
 
 
 def _size(v: Any) -> int:
@@ -71,11 +85,32 @@ def _research(r: dict, detail: bool, limit: int | None) -> dict:
     return r
 
 
+def _at(e: dict) -> list:
+    """[unit_number, x, y] of a {unit_number, position} row."""
+    pos = e.get("position") if isinstance(e.get("position"), dict) else {}
+    return [e.get("unit_number"), pos.get("x"), pos.get("y")]
+
+
 def _scan(r: dict, detail: bool, limit: int | None) -> dict:
-    """Entity groups {name: {count, type, nearest}}: the most numerous names first, `limit`
-    nearest per name (default SCAN_NEAREST), at most SCAN_NAMES names (more with detail).
-    Ore patches, trees and rocks stay as the game reports them."""
+    """Entity groups {name: {count, type, at: [[unit_number, x, y], ...] nearest first}}: the
+    most numerous names first, `limit` per name (default SCAN_NEAREST), at most SCAN_NAMES names
+    (with detail: every name, `nearest` rows {unit_number, position, distance}). A scan with
+    `types` (a list of rows) is grouped the same way, SCAN_TYPES_AT per name; with detail it
+    stays one row per entity. Ore patches, trees and rocks stay as the game reports them."""
     ents = r.get("entities")
+    if isinstance(ents, list) and not detail:
+        per = limit if limit is not None else SCAN_TYPES_AT
+        groups: dict[str, dict] = {}
+        for e in ents:
+            if not isinstance(e, dict):
+                continue
+            g = groups.setdefault(e.get("name", "?"), {"count": 0, "type": e.get("type"),
+                                                       "at": []})
+            g["count"] += 1
+            if len(g["at"]) < per:
+                g["at"].append(_at(e))
+        r["entities"] = groups
+        return r
     if isinstance(ents, dict):
         per = limit if limit is not None else (5 if detail else SCAN_NEAREST)
         names = sorted(ents, key=lambda n: -(ents[n].get("count", 0) if isinstance(ents[n], dict)
@@ -85,7 +120,12 @@ def _scan(r: dict, detail: bool, limit: int | None) -> dict:
         for n in keep:
             g = ents[n]
             if isinstance(g, dict) and isinstance(g.get("nearest"), list):
-                g = {**g, "nearest": g["nearest"][:per]}
+                rows = g["nearest"][:per]
+                g = {k: v for k, v in g.items() if k != "nearest"}
+                if detail:
+                    g["nearest"] = rows
+                else:
+                    g["at"] = [_at(e) for e in rows if isinstance(e, dict)]
             out[n] = g
         if len(keep) < len(names):
             r["names_not_listed"] = len(names) - len(keep)
@@ -99,7 +139,8 @@ def _scan(r: dict, detail: bool, limit: int | None) -> dict:
 
 def _area_status(r: dict, detail: bool, limit: int | None) -> dict:
     """Totals per machine type and state stay whole; problem groups are the top few with a few
-    places each (all of them with detail)."""
+    places each (all of them with detail); belt runs: the backed-up and empty ones, at most
+    AREA_RUNS (with detail the moving ones too)."""
     problems = r.get("problems")
     if isinstance(problems, list) and not detail:
         total_groups = len(problems)
@@ -108,6 +149,45 @@ def _area_status(r: dict, detail: bool, limit: int | None) -> dict:
         if total_groups > AREA_GROUPS:
             r["problem_groups_total"] = total_groups
         r.pop("problems_listed", None)
+    runs = r.get("runs")
+    if isinstance(runs, list) and not detail:  # moving runs are counted in `belts`
+        stuck = [x for x in runs if isinstance(x, dict) and x.get("state") != "moving"]
+        r["runs"] = stuck[:AREA_RUNS]
+        r.pop("runs_listed", None)
+    return r
+
+
+def _belt_side(rows: list, key: str) -> list:
+    """entries / exits: the inserters grouped by the machine they serve and its recipe (and
+    the item and lane they drop), {kind: inserters, count, machine, recipe, item?, lane?, at:
+    [[unit_number, x, y], ...] (at most BELT_UNITS)}; side-loads, splitters and ends stay."""
+    out: list = []
+    groups: dict[tuple, dict] = {}
+    for e in rows:
+        if not (isinstance(e, dict) and e.get("kind") == "inserter"):
+            out.append(e)
+            continue
+        m = e.get(key) if isinstance(e.get(key), dict) else {}
+        k = (m.get("name"), m.get("recipe"), e.get("item"), e.get("lane"))
+        g = groups.get(k)
+        if g is None:
+            g = groups[k] = {"kind": "inserters", "count": 0, "machine": m.get("name"),
+                             "recipe": m.get("recipe"), "item": e.get("item"),
+                             "lane": e.get("lane"), "at": []}
+            out.append(g)
+        g["count"] += 1
+        if len(g["at"]) < BELT_UNITS:
+            at = e.get("at") if isinstance(e.get("at"), dict) else {}
+            g["at"].append([e.get("unit_number"), at.get("x"), at.get("y")])
+    return out
+
+
+def _belt_line(r: dict, detail: bool, limit: int | None) -> dict:
+    """The inserters along the line grouped (see _belt_side); with detail one row each."""
+    if not detail:
+        for side, key in (("entries", "from"), ("exits", "to")):
+            if isinstance(r.get(side), list):
+                r[side] = _belt_side(r[side], key)
     return r
 
 
@@ -124,7 +204,40 @@ def _observe_self(r: dict, detail: bool, limit: int | None) -> dict:
 
 
 _SUMMARIES = {"research": _research, "scan": _scan, "area_status": _area_status,
-              "observe_self": _observe_self}
+              "observe_self": _observe_self, "belt_line": _belt_line}
+
+
+# ------------------------------------------------------------------ game events
+
+GROUPED_EVENTS = ("machines_underused", "machines_down")
+_GROUP_SAME = ("name", "reason", "idle_state", "recipe", "resource", "count")
+
+
+def events(ev: dict, seen: dict) -> dict:
+    """game_events, shorter: machines_underused / machines_down lose sweep_s, window_minutes
+    and each group's hint (the prompt explains the idle states); a group with the same name,
+    state, recipe and count as in the previous event of its kind (`seen`, the caller's memory)
+    keeps its figures but not its places (`again: true`)."""
+    for e in ev.get("events") or []:
+        if not isinstance(e, dict) or e.get("event") not in GROUPED_EVENTS:
+            continue
+        e.pop("sweep_s", None)
+        e.pop("window_minutes", None)
+        before = seen.get(e["event"], set())
+        now = set()
+        groups = e.get("groups")
+        for i, g in enumerate(groups if isinstance(groups, list) else []):
+            if not isinstance(g, dict):
+                continue
+            g.pop("hint", None)
+            key = json.dumps([g.get(k) for k in _GROUP_SAME])
+            now.add(key)
+            if key in before:
+                groups[i] = {**{k: v for k, v in g.items()
+                                if k not in ("places", "example")},
+                             "again": True}
+        seen[e["event"]] = now
+    return slim(ev)
 
 
 # ------------------------------------------------------------------ the size cap

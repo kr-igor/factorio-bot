@@ -151,10 +151,14 @@ async def test_scan_bad_types(tools, fake_game, types):
 async def test_scan_types_reach_the_game(tools, fake_game):
     r = await tools.call("scan", {"radius": 20, "types": ["container", "tree"]})
     assert r["status"] == "ok" and r["types"] == ["container", "tree"]
-    assert [e["name"] for e in r["entities"]] == ["wooden-chest"]
+    assert list(r["entities"]) == ["wooden-chest"]  # grouped by name (a list with detail)
+    assert r["entities"]["wooden-chest"]["count"] == 1
+    assert len(r["entities"]["wooden-chest"]["at"][0]) == 3  # [unit_number, x, y]
     assert r["trees"]["count"] == 1 and "rocks" not in r and "resources" not in r
     assert '"types": ["container", "tree"]' in fake_game.received[-1] or \
         '"types":["container","tree"]' in fake_game.received[-1]
+    d = await tools.call("scan", {"radius": 20, "types": ["container"], "detail": True})
+    assert [e["name"] for e in d["entities"]] == ["wooden-chest"]
 
 
 async def test_scan_patches_trees_and_counts(tools, fake_game):
@@ -645,7 +649,8 @@ async def test_build_plan_finishes_lists_normalised_and_recorded(tools, fake_gam
     assert [(b["index"], b["name"]) for b in rep["built"]] == [(1, "burner-mining-drill"),
                                                                 (2, "stone-furnace")]
     assert rep["built_count"] == 2 and rep["remaining_count"] == 0
-    assert not {"remaining", "walks", "lines", "order"} & set(rep)
+    assert not {"remaining", "walks", "lines", "order", "path", "have"} & set(rep)
+    assert not any(e.get("event") in ("started", "finished") for e in r.get("events") or [])
     assert fake_game.acts == [("build_plan", {"entities": BLOCK})]
     assert fake_game.inventory["burner-mining-drill"] == fake_game.inventory["stone-furnace"] == 0
     e = _tool_calls(run)[-1]
@@ -1275,7 +1280,7 @@ async def test_observations_are_recorded_with_null_why(tools, fake_game, run):
     me = await tools.call("observe_self")
     assert me["status"] == "ok" and me["position"] == {"x": 0.0, "y": 0.0}
     found = await tools.call("scan", {"radius": 8})
-    assert [e["unit_number"] for g in found["entities"].values() for e in g["nearest"]] == [103]
+    assert [e[0] for g in found["entities"].values() for e in g["at"]] == [103]
     assert found["trees"] == {"count": 1, "nearest": [
         {"name": "tree-01", "position": {"x": 6, "y": 2}, "distance": 6.3}]}
     assert found["rocks"]["count"] == 0
@@ -1585,6 +1590,7 @@ async def test_mine_area_clears_trees_and_rocks_in_the_area(tools, fake_game, ru
     assert rep["mined"] == {"trees": 1, "rocks": 1} and rep["gained"] == {"wood": 4, "stone": 4}
     assert rep["unreached"] == [] and rep["remaining"]["nearest"] == []
     assert fake_game.acts == [("mine_area", {"x1": -12, "y1": 0, "x2": 8, "y2": 6})]
+    assert not any(e.get("event") in ("started", "path_found") for e in r.get("events") or [])
     assert _tool_calls(run)[-1]["why"] == "clear the build site"
 
 
