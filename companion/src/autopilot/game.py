@@ -234,6 +234,13 @@ class GameClient:
         """{items?, fluids?, seconds?}: per-minute flows and totals for the run's force."""
         return await self._call(protocol.PRODUCTION, args)
 
+    async def spm(self, args: dict | None = None) -> dict:
+        """{seconds?}: full science sets consumed per minute, per pack, the limiting pack, labs."""
+        reply = await self._call(protocol.SPM, args or {})
+        if reply.get("packs") == []:
+            reply["packs"] = {}
+        return reply
+
     async def area_status(self, area: dict) -> dict:
         """{x1, y1, x2, y2}: the force's buildings there as alt-mode shows them."""
         reply = _lists(await self._call(protocol.AREA_STATUS, area), "problems", "runs")

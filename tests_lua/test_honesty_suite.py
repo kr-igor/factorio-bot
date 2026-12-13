@@ -880,7 +880,7 @@ def test_design_facts_reveal_nothing_about_uncharted_land_and_change_nothing(rt)
 # ====================================================================== RCON only
 
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
-               "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_research", "ap_scan",
+               "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_spm", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains",
                "ap_enemies", "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",
                "ap_goal", "ap_model", "ap_models", "ap_usage", "ap_world_context", "ap_can_place", "ap_ore_tiles",

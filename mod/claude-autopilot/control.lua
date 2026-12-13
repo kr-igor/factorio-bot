@@ -22,6 +22,7 @@ local combat = require("scripts.combat")
 combat.set_push(events.push)
 local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
+local spm = require("scripts.spm")
 local belts = require("scripts.belts")
 local belt_line = require("scripts.belt_line")
 
@@ -93,6 +94,13 @@ gui.set_rate_reader(function(item)
   end)
   if not ok or type(per_min) ~= "number" then return nil end
   return per_min / 60
+end)
+-- The window's SPM text (display only): the last game minute, no lab scan.
+gui.set_spm_reader(function()
+  local _, character = runner.resolve()
+  if character == nil or not character.valid then return nil end
+  local ok, r = pcall(spm.read, character.force, 60, character.surface, false)
+  return ok and r or nil
 end)
 runner.set_on_end(function()
   panel.command_ended()
@@ -429,6 +437,19 @@ bridge.register("ap_research", function(args)
   local out, why = observe.research(force, name)
   if out == nil then bridge.fail("bad_args", why) end
   return out
+end)
+
+-- {seconds? 60..600, default 300}: science per minute (scripts/spm.lua): full sets consumed by labs
+-- per minute (the lowest consumption among the current research's packs), per-pack made and
+-- consumed, which pack limits it, and the labs.
+bridge.register("ap_spm", function(args)
+  local seconds = args.seconds
+  if seconds == nil then seconds = spm.DEFAULT_SECONDS end
+  if type(seconds) ~= "number" or seconds < spm.MIN_SECONDS or seconds > spm.MAX_SECONDS then
+    bridge.fail("bad_args", "seconds must be between " .. spm.MIN_SECONDS .. " and " .. spm.MAX_SECONDS)
+  end
+  local character = observed_character()
+  return spm.read(character.force, seconds, character.surface, true)
 end)
 
 -- {unit_number} or {x, y, name}: one entity in detail (observe.entity), as a player hovering over

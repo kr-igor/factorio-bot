@@ -123,6 +123,10 @@ function gui.set_command_running(fn) command_running = fn end
 local read_rate = function() return nil end
 function gui.set_rate_reader(fn) read_rate = fn end
 
+-- function() -> spm.read's table for the run's force (last game minute), or nil (set by control.lua)
+local read_spm = function() return nil end
+function gui.set_spm_reader(fn) read_spm = fn end
+
 ------------------------------------------------------------------------------ per-player state
 
 -- storage.gui[player_index] = {minimised = bool, objective_open = bool, note_open = bool,
@@ -189,6 +193,20 @@ function gui.model(p, player_index)
     m.thinking = lines.thinking
   end
   m.model = panel.model_line(not idle)
+  if not idle then
+    -- "SPM n (limited by x)" rides on the existing model line (no new element)
+    local text = panel.spm_text(read_spm)
+    if text then
+      local tip = "SPM: full science sets the labs consumed per minute (the lowest consumption "
+                  .. "among the current research's packs), last game minute."
+      if m.model then
+        m.model.caption = m.model.caption .. " · " .. text
+        m.model.tooltip = m.model.tooltip .. " " .. tip
+      else
+        m.model = {caption = text, tooltip = tip}
+      end
+    end
+  end
   m.usage = panel.usage_line(not idle)
   m.choice = gui.choice_model(p, r, idle)
   m.progress = gui.progress()

@@ -22,7 +22,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "landing_pad_requests", "platform_build", "rocket_silos", "platforms",
              "landing_pad", "surfaces",
              "set_research", "wait", "trains", "rail_line",
-             "entity", "data", "production",
+             "entity", "data", "production", "spm",
              "area_status", "power", "pollution", "finished", "map", "can_place",
              "supply", "bottlenecks", "efficiency", "network", "circuit", "wire", "set_circuit",
              "set_combinator",
@@ -1302,7 +1302,7 @@ async def test_notes_round_trip(tools, run):
 VALID = {
     "observe_self": {}, "scan": {"radius": 10}, "research": {},
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
-    "production": {"items": ["iron-plate"]},
+    "production": {"items": ["iron-plate"]}, "spm": {},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
     "trains": {}, "enemies": {"radius": 40}, "rocket_silos": {}, "platforms": {}, "landing_pad": {}, "surfaces": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},

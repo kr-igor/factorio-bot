@@ -40,7 +40,22 @@ def main(argv: list[str] | None = None) -> int:
                           help="the same in game minutes (3600 ticks each)")
     p_usage = sub.add_parser("usage", help="print a run's token usage and approximate price")
     p_usage.add_argument("run_dir", help="the run directory (or its name under the runs dir)")
+    p_spm = sub.add_parser("spm", help="print a run's SPM timeline and when 60/300/600 SPM was reached")
+    p_spm.add_argument("run_dir", help="the run directory (or its name under the runs dir)")
     args = parser.parse_args(argv)
+    if args.command == "spm":
+        from pathlib import Path
+
+        from autopilot import spm as spm_mod
+        path = Path(args.run_dir)
+        if not path.is_dir():
+            path = Settings.from_env().runs_dir / args.run_dir
+        try:
+            print(spm_mod.report(path))
+        except FileNotFoundError as e:
+            print(e, file=sys.stderr)
+            return 1
+        return 0
     if args.command == "usage":
         from pathlib import Path
 

@@ -83,7 +83,8 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol, usage as usage_mod
+from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol, spm as spm_mod
+from autopilot import usage as usage_mod
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -214,6 +215,7 @@ class ActiveRun:
     usage: usage_mod.UsageTracker | None = None  # the run's token accounting (usage.json)
     usage_sent_at: float | None = None  # monotonic: last ap_usage
     usage_recorded_at: float | None = None  # monotonic: last timeline `usage`
+    spm_recorded_at: float | None = None  # monotonic: last timeline `spm`
 
     def reset_context(self) -> None:
         self.context, self.handoff_noticed = 0, False
@@ -367,6 +369,7 @@ class Daemon:
             self._unreachable = False
         await self._perf_due(a)
         await self._usage_due(a)
+        await self._spm_due(a)
         await self._send_models(reply)
         self._player_notes(a, reply)
         if self._pending_end and not await self._retry_pending_end(reply):
@@ -445,6 +448,26 @@ class Daemon:
             await self.game.usage(a.usage.window_payload())
         except (GameError, RconUnavailable) as e:
             log.debug("ap_usage failed: %s", e)
+
+    async def _spm_due(self, a: ActiveRun | None) -> None:
+        """While a run is live: a timeline `spm` entry every SPM_RECORD_S of wall time (the first
+        a full period after the session starts): full sets per minute, per pack, the limiting
+        pack (spm.py). Never fails the poll."""
+        if a is None or a.suspended:
+            return
+        now = time.monotonic()
+        if a.spm_recorded_at is None:
+            a.spm_recorded_at = now
+            return
+        if now - a.spm_recorded_at < spm_mod.SPM_RECORD_S:
+            return
+        a.spm_recorded_at = now
+        try:
+            reply = await self.game.spm({})
+        except (GameError, RconUnavailable) as e:
+            log.debug("ap_spm failed: %s", e)
+            return
+        a.run.timeline.record("spm", **spm_mod.entry_fields(reply))
 
     async def _usage_due(self, a: ActiveRun | None) -> None:
         """While a run is live: ap_usage every USAGE_SEND_S of wall time (the first poll after
