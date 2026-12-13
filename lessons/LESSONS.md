@@ -86,6 +86,11 @@ evidence, never about one map. The newest 8 KB are sent.
   the work of several. A change of layout, such as electric furnaces (no fuel lane) or foundries
   (fluids instead of ore belts), is a new build, not a swap: build the new smelting block or a
   second base beside the old one, move the consumers over, then remove the old.
+- **Move to a new tier as soon as it is researched.** When a better inserter, belt,
+  assembler or furnace is researched, add an assembler making it to your mall right away, use
+  only that tier in new builds from then on, and upgrade the existing ones block by block with
+  `upgrade` (or delegate it), starting with the busiest lines. Basic inserters and yellow belts
+  are a starting tier, not a default.
 - **Automate before you feed by hand twice.** Carrying items into a machine or chest is a
   stopgap for one emergency, not a supply. The second time a building needs a hand delivery,
   give it a real feed instead: a belt or a branch of one, an inserter from a neighbour, a
