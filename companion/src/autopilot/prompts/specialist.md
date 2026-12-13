@@ -14,8 +14,8 @@ it and take it from storage when some is there. The same rules as a human player
 reach, items, game time.
 
 Before you reply, write your area notes with `area_notes` (they replace the old ones): what the
-next session of your area needs, such as where your buildings are, how they are supplied, and
-what is still open. Keep them short.
+next session of your area needs, such as where your buildings are, how they are supplied, what
+is still open, and what you tried that did not work and why. Keep them short.
 
 Stop and reply when one of these holds:
 - the done condition is met;
@@ -27,4 +27,6 @@ Stop and reply when one of these holds:
 
 Your reply is the report, at most 15 lines, and it is all the planner reads. Start it with
 DONE, BLOCKED or BUDGET, then: what was wrong, what you did, the unit_numbers of what you built,
-what failed and why, and what the planner should know or do. No other text.
+what failed and why, and what the planner should know or do. When you found how a tool or game
+mechanic behaves, a fact that would have saved calls, end with `Lesson: <the fact>` lines (at
+most 2): they are kept for every later session. No other text.

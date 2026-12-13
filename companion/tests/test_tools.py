@@ -1942,3 +1942,21 @@ async def test_no_retry_when_the_walk_fails(tools, fake_game, run):
     r = await tools.call("place", {"item": "stone-furnace", "x": 30, "y": 4, "why": "w"})
     assert [k for k, _ in fake_game.acts][-2:] == ["place", "walk_to"]
     assert r["reason"] == "out_of_reach" and r["walk_into_reach"]["reason"] == "no_path"
+
+
+async def test_a_repeated_failure_is_said_in_the_result(tools, fake_game):
+    for _ in range(2):
+        r = await tools.call("scan", {"radius": 5, "types": ["a b"]})
+        assert "repeated" not in r
+    r = await tools.call("scan", {"radius": 5, "types": ["a b"]})
+    assert r["reason"] == "bad_args" and r["repeated"].startswith("3rd time")
+
+
+async def test_the_planner_gets_a_retrospective_every_150_calls(tools, fake_game, monkeypatch):
+    from autopilot import mistakes
+    monkeypatch.setattr(mistakes, "RETRO_EVERY", 3)
+    r1 = await tools.call("observe_self", {})
+    r2 = await tools.call("observe_self", {})
+    r3 = await tools.call("observe_self", {})
+    assert "retrospective" not in r1 and "retrospective" not in r2
+    assert r3["retrospective"]["calls"] == 2 and "lesson" in r3["retrospective"]["ask"]

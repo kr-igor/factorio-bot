@@ -83,7 +83,7 @@ from typing import Any
 
 import uvicorn
 
-from autopilot import delegate, judge, launcher, lessons, longrun, perf, protocol, spm as spm_mod
+from autopilot import delegate, judge, launcher, lessons, longrun, mistakes, perf, protocol, spm as spm_mod
 from autopilot import usage as usage_mod
 from autopilot.config import Settings
 from autopilot.game import GameClient
@@ -751,7 +751,8 @@ class Daemon:
                                         resume_session, resume_text,
                                         lessons.prompt_section(
                                             s.lessons_file or lessons.repo_file(),
-                                            run.adjustments_path),
+                                            run.adjustments_path)
+                                        + mistakes.prompt_section(run.timeline.path),
                                         first_text=first_text)
             a.claude = await launcher.ClaudeProcess.start(
                 argv, launcher.claude_env(s), cwd, run.dir / TRANSCRIPT_FILE,
@@ -840,7 +841,8 @@ class Daemon:
             argv = launcher.claude_argv(
                 es, config_path, prompt_path, run.objective, None, None,
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
-                                       run.adjustments_path), first_text=brief)
+                                       run.adjustments_path)
+                + mistakes.prompt_section(run.timeline.path), first_text=brief)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent
             session.process = await launcher.ClaudeProcess.start(

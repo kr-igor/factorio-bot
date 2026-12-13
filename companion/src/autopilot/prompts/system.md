@@ -379,7 +379,9 @@ session has.
   are a record to re-check against the game and your current tools, not facts.
 - **`lesson` records a game or tool mechanic you found, with its evidence, in this game's
   adjustments; they are read back to you at every session start, together with the player's rules
-  for every game.** The state of this game goes in the notebook.
+  for every game.** The state of this game goes in the notebook. A result's `repeated` says a
+  call failed the same way again; `retrospective` (every 150 calls) gives the figures of your
+  last calls: answer its question with `lesson` and change how you work.
 - **After a context compaction or a restart:** `notes_read` first, then observe, then go on.
 - **There is no effort budget.** Objectives are meant to take many hours and many sessions; the
   size of the remaining work is never a reason to stop: only the caps (wall time, calls, game

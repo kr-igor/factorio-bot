@@ -16,4 +16,6 @@ Stop and reply when one of these holds:
 
 Your reply is the report, at most 15 lines, and it is all the planner reads. Start it with DONE,
 BLOCKED or BUDGET, then: what was done, the unit_numbers of what you built, what failed and why
-(the tool's reason and detail), and what is left. No other text.
+(the tool's reason and detail), and what is left. When you found how a tool or game mechanic
+behaves, a fact that would have saved calls, end with `Lesson: <the fact>` lines (at most 2):
+they are kept for every later session. No other text.

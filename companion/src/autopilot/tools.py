@@ -30,6 +30,7 @@ which the daemon's poll sends as ap_poll's thinking_s at most once per THINKING_
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
@@ -45,7 +46,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -805,6 +806,7 @@ class FactorioServer(MCPServer):
                                          watch.ended(area, status, report) if area else None)
             if settings.specialists:
                 delegation.verify = self._verify
+            delegation.on_lesson = self._report_lesson
         if role == "specialist":
             self._handlers["area_notes"] = self._area_notes
         if role in ("executor", "specialist"):
@@ -815,6 +817,7 @@ class FactorioServer(MCPServer):
                 del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
         self._snapshots = shaping.SnapshotStore()
+        self._repeats = mistakes.Repeats()
         self._attacks = attacks.AttackLog()
         self._drops = drops.DropWatch()
         self._rebuild = rebuild.RebuildLog()
@@ -988,6 +991,17 @@ class FactorioServer(MCPServer):
             woke = await self._wake_specialist(time.monotonic() - t0)
             if woke is not None:
                 result["specialist"] = woke
+        repeated = self._repeats.note(name, result)
+        if repeated:
+            result["repeated"] = repeated
+        if self.role == "planner":
+            self._retro_calls = getattr(self, "_retro_calls", 0) + 1
+            if self._retro_calls % mistakes.RETRO_EVERY == 0:
+                with contextlib.suppress(Exception):
+                    retro = mistakes.retrospective(self.run_record.timeline.path,
+                                                   mistakes.RETRO_EVERY - 1)
+                    if retro:
+                        result["retrospective"] = retro
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
         size = len(dumps(result))
@@ -4219,6 +4233,17 @@ class FactorioServer(MCPServer):
             out["warning"] = (f"the notebook is {size} bytes; it is read in every session, so "
                               f"keep it under {NOTES_WARN_BYTES}: summarise, drop history")
         return out
+
+    def _report_lesson(self, text: str, who: str, quote: str) -> None:
+        """A `Lesson:` line of a delegated session's report, saved as a lesson (mistakes.py)."""
+        try:
+            entry = lessons.append(self.run_record.adjustments_path, text[:lessons.TEXT_MAX],
+                                   {"tool": who, "result_quote": quote[:lessons.QUOTE_MAX] or "-"},
+                                   source="claude")
+        except lessons.LessonError:
+            return  # a duplicate, or too many: nothing to add
+        self.run_record.timeline.record("lesson", lesson_kind=entry["kind"],
+                                        **{k: v for k, v in entry.items() if k != "kind"})
 
     async def _lesson(self, args: dict) -> dict:
         try:

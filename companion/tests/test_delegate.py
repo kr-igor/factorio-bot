@@ -2,6 +2,7 @@
 restricted session, its report, the call budget, yield and continue, take back, the launched
 players and the timeline's `agent` mark. Fake claude and fake game; no real player runs."""
 import asyncio
+import json
 import os
 import sys
 
@@ -320,3 +321,16 @@ async def test_a_low_budget_is_raised_to_the_minimum(daemon, fake_game, fake_cla
     r = delegate_result(fake_claude)
     assert r["status"] == "done" and r["calls"] == 5
     assert r["max_calls"] == 25 and r["max_calls_asked"] == 3
+
+
+async def test_a_reports_lesson_lines_are_kept_for_later_sessions(daemon, fake_game, fake_claude,
+                                                                  split):
+    fake_claude.set(steps=[DELEGATE], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "observe_self"}],
+                             result="DONE built it\nLesson: inserters drop on the far lane")
+    run = await play(daemon, fake_game, split)
+    lines = [json.loads(x) for x in run.adjustments_path.read_text().splitlines()]
+    assert [e["text"] for e in lines] == ["inserters drop on the far lane"]
+    assert lines[0]["evidence"]["tool"] == "executor report"
+    assert lines[0]["evidence"]["result_quote"] == "DONE built it"
+

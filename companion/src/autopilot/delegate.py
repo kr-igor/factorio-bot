@@ -35,6 +35,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from autopilot import mistakes
 from autopilot.game import error_result
 
 log = logging.getLogger(__name__)
@@ -181,6 +182,8 @@ class Delegation:
         self.on_end: Callable[[str | None, str, str], None] | None = None
         # A specialist's DONE checked against the game (tools.py `_verify`): a disagreement, or None
         self.verify: Callable[[str], Awaitable[str | None]] | None = None
+        # (text, who, quote): a report's `Lesson:` line to keep (tools.py: lessons.append)
+        self.on_lesson: Callable[[str, str, str], None] | None = None
         self.watch: Any = None  # the planner's areas.AreaWatch, when alerts wake specialists
 
     @property
@@ -361,6 +364,11 @@ class Delegation:
                                          ok=False, detail=disagree)
                     watch_status = "unverified"
                     report = f"DONE said, but {disagree}. {report or ''}"
+        if self.on_lesson is not None:  # `Lesson:` lines: kept for every later session
+            first = (report or "").strip().splitlines()[0] if (report or "").strip() else ""
+            for text in mistakes.report_lessons(report):
+                with contextlib.suppress(Exception):
+                    self.on_lesson(text, f"{self.area or 'executor'} report", first)
         if self.on_end is not None:
             self.on_end(self.area, watch_status, report or "")
         return result
