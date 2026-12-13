@@ -20,7 +20,7 @@ from typing import Any
 # factory, the notebook). localplayer's AUTOPILOT_LOCAL_TOOLS=core offers the same set.
 CORE_TOOLS = (
     "observe_self", "where", "scan", "map", "goal", "data", "research", "set_research",
-    "production", "supply", "bottlenecks", "power", "area_status", "entity", "can_place",
+    "production", "spm", "supply", "bottlenecks", "power", "area_status", "entity", "can_place",
     "finished", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
     "build_plan", "insert", "take", "configure", "pickup", "pickup_many", "upgrade", "service", "wait",
     "continue_command", "cancel", "calc_rates", "plan_check", "plan_save", "plan_show",

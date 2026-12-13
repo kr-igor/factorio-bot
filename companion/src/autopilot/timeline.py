@@ -39,7 +39,7 @@ KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
          "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
-         "wiki", "usage", "delegation")
+         "wiki", "usage", "delegation", "spm")
 
 
 def utc_now_iso() -> str:

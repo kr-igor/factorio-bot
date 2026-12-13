@@ -44,7 +44,7 @@ EXECUTOR_TOOLS = (
     "set_circuit", "set_combinator", "configure", "wait", "continue_command", "cancel",
     "set_train_stop", "set_schedule", "place_ghost", "deconstruct_mark", "cancel_mark",
     "cancel_ghosts",
-    "observe_self", "scan", "entity", "circuit", "area_status", "production", "efficiency",
+    "observe_self", "scan", "entity", "circuit", "area_status", "production", "spm", "efficiency",
     "supply", "bottlenecks", "power", "can_place", "finished", "belt_line", "route", "where",
     "map", "data", "research", "pollution", "network", "trains", "surfaces", "notes_read",
     "plan_show", "plan_list", "tool_help")

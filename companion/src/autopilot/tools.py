@@ -83,7 +83,7 @@ DO_TOOLS = DO_ACTIONS + DO_READS
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
 DO_STOP_ON = ("failure", "never")
-OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production",
+OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production", "spm",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
@@ -717,7 +717,7 @@ class FactorioServer(MCPServer):
             "platform_build": self._platform_build,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
-            "entity": self._entity, "data": self._data, "production": self._production,
+            "entity": self._entity, "data": self._data, "production": self._production, "spm": self._spm,
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "supply": self._supply, "bottlenecks": self._bottlenecks,
@@ -2018,6 +2018,15 @@ class FactorioServer(MCPServer):
             game_args["seconds"] = sec
         game_args.update(_surface_arg(args))
         return self._ok(await self.game.production(game_args))
+
+    async def _spm(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "seconds"):
+            sec = args["seconds"]
+            if not _is_int(sec) or not 60 <= sec <= 600:
+                raise ArgError("bad_args", f"seconds must be 60 to 600, got {sec!r}")
+            game_args["seconds"] = sec
+        return self._ok(await self.game.spm(game_args))
 
     async def _area_status(self, args: dict) -> dict:
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
@@ -5127,6 +5136,19 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("production", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def spm(
+        seconds: Annotated[int | None, Field(
+            description="The window, 60 to 600 (60 or less reads the last minute, more the last "
+                        "10 minutes); default 300.")] = None,
+    ) -> str:
+        """Science per minute (SPM): full sets consumed by labs per minute, which is the lowest
+        consumption among the packs the current research needs (making one pack in excess does
+        not raise it). Returns full_set, limited_by (the pack that limits it), per-pack
+        made_per_min / consumed_per_min, and the labs (count, working, missing_packs); full_set
+        0 with a reason when no research runs. No game time passes."""
+        args = {} if seconds is None else {"seconds": seconds}
+        return dumps(await server.dispatch("spm", args))
+
     async def area_status(
         x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
         y1: Annotated[float, Field(description="Its top edge.")],
@@ -5976,7 +5998,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    return [observe_self, surfaces, scan, research, entity, data, production, area_status, power,
+    return [observe_self, surfaces, scan, research, entity, data, production, spm, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,

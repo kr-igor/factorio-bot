@@ -1091,6 +1091,16 @@ class FakeGame:
             raise _BadArgs(f"unknown {kind} {name}")
         return {"name": name, "kind": kind, **d, "tick": self.tick}
 
+    spm_reply: dict = {"full_set": 0, "window_s": 600, "packs": {}, "reason": "no research is running"}
+
+    def _cmd_spm(self, args: dict) -> dict:
+        """ap_spm: `spm_reply` (a test sets it), the mod's shape."""
+        self._require_run()
+        sec = args.get("seconds", 300)
+        if not _num(sec) or not 60 <= sec <= 600:
+            raise _BadArgs("seconds must be between 60 and 600")
+        return {**self.spm_reply, "tick": self.tick}
+
     def _cmd_production(self, args: dict) -> dict:
         """ap_production: per-minute flows from `production` ({name: (produced, consumed) in
         the window}); per minute = count / window minutes."""

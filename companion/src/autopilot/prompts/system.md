@@ -391,6 +391,7 @@ and `finished` again 10 game minutes later. Hand-crafted items don't count, and 
 somewhere to go (labs or chests) or the machines stop. For anything else that should keep
 producing, check `production` a game minute or more after it starts. A `wait` on `ticks` alone
 runs at most 1 game minute.
+`spm` reads science per minute: full sets the labs consumed, the lowest per-pack rate of the current research, and which pack limits it.
 
 Only when that confirms it, reply with `OBJECTIVE COMPLETE` and a one-line summary, and stop
 calling tools.

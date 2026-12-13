@@ -399,6 +399,27 @@ function panel.measured_rate(target, read)
   return r.per_s
 end
 
+-- The SPM text for the model line ("SPM 12 (limited by red science)"), or nil when it cannot be
+-- read or no research needs packs. `read()` -> spm.read's table or nil; asked at most once per
+-- RATE_EVERY ticks (display only).
+function panel.spm_text(read)
+  local d = data()
+  local block = math.floor(game.tick / panel.RATE_EVERY)
+  local s = d.spm
+  if s == nil or math.floor(s.tick / panel.RATE_EVERY) ~= block then
+    local r = read()
+    local text = nil
+    if r ~= nil and r.limited_by ~= nil then
+      local n = r.full_set < 10 and string.format("%.1f", r.full_set)
+                or string.format("%d", math.floor(r.full_set + 0.5))
+      text = "SPM " .. n .. " (limited by " .. panel.item_label(r.limited_by):lower() .. ")"
+    end
+    s = {tick = game.tick, text = text}
+    d.spm = s
+  end
+  return s.text
+end
+
 local function fmt(x)
   if x >= 100 then return string.format("%d", math.floor(x + 0.5)) end
   local s = string.format("%.1f", x)
