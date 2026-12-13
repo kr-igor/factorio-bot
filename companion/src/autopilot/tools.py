@@ -60,8 +60,8 @@ log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
-                "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
-                "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
+                "pickup", "pickup_many", "upgrade", "insert", "take", "service", "equip",
+                "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
@@ -180,6 +180,7 @@ MAX_CAN_PLACE = 200  # can_place: positions per call (the mod's cap)
 CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
+MAX_UPGRADE_SIDE = 64  # upgrade: the area, tiles per side (the mod's cap)
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
 MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
@@ -692,7 +693,7 @@ class FactorioServer(MCPServer):
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
             "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
-            "pickup_many": self._pickup_many, "craft": self._craft,
+            "pickup_many": self._pickup_many, "upgrade": self._upgrade, "craft": self._craft,
             "craft_cancel": self._craft_cancel,
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
@@ -1041,6 +1042,36 @@ class FactorioServer(MCPServer):
             _lists(report, "unreached")
             if isinstance(report.get("remaining"), dict):
                 _lists(report["remaining"], "nearest")
+        return result
+
+    async def _upgrade(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_UPGRADE_SIDE or \
+                area["y2"] - area["y1"] > MAX_UPGRADE_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_UPGRADE_SIDE} tiles per side: "
+                           "split it")
+        game_args: dict[str, Any] = dict(area)
+        for k in ("from", "to"):
+            v = args.get(k)
+            if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
+                raise ArgError("bad_args", f"{k} must be an entity name like \"inserter\" "
+                               f"(lowercase, dashes), got {v!r}")
+            game_args[k] = v
+        if _given(args, "max"):
+            n = args["max"]
+            if not _is_int(n) or n < 1:
+                raise ArgError("bad_args", f"max must be a positive integer, got {n!r}")
+            game_args["max"] = n
+        result = self._action_result(await self.game.run_command(
+            protocol.UPGRADE, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "skipped")
+            if report.get("needed_items") == []:
+                report["needed_items"] = {}
         return result
 
     async def _pickup_many(self, args: dict) -> dict:
@@ -4227,6 +4258,28 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("pickup_many", {"unit_numbers": unit_numbers,
                                                            "why": why}))
 
+    async def upgrade(
+        x1: Coord, y1: Coord, x2: Coord, y2: Coord,
+        from_: Annotated[str, Field(alias="from", description="Entity to replace, e.g. inserter.")],
+        to: Annotated[str, Field(description="Better tier of the same fast-replace group, e.g. "
+                                             "fast-inserter; you must hold its items.")],
+        why: Why,
+        max: Annotated[int | None, Field(description="At most this many (default all).")] = None,
+    ) -> str:
+        """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`, nearest
+        first, walking as needed: each is a place over it (same position and direction, settings
+        kept, the old item comes back to your inventory). from and to must be a fast-replace pair
+        (inserter -> fast-inserter, transport-belt -> fast-transport-belt, assembling-machine-1 ->
+        2, stone-furnace -> steel-furnace) and `to` researched; undergrounds are refused (use
+        place). A building that fails is skipped and listed; 5 failures in a row stop it. Stops
+        when your `to` items run out: blocked no_item, report.needed_items. Report: replaced,
+        remaining_in_area, skipped [{unit_number, reason}], walked_tiles. Long jobs yield:
+        continue_command goes on, cancel stops."""
+        args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "from": from_, "to": to, "why": why,
+                "max": max}
+        return dumps(await server.dispatch("upgrade", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
     async def craft(
         recipe: Annotated[str, Field(description="Recipe name, e.g. iron-gear-wheel, "
                                                  "stone-furnace, burner-mining-drill.")],
@@ -5929,7 +5982,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
-            pickup, pickup_many,
+            pickup, pickup_many, upgrade,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             wire, set_circuit, set_combinator, circuit,

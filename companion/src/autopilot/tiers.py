@@ -22,7 +22,7 @@ CORE_TOOLS = (
     "observe_self", "where", "scan", "map", "goal", "data", "research", "set_research",
     "production", "supply", "bottlenecks", "power", "area_status", "entity", "can_place",
     "finished", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
-    "build_plan", "insert", "take", "configure", "pickup", "pickup_many", "service", "wait",
+    "build_plan", "insert", "take", "configure", "pickup", "pickup_many", "upgrade", "service", "wait",
     "continue_command", "cancel", "calc_rates", "plan_check", "plan_save", "plan_show",
     "plan_list", "route", "do", "belt_line", "delegate", "notes_read", "notes_write", "decide", "lesson")
 ALWAYS_LISTED = ("tool_help",)

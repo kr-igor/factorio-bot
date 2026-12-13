@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 # lessons, plans and scripts that are written, and the space and combat strategy tools.
 EXECUTOR_TOOLS = (
     "do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
-    "build_plan", "pickup", "pickup_many", "insert", "take", "service", "equip", "unequip",
+    "build_plan", "pickup", "pickup_many", "upgrade", "insert", "take", "service", "equip", "unequip",
     "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules", "wire",
     "set_circuit", "set_combinator", "configure", "wait", "continue_command", "cancel",
     "set_train_stop", "set_schedule", "place_ghost", "deconstruct_mark", "cancel_mark",
