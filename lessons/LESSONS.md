@@ -109,3 +109,7 @@ evidence, never about one map. The newest 8 KB are sent.
   Walking already takes a short way beside a belt rather than along it; leave room beside long
   belt lines and don't stand on a belt to work. Belt-immunity equipment in your armor removes
   the problem.
+- When `delegate` is in your tools, delegate any job of about 5 or more routine actions whose
+  design is already settled: building a plan you've decided, laying a belt or pole line,
+  fetching or carrying items, refueling, clearing an area. Give the exact positions, items and
+  a "done when". Keep design, research, notes and goals yourself, and single quick actions.
