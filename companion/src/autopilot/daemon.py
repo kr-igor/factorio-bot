@@ -625,7 +625,9 @@ class Daemon:
         pause = self.settings.pause_while_thinking
         ex = rs.executor_settings()
         prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause,
-                                               split=ex is not None)
+                                               split=ex is not None,
+                                               specialists=tuple(rs.specialists),
+                                               specialist_auto=rs.specialist_auto)
         model, kind = rs.player_model()
         ex_model, ex_kind = ex.player_model() if ex is not None else (None, None)
         meta = {"model": model, "player": kind, "effort": rs.effort,
@@ -669,7 +671,9 @@ class Daemon:
         exec_settings = s.executor_settings()
         prompt = launcher.render_system_prompt(run.objective,
                                                pause_while_thinking=run_pauses(run),
-                                               split=exec_settings is not None)
+                                               split=exec_settings is not None,
+                                               specialists=tuple(s.specialists),
+                                               specialist_auto=s.specialist_auto)
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
         prompt_path.write_text(prompt, encoding="utf-8")
         cwd = work_dir(s, run)
@@ -695,12 +699,14 @@ class Daemon:
         if a.delegation is not None:  # a new planner session: no executor outlives its caller
             await a.delegation.abort("stopped")
         a.delegation = None
-        if exec_settings is not None:
+        if exec_settings is not None or s.specialists:
+            spec_settings = s.specialist_settings() if s.specialists else None
             a.delegation = delegate.Delegation(
                 timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
                 grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
-                starter=lambda d, brief: self._start_executor(a, exec_settings, tools_game, d,
-                                                              brief))
+                executor=exec_settings is not None,
+                starter=lambda d, brief: self._start_executor(
+                    a, spec_settings if d.area else exec_settings, tools_game, d, brief))
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
                               context_notice=lambda: self._context_notice(a),
@@ -762,8 +768,10 @@ class Daemon:
         executor tools on the planner's game client, run and guard; its tool calls marked
         `agent: executor`), its own prompt, a fresh process of the executor's player kind."""
         run = a.run
+        agent = f"specialist:{d.area}" if d.area else "executor"
+        tag = f"specialist-{d.area}" if d.area else "executor"  # file names
         ex_run = copy.copy(run)
-        ex_run.timeline = run.timeline.tagged(agent="executor")
+        ex_run.timeline = run.timeline.tagged(agent=agent)
         model, kind = es.player_model()
         session = delegate.ExecutorSession(process=None, stop=None,  # type: ignore[arg-type]
                                            model=model, player=kind)
@@ -785,10 +793,11 @@ class Daemon:
             return None
 
         server = build_server(game, ex_run, es, guard=a.guard, gate=gate, context_notice=notice,
-                              role="executor", delegation=d)
+                              role="specialist" if d.area else "executor", delegation=d,
+                              area=d.area)
         http = McpHttpServer(server)
 
-        tracker = a.usage.fork("executor", model) if a.usage is not None else None
+        tracker = a.usage.fork(agent, model) if a.usage is not None else None
         if tracker is not None:
             tracker.begin_process()
 
@@ -812,13 +821,14 @@ class Daemon:
 
         await http.start()
         try:
-            config_path = run.dir / EXECUTOR_MCP_FILE
+            config_path = run.dir / EXECUTOR_MCP_FILE.replace("executor", tag)
             config_path.write_text(json.dumps(launcher.mcp_config(http.url), indent=2) + "\n",
                                    encoding="utf-8")
-            prompt_path = run.dir / EXECUTOR_PROMPT_FILE
-            prompt_path.write_text(launcher.render_executor_prompt(run_pauses(run)),
-                                   encoding="utf-8")
-            cwd = work_dir(es, run).with_name(run.dir_name + "-executor")
+            prompt_path = run.dir / EXECUTOR_PROMPT_FILE.replace("executor", tag)
+            prompt_path.write_text(
+                launcher.render_specialist_prompt(d.area, run_pauses(run)) if d.area
+                else launcher.render_executor_prompt(run_pauses(run)), encoding="utf-8")
+            cwd = work_dir(es, run).with_name(run.dir_name + "-" + tag)
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
             found = launcher.instruction_files(cwd, es.claude_config_dir)
             if found:
@@ -828,15 +838,16 @@ class Daemon:
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
                                        run.adjustments_path), first_text=brief)
             env = launcher.claude_env(es)
-            env["AUTOPILOT_AGENT"] = "executor"
+            env["AUTOPILOT_AGENT"] = agent
             session.process = await launcher.ClaudeProcess.start(
-                argv, env, cwd, run.dir / EXECUTOR_TRANSCRIPT_FILE,
-                stderr_path=run.dir / EXECUTOR_STDERR_FILE, on_event=on_event)
+                argv, env, cwd, run.dir / EXECUTOR_TRANSCRIPT_FILE.replace("executor", tag),
+                stderr_path=run.dir / EXECUTOR_STDERR_FILE.replace("executor", tag),
+                on_event=on_event)
         except BaseException:
             await http.stop()
             raise
         session.stop = http.stop
-        log.info("run %s: executor %s (%s) started", run.dir_name, model, kind)
+        log.info("run %s: %s %s (%s) started", run.dir_name, agent, model, kind)
         return session
 
     def _on_claude_event(self, a: ActiveRun, event: dict) -> None:
@@ -931,7 +942,8 @@ class Daemon:
         key = "split" if split else "plain"
         if key not in self._tool_defs:
             game = GameClient(self.rcon)
-            d = delegate.Delegation(timeline=None, game=game, starter=None) if split else None  # type: ignore[arg-type]
+            d = delegate.Delegation(timeline=None, game=game, starter=None, executor=split) \
+                if split or self.settings.specialists else None  # type: ignore[arg-type]
             server = build_server(game, None, self.settings, delegation=d)  # type: ignore[arg-type]
             self._tool_defs[key] = launcher.tool_definitions(await server.list_tools())
         return self._tool_defs[key]

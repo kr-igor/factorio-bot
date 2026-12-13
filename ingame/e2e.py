@@ -86,6 +86,11 @@ E2E_DIR = BASE_DIR / "e2e"
 CHOP_OBJECTIVE = "Walk to the nearest tree and chop it down"
 IRON_OBJECTIVE = ("Automate iron plate smelting with burner drills: at least 2 burner drills on "
                   "iron ore feeding stone furnaces, all fuelled, producing iron plates.")
+AREAS_OBJECTIVE = ("Research automation and then logistics with the lab next to you. Then "
+                   "reply OBJECTIVE COMPLETE.")
+AREAS_BOILER_COAL = 20  # the boiler runs dry a few game minutes in: power_short mid-run
+AREAS_KIT = {"coal": 100, "wood": 10, "burner-inserter": 2, "wooden-chest": 2,
+             "automation-science-pack": 20}
 # Freeplay's starting kit (2.x freeplay `created_items`), given to the test character.
 FREEPLAY_KIT = {"iron-plate": 8, "wood": 1, "pistol": 1, "firearm-magazine": 10,
                 "burner-mining-drill": 1, "stone-furnace": 1}
@@ -253,6 +258,20 @@ def setup_iron(h: Harness) -> dict:
     return {"start": h.rcon("dev_state", {})["position"], "inventory": given.get("inventory")}
 
 
+def setup_areas(h: Harness) -> dict:
+    """Area specialists (areas.py) on a real model: dev_scene power (an infinity pipe feeding a
+    boiler with AREAS_BOILER_COAL coal, a steam engine, two poles, three gear assemblers), a lab on the same
+    network with no research set, and the character beside it with coal, burner inserters,
+    chests and red science. The boiler runs dry a few game minutes in: power_short wakes the
+    power specialist."""
+    h.rcon("dev_give", {"items": {**FREEPLAY_KIT, **AREAS_KIT}, "clear": True})
+    sc_ = h.rcon("dev_scene", {"kind": "power", "coal": AREAS_BOILER_COAL})
+    x1, y1 = sc_["area"]["x1"], sc_["area"]["y1"]
+    lab = h.rcon("dev_place", {"name": "lab", "positions": [{"x": x1 + 14.5, "y": y1 + 20.5}]})
+    at = h.rcon("dev_teleport", {"x": x1 + 6.5, "y": y1 + 24.5})["position"]
+    return {"scene": sc_, "lab": (lab.get("unit_numbers") or [None])[0], "start": at}
+
+
 def fake_claude_bin() -> str:
     wrapper = E2E_DIR / "fake-claude.sh"
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLAUDE}" "$@"\n')
@@ -326,6 +345,11 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             objective = CHOP_OBJECTIVE
             summary["setup"] = setup_chop(h) if fresh else None
             claude_bin = None  # the real `claude`
+        elif scenario == "areas":
+            objective = AREAS_OBJECTIVE
+            summary["setup"] = setup_areas(h) if fresh else None
+            extra_env.setdefault("AUTOPILOT_SPECIALISTS", "all")
+            claude_bin = None
         elif scenario == "iron":
             objective = IRON_OBJECTIVE
             summary["setup"] = setup_iron(h) if fresh else None
@@ -519,6 +543,34 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                 "two_fuelled_drill_furnace_pairs_on_iron": iron.get("pairs", 0) >= 2,
                 "iron_plates_produced_last_minute": (iron.get("iron_plates_per_min_1m") or 0) > 0,
                 "objective_complete_claimed": bool(end_entry.get("objective_complete")),
+                "not_capped": capped is None,
+            })
+        elif scenario == "areas":
+            ends = [e for e in entries if e.get("kind") == "delegation"
+                    and e.get("stage") == "end"]
+            alerts = [e for e in entries if e.get("kind") == "specialist_alert"]
+            boiler = ((summary.get("setup") or {}).get("scene") or {}).get("boiler") or {}
+            fuel = h.rcon("dev_insert", {"unit_number": boiler.get("unit_number"),
+                                         "items": {}}) if boiler else {}
+            summary.update(
+                calls_by_tool=by_tool, blocked=blocked,
+                specialist_sessions=[{k: e.get(k) for k in ("area", "status", "halt", "calls",
+                                                           "game_minutes", "model", "usage")}
+                                     for e in ends],
+                specialist_alerts=[{"area": e.get("area"),
+                                    "event": (e.get("alert") or {}).get("event")}
+                                   for e in alerts],
+                calls_by_agent={a: sum(1 for c in calls if c.get("agent") == a)
+                                for a in sorted({str(c.get("agent")) for c in calls
+                                                 if c.get("agent")})},
+                boiler_end=fuel, research_end=h.rcon("ap_research", {}),
+                area_notes={p.stem: p.read_text()[:400] for p in
+                            sorted((run_dir.parent / "lineages" / str(setup.get("lineage_id"))
+                                    / "areas").glob("*.md"))})
+            checks.update({
+                "power_alert_woke_the_specialist": any(a.get("area") == "power" for a in alerts),
+                "a_specialist_finished": any(e.get("status") == "done" for e in ends),
+                "boiler_fuelled_at_end": ((fuel.get("contents") or {}).get("coal") or 0) > 0,
                 "not_capped": capped is None,
             })
         elif scenario == "chop":
@@ -759,7 +811,7 @@ def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenario", choices=["chop", "take_back", "iron", *sc.SCIENCE,
+    ap.add_argument("scenario", choices=["chop", "take_back", "iron", "areas", *sc.SCIENCE,
                                          "script_copy"])
     ap.add_argument("--max-wall-s", type=float, default=None,
                     help="the run's wall-time cap (companion), all sessions together "

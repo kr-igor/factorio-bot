@@ -280,7 +280,9 @@ def report(run_dir: Path) -> str:
                 _tok(t["out"]), usd, _dur(dur), str(calls))
 
     for sid, rec in recs:
-        name = ("[exec] " if rec.get("agent") == "executor" else "") + sid[:12]
+        ag = rec.get("agent") or ""
+        name = ("[exec] " if ag == "executor" else f"[{ag.split(':', 1)[-1]}] "
+                if ag.startswith("specialist:") else "") + sid[:12]
         rows.append(row(name, rec.get("model"), [rec], rec["last_at"] - rec["first_at"],
                         rec["tool_calls"]))
     entries: list[dict] = []
@@ -304,6 +306,11 @@ def report(run_dir: Path) -> str:
         rows.append(row("executor", None, ex_recs,
                         sum(r["last_at"] - r["first_at"] for r in ex_recs),
                         sum(r["tool_calls"] for r in ex_recs)))
+    for area in sorted({r["agent"] for r in all_recs
+                        if str(r.get("agent") or "").startswith("specialist:")}):
+        sp = [r for r in all_recs if r.get("agent") == area]
+        rows.append(row(area, None, sp, sum(r["last_at"] - r["first_at"] for r in sp),
+                        sum(r["tool_calls"] for r in sp)))
     rows.append(row("TOTAL", None, all_recs,
                     wall or sum(r["last_at"] - r["first_at"] for r in all_recs),
                     calls or sum(r["tool_calls"] for r in all_recs)))

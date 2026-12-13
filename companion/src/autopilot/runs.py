@@ -125,6 +125,25 @@ class Run:
         lid = self.lineage_id
         return None if lid is None else self.dir.parent / LINEAGES_DIR / lid
 
+    def area_notes_path(self, area: str) -> Path:
+        """An area specialist's notes (areas.py): `areas/<area>.md` beside the notebook."""
+        return self.notes_path.parent / "areas" / f"{area}.md"
+
+    def area_notes_read(self, area: str) -> str:
+        try:
+            return self.area_notes_path(area).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+
+    def area_notes_write(self, area: str, text: str) -> None:
+        """Replace an area's notes (atomically) and record them on the timeline."""
+        path = self.area_notes_path(area)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+        self.timeline.record("area_notes", area=area, text=text)
+
     @property
     def notes_path(self) -> Path:
         """The game lineage's notebook (see the module docstring)."""

@@ -19,6 +19,11 @@ and with the run (take back, end, a new planner session).
 
 Result: {status: done|blocked|budget, calls, game_minutes, report (2 KB), built [unit_numbers],
 failures [...], game_events {event: count}}.
+
+The same object runs area specialists (areas.py): `start(..., area=..., brief=...)` sets `area`
+for that session (the daemon's starter reads it: the specialist's prompt, tools and notes), its
+timeline entries and result carry `area`, and `on_end(area)` is called when it ends. One session
+at a time either way: there is one character.
 """
 from __future__ import annotations
 
@@ -59,6 +64,8 @@ REPORT_CHARS = 2000
 BUILT_KEEP = 200
 FAILURES_KEEP = 5
 BUILD_TOOLS = ("place", "place_line", "build_plan", "place_ghost")
+FREE_TOOLS = ("area_notes",)  # not counted against the budget, allowed past it
+LOW_CALLS = 3  # budget_low's notice on the last calls
 
 
 @dataclass
@@ -142,13 +149,15 @@ class Delegation:
 
     def __init__(self, *, timeline, game,
                  starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
-                 yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS):
+                 yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS,
+                 executor: bool = True):
         self.timeline = timeline
         self.game = game
         self.starter = starter
         self.yield_s = yield_s
         self.grace_s = grace_s
         self.min_calls = min_calls
+        self.executor = executor  # the planner has `delegate` (a different executor model)
         self.session: ExecutorSession | None = None
         self._task: asyncio.Task | None = None
         self._halt = asyncio.Event()
@@ -161,6 +170,9 @@ class Delegation:
         self.recent: list[dict] = []
         self.tick0: int | None = None
         self.n = 0
+        self.area: str | None = None  # the running session's area; None: an executor
+        self.on_end: Callable[[str | None], None] | None = None
+        self.watch: Any = None  # the planner's areas.AreaWatch, when alerts wake specialists
 
     @property
     def busy(self) -> bool:
@@ -169,35 +181,47 @@ class Delegation:
 
     # ------------------------------------------------------------ the planner's side
 
-    async def start(self, task: str, done_when: str, max_calls: int, notes: str | None) -> dict:
+    async def start(self, task: str, done_when: str, max_calls: int, notes: str | None, *,
+                    area: str | None = None, brief: str | None = None,
+                    wait_s: float | None = None) -> dict:
         self.n += 1
+        self.area = area
         self.max_calls, self.calls = max_calls, 0
         self.built, self.failures, self.events, self.recent = [], [], Counter(), []
         self.halt_reason = None
         self._halt = asyncio.Event()
         self.tick0 = self.game.last_tick
         self.timeline.record("delegation", stage="start", n=self.n, task=task,
-                             done_when=done_when, max_calls=max_calls, notes=notes)
+                             done_when=done_when, max_calls=max_calls, notes=notes,
+                             **({"area": area} if area else {}))
         try:
-            self.session = await self.starter(self, brief_text(task, done_when, max_calls, notes))
+            self.session = await self.starter(
+                self, brief if brief is not None else brief_text(task, done_when, max_calls, notes))
         except Exception as e:  # noqa: BLE001 - the planner gets a report, the run goes on
             log.exception("could not start the executor")
             self.timeline.record("delegation", stage="end", n=self.n, status="failed",
-                                 error=f"{type(e).__name__}: {e}")
+                                 error=f"{type(e).__name__}: {e}",
+                                 **({"area": area} if area else {}))
+            if self.on_end is not None:
+                self.on_end(area)
             return error_result("executor_failed", f"{type(e).__name__}: {e}")
         self._task = asyncio.create_task(self._supervise())
-        return await self.wait_more()
+        return await self.wait_more(wait_s)
 
-    async def wait_more(self) -> dict:
-        """Wait for the executor up to yield_s; its result, or `yielded` with progress."""
+    async def wait_more(self, wait_s: float | None = None) -> dict:
+        """Wait for the executor up to yield_s (or wait_s); its result, or `yielded` with
+        progress."""
         task = self._task
         if task is None:
             return error_result("no_delegation", "no delegation is running")
-        await asyncio.wait({task}, timeout=self.yield_s)
+        timeout = self.yield_s if wait_s is None else wait_s
+        if timeout > 0:
+            await asyncio.wait({task}, timeout=timeout)
         if not task.done():
-            return {"status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
+            out = {"area": self.area} if self.area else {}
+            return {**out, "status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
                     "game_minutes": self._minutes(), "last": self.recent[-3:],
-                    "next": "continue_command keeps waiting for the executor; cancel stops it"}
+                    "next": f"continue_command keeps waiting for the {self.who}; cancel stops it"}
         self._task = None
         return task.result()
 
@@ -212,12 +236,27 @@ class Delegation:
             await task
         self._task = None
 
+    @property
+    def who(self) -> str:
+        return f"{self.area} specialist" if self.area else "executor"
+
     # ------------------------------------------------------------ the executor's hooks
 
-    def budget_message(self) -> str | None:
+    def budget_message(self, tool: str | None = None) -> str | None:
+        if tool in FREE_TOOLS:
+            return None
         if self.calls >= self.max_calls:
             return (f"the call budget of {self.max_calls} is used: reply with your report now "
                     "(start it with BUDGET)")
+        return None
+
+    def budget_low(self) -> str | None:
+        """A notice on the last few calls of the budget (an area specialist's notes come
+        first)."""
+        left = self.max_calls - self.calls
+        if 0 < left <= LOW_CALLS:
+            notes = " write your area_notes (allowed past the budget) and" if self.area else ""
+            return f"{left} call(s) of your budget left:{notes} finish or reply with your report"
         return None
 
     def on_events(self, events: Any) -> None:
@@ -226,7 +265,7 @@ class Delegation:
                 self.events[e["event"]] += 1
 
     def after_call(self, name: str, result: dict) -> None:
-        if result.get("reason") == "delegation_budget":
+        if result.get("reason") == "delegation_budget" or name in FREE_TOOLS:
             return
         self.calls += 1
         for n in _built(name, result):
@@ -293,7 +332,8 @@ class Delegation:
         elif status == "blocked" and info.code != 0 and not report:
             self.failures.append({"tool": "-", "reason": "executor_exit",
                                   "detail": f"the executor exited with code {info.code}"})
-        result = {"status": status, "calls": self.calls, "game_minutes": self._minutes(),
+        result = {**({"area": self.area} if self.area else {}),
+                  "status": status, "calls": self.calls, "game_minutes": self._minutes(),
                   "report": report or "(no report)", "built": self.built,
                   "failures": self.failures[-FAILURES_KEEP:]}
         if self.events:
@@ -301,5 +341,7 @@ class Delegation:
         self.timeline.record("delegation", stage="end", n=self.n, status=status,
                              halt=reason, calls=self.calls, game_minutes=self._minutes(),
                              model=s.model, player=s.player, usage=s.usage,
-                             exit_code=info.code)
+                             exit_code=info.code, **({"area": self.area} if self.area else {}))
+        if self.on_end is not None:
+            self.on_end(self.area)
         return result

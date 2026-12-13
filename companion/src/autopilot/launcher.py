@@ -102,14 +102,44 @@ DELEGATE_PARAGRAPH = (
     "works. Design, research, notes and goals stay with you.")
 
 
+# Added to the planner's prompt when the run has area specialists (areas.py).
+SPECIALISTS_PARAGRAPH = (
+    "Areas of the factory have their own specialists: {areas}. Each owns its area, may design "
+    "within it, keeps its own area notes, and starts with only that context. Hand an area's "
+    "problems and goals to its specialist with `specialist` (an area, a task, a done "
+    "condition) instead of working them yourself, for example: fuelling boilers or adding "
+    "generation (power), choosing research and keeping labs fed (research), turrets and ammo "
+    "(defence), an existing line short of an ingredient (supply). You keep the factory's "
+    "design, the production lines, the objective and the notebook. {auto}Read its report; "
+    "give the next task or take over only if it reports BLOCKED.")
+SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low or attacked, "
+                    "an item short) wake its specialist by themselves after your next call; "
+                    "its report comes as `specialist` in that call's result. ")
+
+
 def render_system_prompt(objective: str, pause_while_thinking: bool = False,
-                         split: bool = False) -> str:
+                         split: bool = False, specialists: tuple = (),
+                         specialist_auto: bool = True) -> str:
     # replace, not format: the objective and the prompt may contain braces (pacing first: the
     # objective is the player's text and is not looked into).
     pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
     text = (system_prompt_template().replace("{pacing}", pacing)
             .replace("{objective}", objective.strip()))
-    return text + f"\n\n**Delegation.** {DELEGATE_PARAGRAPH}\n" if split else text
+    if split:
+        text += f"\n\n**Delegation.** {DELEGATE_PARAGRAPH}\n"
+    if specialists:
+        para = SPECIALISTS_PARAGRAPH.replace("{areas}", ", ".join(specialists)).replace(
+            "{auto}", SPECIALISTS_AUTO if specialist_auto else "")
+        text += f"\n\n**Specialists.** {para}\n"
+    return text
+
+
+def render_specialist_prompt(area: str, pause_while_thinking: bool = False) -> str:
+    from autopilot import areas
+    pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
+    return ((resources.files("autopilot") / "prompts" / "specialist.md")
+            .read_text(encoding="utf-8").replace("{pacing}", pacing)
+            .replace("{area}", area).replace("{guide}", areas.GUIDES[area]))
 
 
 def render_executor_prompt(pause_while_thinking: bool = False) -> str:

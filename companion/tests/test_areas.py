@@ -1,0 +1,209 @@
+"""Area specialists (areas.py): settings, tool lists, the `specialist` tool, area notes, and
+alerts that wake a specialist after the planner's call. Fake claude and fake game."""
+import pytest
+
+from autopilot import areas, launcher
+from autopilot.config import Settings
+from autopilot.delegate import EXECUTOR_TOOLS, Delegation
+from autopilot.runs import Run
+from autopilot.tools import build_server
+from test_delegate import OBJ, DONE, play, planner_results
+from test_fake_claude_judges import kinds
+
+
+@pytest.fixture
+def spec(dsettings):
+    dsettings.specialists = areas.AREAS
+    dsettings.specialist_model_id = "claude-haiku-5-5"
+    dsettings.specialist_player = "claude"
+    dsettings.delegate_grace_s = 1.0
+    return dsettings
+
+
+POWER = {"event": "power_short", "network": 3, "satisfaction": 0.4, "demand_w": 900000,
+         "production_max_w": 360000, "minutes": 1, "position": {"x": 5, "y": 5}}
+
+
+# ------------------------------------------------------------------ settings and watch
+
+
+def test_parse_areas():
+    assert areas.parse_areas(None) == () and areas.parse_areas("off") == ()
+    assert areas.parse_areas("all") == areas.AREAS
+    assert areas.parse_areas("power, defense,power") == ("power", "defence")
+    with pytest.raises(ValueError):
+        areas.parse_areas("logistics")
+
+
+def test_env_settings():
+    s = Settings.from_env({"AUTOPILOT_SPECIALISTS": "power,research",
+                           "AUTOPILOT_SPECIALIST": "claude:claude-haiku-5-5",
+                           "AUTOPILOT_SPECIALIST_AUTO": "0",
+                           "AUTOPILOT_SPECIALIST_COOLDOWN_S": "30"})
+    assert s.specialists == ("power", "research") and not s.specialist_auto
+    assert s.specialist_cooldown_s == 30
+    sp = s.specialist_settings()
+    assert sp.claude_model == "claude-haiku-5-5" and sp.executor_settings() is None
+    plain = Settings.from_env({})
+    assert plain.specialists == () and plain.specialist_settings().claude_model == plain.claude_model
+    ex = Settings.from_env({"AUTOPILOT_EXECUTOR": "claude-haiku-5-5"})
+    assert ex.specialist_settings().claude_model == "claude-haiku-5-5"  # the executor's model
+
+
+def test_watch_cooldown_and_take():
+    now = [1000.0]
+    w = areas.AreaWatch(("power", "research"), cooldown_s=60, clock=lambda: now[0])
+    w.add({"events": [{"event": "built"}, POWER, {"event": "research_finished"}]})
+    assert w.due() == "power" and w.take("power") == POWER
+    assert w.due() == "research"
+    w.ended("research")
+    assert w.due() is None
+    w.add({"events": [{"event": "research_finished"}]})
+    assert w.due() is None  # cooling down
+    now[0] += 61
+    assert w.due() == "research"
+
+
+def test_alert_text_is_short():
+    t = areas.alert_text({"event": "attacked", "junk": "x" * 2000})
+    assert t.startswith("Alert from the game: attacked") and len(t) < 600
+
+
+# ------------------------------------------------------------------ tools and prompt
+
+
+async def names(server):
+    return {t.name for t in await server.list_tools()}
+
+
+async def test_tool_lists(game, run, spec):
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    planner = await names(build_server(game, run, spec, delegation=d))
+    assert "specialist" in planner and "delegate" not in planner and "area_notes" not in planner
+    power = await names(build_server(game, run, spec, role="specialist", delegation=d,
+                                     area="power"))
+    research = await names(build_server(game, run, spec, role="specialist", delegation=d,
+                                        area="research"))
+    assert "area_notes" in power and "calc_rates" in power and "set_research" not in power
+    assert {"set_research", "calc_research", "area_notes"} <= research
+    for banned in ("notes_write", "goal", "decide", "specialist", "delegate", "lesson"):
+        assert banned not in power and banned not in research
+    assert power <= set(EXECUTOR_TOOLS) | set(areas.EXTRA_TOOLS["power"]) | {"area_notes"}
+
+
+async def test_no_specialists_no_tool(tools):
+    assert "specialist" not in {t.name for t in await tools.list_tools()}
+    assert "Specialists" not in launcher.render_system_prompt("x")
+
+
+def test_prompts():
+    text = launcher.render_system_prompt("x", specialists=("power", "defence"))
+    assert "**Specialists.**" in text and "power, defence" in text and "wake" in text
+    quiet = launcher.render_system_prompt("x", specialists=("power",), specialist_auto=False)
+    assert "wake" not in quiet
+    p = launcher.render_specialist_prompt("power")
+    assert "power specialist" in p and "{" not in p and "area_notes" in p
+
+
+async def test_arguments_are_checked(game, run, spec):
+    spec.specialists = ("power",)
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, delegation=d)
+    for args in ({"area": "research", "task": "x"}, {"area": "power", "task": ""},
+                 {"area": "power", "task": "x", "max_calls": 500}):
+        r = await server.dispatch("specialist", args)
+        assert r["status"] == "error" and r["reason"] == "bad_args", args
+
+
+async def test_area_notes_limit(game, run, spec):
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, role="specialist", delegation=d, area="power")
+    r = await server.dispatch("area_notes", {"text": "x" * 3001})
+    assert r["reason"] == "notes_too_long"
+    r = await server.dispatch("area_notes", {"text": "boilers at 10,10"})
+    assert r["status"] == "ok" and run.area_notes_read("power") == "boilers at 10,10"
+    assert run.area_notes_read("research") == ""
+
+
+# ------------------------------------------------------------------ end to end (fake claude)
+
+
+async def test_the_planner_hands_an_area_to_its_specialist(daemon, fake_game, fake_claude, spec):
+    fake_claude.set(steps=[{"call": "specialist", "args": {"area": "power",
+                                                           "task": "add two steam engines"}}],
+                    result=DONE)
+    fake_claude.set_executor(steps=[{"call": "power"},
+                                    {"call": "area_notes", "args": {"text": "engines at 0,0"}}],
+                             result="DONE added them")
+    run = await play(daemon, fake_game, spec)
+    r = planner_results(fake_claude)[0]
+    assert r["area"] == "power" and r["status"] == "done" and r["report"] == "DONE added them"
+    launch = fake_claude.launches("specialist:power")[0]["argv"]
+    arg = lambda flag: launch[launch.index(flag) + 1]  # noqa: E731
+    assert arg("--model") == "claude-haiku-5-5"
+    first = arg("-p")
+    assert first.startswith("Area: power") and "Task: add two steam engines" in first
+    assert "(none yet)" in first and "Call budget: 40" in first
+    assert "power specialist" in open(arg("--system-prompt-file")).read()
+    assert run.area_notes_read("power") == "engines at 0,0"
+    calls = [(c["tool"], c.get("agent")) for c in kinds(run, "tool_call")]
+    assert ("area_notes", "specialist:power") in calls
+    ends = [e for e in kinds(run, "delegation") if e["stage"] == "end"]
+    assert ends[-1]["area"] == "power" and ends[-1]["status"] == "done"
+    assert (run.dir / "transcript-specialist-power.jsonl").exists()
+
+
+async def test_an_alert_wakes_the_specialist(daemon, fake_game, fake_claude, spec):
+    fake_game.game_events.append(POWER)
+    fake_claude.set(steps=[{"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "power"}], result="DONE refuelled the boilers")
+    run = await play(daemon, fake_game, spec)
+    results = planner_results(fake_claude)
+    woke = [r["specialist"] for r in results if "specialist" in r]
+    assert len(woke) == 1 and woke[0]["area"] == "power" and woke[0]["status"] == "done"
+    first = fake_claude.launches("specialist:power")[0]["argv"]
+    brief = first[first.index("-p") + 1]
+    assert "Alert from the game: power_short" in brief and "satisfaction" in brief
+    alert = kinds(run, "specialist_alert")
+    assert alert and alert[0]["area"] == "power"
+
+
+async def test_a_research_alert_waits_for_idle_research(daemon, fake_game, fake_claude, spec):
+    fake_game.research_queue = ["automation"]
+    fake_game.game_events.append({"event": "research_finished", "technology": "logistics"})
+    fake_claude.set(steps=[{"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[], result="DONE")
+    run = await play(daemon, fake_game, spec)
+    assert not fake_claude.launches("specialist:research") and not kinds(run, "specialist_alert")
+
+
+async def test_auto_off_means_no_wake(daemon, fake_game, fake_claude, spec):
+    spec.specialist_auto = False
+    fake_game.game_events.append(POWER)
+    fake_claude.set(steps=[{"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[], result="DONE")
+    await play(daemon, fake_game, spec)
+    assert not fake_claude.launches("specialist:power")
+
+
+def test_area_notes_are_free_and_the_budget_warns(game, run):
+    d = Delegation(timeline=run.timeline, game=game, starter=None)
+    d.area, d.max_calls = "power", 5
+    d.after_call("scan", {"status": "ok"})
+    assert d.budget_low() is None
+    d.after_call("scan", {"status": "ok"})
+    assert "3 call(s)" in d.budget_low() and "area_notes" in d.budget_low()
+    for _ in range(3):
+        d.after_call("scan", {"status": "ok"})
+    assert d.budget_message("scan") and d.budget_message("area_notes") is None
+    d.after_call("area_notes", {"status": "ok"})
+    assert d.calls == 5
+
+
+async def test_the_start_fingerprint_matches_a_resume(daemon, fake_game, fake_claude, spec):
+    fake_claude.set(steps=[{"call": "observe_self"}], result=DONE)
+    run = await play(daemon, fake_game, spec)
+    assert "**Specialists.**" in (run.dir / "system-prompt.md").read_text()
+    sha = run.setup["prompt_tools_sha256"]
+    prompt = launcher.render_system_prompt(run.objective, specialists=tuple(spec.specialists))
+    assert sha == launcher.prompt_tools_sha256(prompt, await daemon._tool_definitions(False))

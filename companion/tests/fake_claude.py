@@ -90,7 +90,7 @@ async def main(argv: list[str]) -> int:
         return 0
     # an executor session (delegate.py) reads its own scenario ($FAKE_CLAUDE_SCENARIO_EXECUTOR)
     path = os.environ["FAKE_CLAUDE_SCENARIO"]
-    if os.environ.get("AUTOPILOT_AGENT") == "executor":
+    if os.environ.get("AUTOPILOT_AGENT"):  # executor or specialist:<area>
         path = os.environ["FAKE_CLAUDE_SCENARIO_EXECUTOR"]
     with open(path) as f:
         scenario = json.load(f)

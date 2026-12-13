@@ -1,0 +1,179 @@
+"""Area specialists: agents that each own one part of the factory, with only that part's context.
+
+The planner keeps the factory's design and goals. An area's specialist is a short session (the
+delegate.py mechanism: its own process, MCP server, prompt and a fresh context) that owns one
+area: power, research, defence or supply. It starts with a brief made of its area's guide, its
+own area notes (kept per game lineage, `areas/<area>.md` beside the notebook, written only by
+that area's specialist with `area_notes`), and either the planner's task or the alert that woke
+it. It may design within its area (choose research, add boilers and engines, place turrets),
+unlike the executor, which only carries out a settled task.
+
+Two ways in:
+- the planner calls `specialist {area, task, done_when?, max_calls?}`;
+- an alert wakes it (Settings.specialist_auto): the game events of an area (TRIGGERS) seen in
+  the planner's tool results are kept as pending; after the planner's next call, when no
+  delegation is running and the area's cool-down (Settings.specialist_cooldown_s, wall time from
+  the area's last session end) is over, the specialist starts with the alert as its task, and
+  the planner's result carries `specialist` (its report, or `yielded`; continue_command waits).
+  A research alert counts only while no research is running.
+
+Settings.specialists names the areas that are on (AUTOPILOT_SPECIALISTS, "all" or a list); none:
+no `specialist` tool, no alerts, the prompt unchanged.
+"""
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+AREAS = ("power", "research", "defence", "supply")
+
+# Game events (mod: events.lua, machines.lua, defences.lua, supply.lua) that wake an area.
+TRIGGERS: dict[str, tuple[str, ...]] = {
+    "power": ("power_short", "power_low"),
+    "research": ("research_finished",),
+    "defence": ("defences_low", "attacked"),
+    "supply": ("supply_short",),
+}
+
+# Tools a specialist has beyond the executor's (delegate.EXECUTOR_TOOLS), per area; every
+# specialist also has `area_notes`.
+EXTRA_TOOLS: dict[str, tuple[str, ...]] = {
+    "power": ("calc_rates", "where", "route"),
+    "research": ("set_research", "calc_research", "calc_rates"),
+    "defence": ("enemies", "shoot", "use_item", "grid_insert", "grid_remove"),
+    "supply": ("calc_rates", "where", "route", "belt_line"),
+}
+
+GUIDES: dict[str, str] = {
+    "power": (
+        "You own electric power: every network has enough generation for its demand, with "
+        "headroom for what is being built. Keep boilers fuelled (automate their fuel with a "
+        "belt or inserters from a chest when you can), add offshore pumps, boilers and steam "
+        "engines at the ratio 1 : 20 : 40, and later solar panels and accumulators. Use "
+        "`power` to read networks: satisfaction, demand and generation. Connect new "
+        "generation to the network that is short. Don't move or remove machines that use the "
+        "power: that is the planner's."),
+    "research": (
+        "You own research: a technology is always running and the labs never wait. Choose the "
+        "next research toward the objective (calc_research gives the cost and what it needs), "
+        "queue several with set_research, and keep the labs supplied with every pack the "
+        "current research needs, by hand when there is no belt yet. If a pack type is not "
+        "made at all, say so in your report: building a science line is the planner's."),
+    "defence": (
+        "You own defence: turrets around what is attacked have ammunition, damaged walls and "
+        "turrets are replaced, and the attackers are gone. Read `enemies` for bases and "
+        "attacks. Refill turrets (insert ammo), add turrets where buildings were attacked or "
+        "destroyed, and keep a stock of ammo. Don't attack enemy bases unless the task says "
+        "so."),
+    "supply": (
+        "You own supply: machines get their ingredients. For an item that is short, find "
+        "where it is made (supply, bottlenecks, production) and why it is short: a miner out "
+        "of ore, a full or empty belt, a missing input, too few machines. Fix it at the "
+        "source: refill, move or add miners, add furnaces or assemblers to an existing line, "
+        "clear a jam. Keep changes to existing lines; a new production line is the "
+        "planner's: report it."),
+}
+
+AREA_NOTES_MAX_BYTES = 3000
+AREAS_DIR = "areas"
+DEFAULT_CALLS = 40
+ALERT_DETAIL_CHARS = 400
+
+
+def parse_areas(raw: str | None) -> tuple[str, ...]:
+    """AUTOPILOT_SPECIALISTS: "all", or a comma-separated list of AREAS; "" or None: none."""
+    raw = (raw or "").strip().lower()
+    if not raw or raw in ("0", "none", "off", "no"):
+        return ()
+    if raw in ("all", "1", "on", "yes"):
+        return AREAS
+    out = []
+    for part in raw.split(","):
+        p = part.strip()
+        if p == "defense":
+            p = "defence"
+        if p not in AREAS:
+            raise ValueError(f"AUTOPILOT_SPECIALISTS: unknown area {p!r}; areas: "
+                             f"{', '.join(AREAS)} (or all)")
+        if p not in out:
+            out.append(p)
+    return tuple(out)
+
+
+def area_of(event: Any, areas: tuple[str, ...]) -> str | None:
+    if not isinstance(event, dict):
+        return None
+    name = event.get("event")
+    for area in areas:
+        if name in TRIGGERS.get(area, ()):
+            return area
+    return None
+
+
+ALERT_ASK = {
+    "research_finished": "Nothing is being researched now: choose the next research toward the "
+                         "objective, queue several, and make sure the labs have their packs.",
+}
+
+
+def alert_text(event: dict) -> str:
+    """The alert as the specialist's task: what to do, the event and its fields, short."""
+    body = json.dumps(event, separators=(",", ":"), sort_keys=True)
+    if len(body) > ALERT_DETAIL_CHARS:
+        body = body[:ALERT_DETAIL_CHARS] + "..."
+    ask = ALERT_ASK.get(str(event.get("event")), "Find the cause and fix it.")
+    return f"Alert from the game: {event.get('event')}. {ask} Event: {body}"
+
+
+ALERT_DONE = {
+    "power": "every electric network's satisfaction is back to 1 (read `power`), or you report "
+             "what stops it",
+    "research": "a technology is researching, more are queued, and the labs have the packs it "
+                "needs",
+    "defence": "the attacked place has working, supplied turrets and no enemies are near it",
+    "supply": "the short item is made at least as fast as it is used, or you report why not",
+}
+
+
+def brief_text(area: str, task: str, done_when: str, max_calls: int, notes: str) -> str:
+    parts = [f"Area: {area}", f"Task: {task.strip()}", f"Done when: {done_when.strip()}",
+             f"Your area notes (from your earlier sessions; check them against the game):\n"
+             f"{notes.strip() or '(none yet)'}",
+             f"Call budget: {max_calls} tool calls (a `do` batch is one call)."]
+    return "\n".join(parts)
+
+
+@dataclass
+class AreaWatch:
+    """The planner's view of pending alerts: the latest triggering event per area, and when
+    each area's last specialist session ended (wall clock)."""
+    areas: tuple[str, ...]
+    cooldown_s: float = 180.0
+    clock: Callable[[], float] = time.monotonic
+    pending: dict[str, dict] = field(default_factory=dict)
+    last_end: dict[str, float] = field(default_factory=dict)
+    woken: int = 0
+
+    def add(self, events: Any) -> None:
+        for e in (events.get("events") if isinstance(events, dict) else None) or []:
+            area = area_of(e, self.areas)
+            if area is not None:
+                self.pending[area] = e
+
+    def due(self) -> str | None:
+        """The first area with a pending alert past its cool-down, or None."""
+        now = self.clock()
+        for area in self.areas:
+            if area in self.pending and now - self.last_end.get(area, -1e18) >= self.cooldown_s:
+                return area
+        return None
+
+    def take(self, area: str) -> dict | None:
+        return self.pending.pop(area, None)
+
+    def ended(self, area: str) -> None:
+        self.last_end[area] = self.clock()
+        self.pending.pop(area, None)  # what came in while it worked was its to see

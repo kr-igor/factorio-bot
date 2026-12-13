@@ -45,7 +45,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import compact, delegate, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -674,9 +674,13 @@ class FactorioServer(MCPServer):
     def __init__(self, game: GameClient, run: Run, settings: Settings, *, guard=None,
                  gate: Callable[[], Awaitable[str | None]] | None = None,
                  context_notice: Callable[[], str | None] | None = None,
-                 role: str = "planner", delegation: delegate.Delegation | None = None):
+                 role: str = "planner", delegation: delegate.Delegation | None = None,
+                 area: str | None = None):
         self.game = game
-        self.role = role  # "planner", or "executor" (delegate.py: a restricted tool list)
+        # "planner", "executor" (delegate.py: a restricted tool list) or "specialist" (areas.py:
+        # the executor's tools, its area's extra tools and area_notes; `area` names the area)
+        self.role = role
+        self.area = area
         # planner: the Delegation behind `delegate` (None: no split, no such tool); executor:
         # the same object, whose hooks count the executor's calls
         self.delegation = delegation
@@ -742,10 +746,26 @@ class FactorioServer(MCPServer):
         }
         self._handlers.update(self._script_handlers())
         self._handlers["tool_help"] = self._tool_help
+        # the planner's alert watch (areas.py): None when no specialist is woken by alerts
+        self.watch: areas.AreaWatch | None = None
         if role == "planner" and delegation is not None:
-            self._handlers["delegate"] = self._delegate
-        if role == "executor":
-            for k in [k for k in self._handlers if k not in delegate.EXECUTOR_TOOLS]:
+            if delegation.executor:
+                self._handlers["delegate"] = self._delegate
+            if settings.specialists:
+                self._handlers["specialist"] = self._specialist
+                if settings.specialist_auto:
+                    self.watch = areas.AreaWatch(tuple(settings.specialists),
+                                                 cooldown_s=settings.specialist_cooldown_s)
+                    delegation.watch = self.watch
+                    watch = self.watch
+                    delegation.on_end = lambda area: watch.ended(area) if area else None
+        if role == "specialist":
+            self._handlers["area_notes"] = self._area_notes
+        if role in ("executor", "specialist"):
+            keep = set(delegate.EXECUTOR_TOOLS) | (
+                set(areas.EXTRA_TOOLS.get(area or "", ())) | {"area_notes"}
+                if role == "specialist" else set())
+            for k in [k for k in self._handlers if k not in keep]:
                 del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
         self._snapshots = shaping.SnapshotStore()
@@ -760,7 +780,7 @@ class FactorioServer(MCPServer):
         tools = []
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
-                    role == "executor" or fn.__name__ == "delegate"):
+                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes")):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
                 self._handlers.pop(fn.__name__, None)  # AUTOPILOT_WIKI_LOOKUPS=0: tools off
@@ -816,15 +836,16 @@ class FactorioServer(MCPServer):
                                    f"this Claude Code session is not isolated: {refused}")
             if self.guard is not None and self.guard.check():
                 raise _CapReached()
-            if self.role == "executor" and self.delegation is not None:
-                over = self.delegation.budget_message()
+            if self.role != "planner" and self.delegation is not None:
+                over = self.delegation.budget_message(name)
                 if over:
                     raise ArgError("delegation_budget", over)
             if self.role == "planner" and self.delegation is not None \
                     and self.delegation.busy and name in ACTION_TOOLS \
                     and name not in ("continue_command", "cancel"):
-                raise ArgError("delegation_running", "the executor is working with your "
-                               "character: continue_command waits for its report, cancel stops it")
+                raise ArgError("delegation_running", f"the {self.delegation.who} is working "
+                               "with your character: continue_command waits for its report, "
+                               "cancel stops it")
             if not isinstance(arguments, dict):
                 raise ArgError("bad_args", "arguments must be an object")
             unknown = sorted(set(args) - self._allowed[name])
@@ -870,8 +891,12 @@ class FactorioServer(MCPServer):
             result = error_result("internal_error", f"{type(e).__name__}: {e}")
         events = self.game.take_events()
         if events is not None:
-            if self.role == "executor" and self.delegation is not None:
+            if self.role != "planner" and self.delegation is not None:
                 self.delegation.on_events(events)  # the planner gets a summary, once
+                if self.role == "executor" and self.delegation.watch is not None:
+                    self.delegation.watch.add(events)  # alerts the executor met wake a specialist
+            elif self.watch is not None:
+                self.watch.add(events)
             result["game_events"] = compact.slim(events)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
@@ -905,6 +930,12 @@ class FactorioServer(MCPServer):
                 result["goal_stale"] = (f"the player's goal line still says: {current!r} "
                                         f"({n} actions ago or from an earlier session): set your "
                                         "current short-term goal with `goal`")
+        if self.watch is not None and name not in ("delegate", "specialist", "continue_command",
+                                                   "cancel") \
+                and not self.delegation.busy and not (self.guard is not None and self.guard.check()):
+            woke = await self._wake_specialist(time.monotonic() - t0)
+            if woke is not None:
+                result["specialist"] = woke
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
         size = len(dumps(result))
@@ -918,8 +949,11 @@ class FactorioServer(MCPServer):
             perf=call_perf.summary(tick_after - tick_before
                                    if tick_after is not None and tick_before is not None
                                    else None))
-        if self.role == "executor" and self.delegation is not None:
+        if self.role != "planner" and self.delegation is not None:
             self.delegation.after_call(name, result)
+            low = self.delegation.budget_low()
+            if low:
+                result["budget_low"] = low
         if self.guard is not None:
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
@@ -2370,6 +2404,91 @@ class FactorioServer(MCPServer):
             return out
         finally:
             self.thinking_since = self._clock()
+
+    async def _specialist(self, args: dict) -> dict:
+        d = self.delegation
+        assert d is not None
+        if d.busy:
+            raise ArgError("delegation_running", f"the {d.who} is already working: "
+                           "continue_command waits for its report, cancel stops it")
+        area = args.get("area")
+        on = tuple(self.app_settings.specialists)
+        if area == "defense":
+            area = "defence"
+        if area not in on:
+            raise ArgError("bad_args", f"area must be one of: {', '.join(on)}, got {area!r}")
+        task = args.get("task")
+        if not isinstance(task, str) or not task.strip() \
+                or len(task) > delegate.MAX_TASK_CHARS:
+            raise ArgError("bad_args", f"task must be a string of 1 to {delegate.MAX_TASK_CHARS} "
+                           "characters")
+        done_when = args.get("done_when")
+        if done_when is None:
+            done_when = areas.ALERT_DONE[area]
+        if not isinstance(done_when, str) or not done_when.strip() \
+                or len(done_when) > delegate.MAX_DONE_CHARS:
+            raise ArgError("bad_args", f"done_when must be a string of 1 to "
+                           f"{delegate.MAX_DONE_CHARS} characters")
+        calls = args.get("max_calls")
+        if calls is None:
+            calls = areas.DEFAULT_CALLS
+        if not _is_int(calls) or not 1 <= calls <= delegate.MAX_CALLS:
+            raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
+                           f"{delegate.MAX_CALLS}, got {calls!r}")
+        calls = max(calls, d.min_calls)
+        return await self._run_specialist(area, task, done_when, calls)
+
+    async def _run_specialist(self, area: str, task: str, done_when: str, calls: int,
+                              wait_s: float | None = None) -> dict:
+        d = self.delegation
+        assert d is not None
+        brief = areas.brief_text(area, task, done_when, calls,
+                                 self.run_record.area_notes_read(area))
+        self.thinking_since, self._thinking_sent = None, None
+        try:
+            return await d.start(task, done_when, calls, None, area=area, brief=brief,
+                                 wait_s=wait_s)
+        finally:
+            self.thinking_since = self._clock()
+
+    async def _wake_specialist(self, spent_s: float) -> dict | None:
+        """An alert's specialist (areas.py), when one is due: its result or `yielded`. It waits
+        only what is left of the planner's call's time (spent_s used already)."""
+        w = self.watch
+        assert w is not None
+        while True:
+            area = w.due()
+            if area is None:
+                return None
+            event = w.take(area)
+            if area == "research":  # only while nothing is being researched
+                try:
+                    r = await self.game.research(None)
+                except (GameError, RconUnavailable):
+                    return None
+                if isinstance(r, dict) and r.get("current"):
+                    continue
+            if event is None:
+                continue
+            self.run_record.timeline.record("specialist_alert", area=area, alert=event)
+            calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
+            left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
+            return await self._run_specialist(area, areas.alert_text(event),
+                                              areas.ALERT_DONE[area], calls,
+                                              wait_s=max(0.0, min(left, self.delegation.yield_s)))
+
+    async def _area_notes(self, args: dict) -> dict:
+        text = args.get("text")
+        if not isinstance(text, str):
+            raise ArgError("bad_args", f"text must be a string, got {text!r}")
+        size = len(text.encode("utf-8"))
+        if size > areas.AREA_NOTES_MAX_BYTES:
+            raise ArgError("notes_too_long", f"area notes hold at most "
+                           f"{areas.AREA_NOTES_MAX_BYTES} bytes, got {size}; nothing was "
+                           "written: keep what the next session of your area needs")
+        assert self.area is not None
+        self.run_record.area_notes_write(self.area, text)
+        return {"status": "ok", "area": self.area, "bytes": size}
 
     async def _continue_command(self, args: dict) -> dict:
         if self.delegation is not None and self.role == "planner" and self.delegation.busy:
@@ -5595,6 +5714,36 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("delegate", {k: v for k, v in args.items()
                                                         if v is not None}))
 
+    async def specialist(
+        area: Annotated[str, Field(description="power, research, defence or supply (the areas "
+                                   "this run has on).")],
+        task: Annotated[str, Field(description="What to achieve in that area, in at most 1500 "
+                                   "characters, with the positions and numbers it needs.")],
+        done_when: Annotated[str | None, Field(
+            description="A condition it can check (default: the area's own).")] = None,
+        max_calls: Annotated[int | None, Field(
+            description="Its tool calls (default 40, at least 25, at most 120).")] = None,
+    ) -> str:
+        """Hand a problem or goal in one area to that area's specialist and wait for its
+        report. It owns the area (power: generation and fuel; research: the queue and lab
+        supply; defence: turrets, ammo, repairs; supply: ingredients of existing lines), may
+        design within it, keeps its own area notes, and starts with only that context. Alerts of
+        an area wake its specialist by themselves after your next call; its report then comes
+        as `specialist` in that result. Your character is its until it replies. Result:
+        {area, status: done | blocked | budget, calls, report, built, failures}; yielded:
+        continue_command waits, cancel stops it."""
+        args = {"area": area, "task": task, "done_when": done_when, "max_calls": max_calls}
+        return dumps(await server.dispatch("specialist", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
+    async def area_notes(
+        text: Annotated[str, Field(description="All of your area's notes (replaces them), at "
+                                   "most 3000 bytes.")],
+    ) -> str:
+        """Replace your area's notes: what the next session of your area needs (where its
+        buildings are, what is fuelled or supplied how, open problems). Only your area's."""
+        return dumps(await server.dispatch("area_notes", {"text": text}))
+
     async def continue_command(why: Why) -> str:
         """Resume your last command after it yielded (the real-time cap per call, about 2
         minutes). The game runs until it ends or yields again."""
@@ -6011,7 +6160,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 
@@ -6149,7 +6298,8 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
                  gate: Callable[[], Awaitable[str | None]] | None = None,
                  context_notice: Callable[[], str | None] | None = None,
                  role: str = "planner",
-                 delegation: delegate.Delegation | None = None) -> FactorioServer:
+                 delegation: delegate.Delegation | None = None,
+                 area: str | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call. `role`
     "executor" is a delegated session (delegate.py)."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
@@ -6159,4 +6309,5 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"({settings.unreachable_give_up_s:g}) must stay under {budget} s so a tool call "
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
     return FactorioServer(game, run, settings, guard=guard, gate=gate,
-                          context_notice=context_notice, role=role, delegation=delegation)
+                          context_notice=context_notice, role=role, delegation=delegation,
+                          area=area)

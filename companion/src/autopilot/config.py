@@ -21,6 +21,12 @@ is no split: no `delegate` tool, the prompt unchanged. A different executor mode
 effort turns the split on. AUTOPILOT_DELEGATE_YIELD_S (wall seconds a `delegate` call waits
 before it yields, default 100) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
 report after its call budget is used, default 20).
+Area specialists (areas.py): AUTOPILOT_SPECIALISTS ("all" or a comma list of power, research,
+defence, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
+executor's, else the planner's) and AUTOPILOT_SPECIALIST_EFFORT, AUTOPILOT_SPECIALIST_AUTO (1, the
+default: alerts wake them; 0: only the planner's `specialist` call), AUTOPILOT_SPECIALIST_COOLDOWN_S
+(wall seconds after an area's session before an alert wakes it again, default 180) and
+AUTOPILOT_SPECIALIST_CALLS (an alert's call budget, default 40).
 Wiki (wiki.py): AUTOPILOT_WIKI_LOOKUPS (lookups per run for wiki_search and wiki together;
 default 30, 0 turns both tools off).
 Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
@@ -210,6 +216,26 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
     return out
 
 
+def _specialists_from_env(env: Mapping[str, str]) -> dict:
+    from autopilot import areas
+    out: dict = {"specialists": areas.parse_areas(env.get("AUTOPILOT_SPECIALISTS")),
+                 "specialist_auto": _flag(env, "AUTOPILOT_SPECIALIST_AUTO", True),
+                 "specialist_cooldown_s": _non_negative(env, "AUTOPILOT_SPECIALIST_COOLDOWN_S",
+                                                        180.0),
+                 "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 40))}
+    raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
+    if raw:
+        head, sep, rest = raw.partition(":")
+        if sep and head.strip().lower() in ("claude", "local", "codex"):
+            out["specialist_player"], out["specialist_model_id"] = head.strip().lower(), \
+                rest.strip() or None
+        else:
+            out["specialist_model_id"] = raw
+    if env.get("AUTOPILOT_SPECIALIST_EFFORT"):
+        out["specialist_effort"] = _effort(env["AUTOPILOT_SPECIALIST_EFFORT"])
+    return out
+
+
 @dataclass
 class Settings:
     rcon_host: str = "127.0.0.1"
@@ -291,6 +317,35 @@ class Settings:
     delegate_yield_s: float = 100.0
     delegate_grace_s: float = 20.0
     delegate_min_calls: int = 25  # a planner's lower max_calls is raised to this
+    # Area specialists (areas.py): the areas on (none: no `specialist`, no alerts); their model
+    # (None: the executor's, else the planner's).
+    specialists: tuple = ()
+    specialist_player: str | None = None
+    specialist_model_id: str | None = None
+    specialist_effort: str | None = None
+    specialist_auto: bool = True
+    specialist_cooldown_s: float = 180.0
+    specialist_calls: int = 40
+
+    def specialist_settings(self) -> Settings:
+        """These settings for an area specialist's session: its own model when one is set, else
+        the executor's, else the planner's."""
+        base = self.executor_settings() or replace(
+            self, executor_player=None, executor_model_id=None, executor_effort=None)
+        if not (self.specialist_player or self.specialist_model_id or self.specialist_effort):
+            return base
+        player = self.specialist_player or self.player
+        changes: dict = {"player": player, "effort": self.specialist_effort or self.effort,
+                         "executor_player": None, "executor_model_id": None,
+                         "executor_effort": None}
+        if self.specialist_model_id:
+            if player == "claude":
+                changes.update(claude_model=self.specialist_model_id, player_model_id=None)
+            else:
+                changes["player_model_id"] = self.specialist_model_id
+        elif player != self.player:
+            changes["player_model_id"] = None
+        return replace(self, **changes)
 
     def executor_settings(self) -> Settings | None:
         """These settings for the executor session, or None when it would be the planner's own
@@ -440,6 +495,7 @@ class Settings:
             if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
         }
         kwargs.update(_split_from_env(env))
+        kwargs.update(_specialists_from_env(env))
         techs = env.get("AUTOPILOT_CHECKPOINT_TECHS")
         if techs is not None:
             kwargs["checkpoint_techs"] = tuple(t.strip() for t in techs.split(",") if t.strip())
