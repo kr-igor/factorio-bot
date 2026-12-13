@@ -24,6 +24,7 @@ local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
 local spm = require("scripts.spm")
 local stock = require("scripts.stock")
+local trace = require("scripts.trace")
 local belts = require("scripts.belts")
 local belt_line = require("scripts.belt_line")
 local belt_flow = require("scripts.belt_flow")
@@ -452,6 +453,40 @@ bridge.register("ap_research", function(args)
   local out, why = observe.research(force, name)
   if out == nil then bridge.fail("bad_args", why) end
   return out
+end)
+
+-- {item, x?, y?, radius? 1..256 (default 64), depth? 1..5 (default 3)}: the item's supply chain
+-- followed backwards near a place (default: the character), as facts and a verdict
+-- (scripts/trace.lua). Reads only (mod storage: the machines' last products_finished, belt probes).
+bridge.register("ap_trace", function(args)
+  local item = args.item
+  local ok, p = pcall(function()
+    return prototypes.item[item] or prototypes.fluid[item]
+  end)
+  if type(item) ~= "string" or not ok or p == nil then
+    bridge.fail("bad_args", "item must be an item or fluid name, got " .. tostring(item))
+  end
+  local function int_arg(name, default, lo, hi)
+    local v = args[name]
+    if v == nil then return default end
+    if type(v) ~= "number" or v ~= math.floor(v) or v < lo or v > hi then
+      bridge.fail("bad_args", name .. " must be a whole number from " .. lo .. " to " .. hi)
+    end
+    return v
+  end
+  local radius = int_arg("radius", trace.DEFAULT_RADIUS, 1, trace.MAX_RADIUS)
+  local depth = int_arg("depth", trace.DEFAULT_DEPTH, 1, trace.MAX_DEPTH)
+  local character = observed_character()
+  local origin = character.position
+  if args.x ~= nil or args.y ~= nil then
+    if not (targets.finite(args.x) and targets.finite(args.y)) then
+      bridge.fail("bad_args", "give both x and y (numbers), or neither")
+    end
+    origin = {x = args.x, y = args.y}
+  end
+  local sight = honesty.sight(character.force, character.surface)
+  return trace.read(character.force, character.surface, {x = origin.x, y = origin.y}, item, radius,
+                    depth, function(b) return sight.entity(b) end)
 end)
 
 -- {items = {name, ...} (1..5), nearest? 1..10 (default 3)}: where the items are stored

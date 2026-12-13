@@ -33,8 +33,8 @@ was cut.
    science pack whose output has fallen; fix what is starved, blocked, unpowered or destroyed
    before you build more (`area_status`, `power`, `production`, `supply`, `bottlenecks`,
    `efficiency`). A machine that lacks an ingredient works no faster when upgraded or copied:
-   follow what it lacks back to where it is made (`area_status` `short`) and raise that supply,
-   down to ore and drills if need be.
+   follow what it lacks back to where it is made (`trace` does it in one read) and raise that
+   supply, down to ore and drills if need be. `needs_production` in a result: build that.
 4. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.

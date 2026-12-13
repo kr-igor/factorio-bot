@@ -40,7 +40,8 @@ MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 # game may run between commands (pause_while_thinking off), so an attack while Claude thinks
 # reaches the next result even when that is an observation.
 OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
-                          protocol.PRODUCTION, protocol.STOCK, protocol.AREA_STATUS, protocol.POWER,
+                          protocol.PRODUCTION, protocol.STOCK, protocol.TRACE,
+                          protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
                           protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
                           protocol.ROCKET_SILOS, protocol.PLATFORMS, protocol.LANDING_PAD,
@@ -250,6 +251,10 @@ class GameClient:
                 if isinstance(v, dict):
                     _lists(v, "nearest")
         return reply
+
+    async def trace(self, args: dict) -> dict:
+        """{item, x?, y?, radius?, depth?}: the item's supply chain backwards (ap_trace)."""
+        return await self._call(protocol.TRACE, args)
 
     async def area_status(self, area: dict) -> dict:
         """{x1, y1, x2, y2}: the force's buildings there as alt-mode shows them."""

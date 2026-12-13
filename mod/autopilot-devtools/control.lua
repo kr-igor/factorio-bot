@@ -1549,8 +1549,8 @@ local function brief_of(e)
 end
 
 -- {kind}: one of
---   no_gears:   a powered assembling machine 1 on burner-inserter with 10 iron plates and no
---               gears (script power: an electric-energy-interface and a substation);
+--   no_gears:   a powered assembling machine 1 on burner-inserter (or `recipe`) with 10 iron
+--               plates and no gears (script power: an electric-energy-interface and a substation);
 --   full_chest: a yellow belt 8 tiles east, fed iron plates by a loader from an infinity chest,
 --               ending in a burner inserter (fuelled) into a wooden chest that is already full;
 --   power:      water from an infinity pipe, a boiler with `coal` (default 1) coal, one steam
@@ -1580,7 +1580,7 @@ handlers.dev_scene = function(args)
     eei.electric_buffer_size = 1e9
     eei.power_production = 1e7
     local am = put(scene, "assembling-machine-1", 8.5, 4.5)
-    am.set_recipe("burner-inserter")
+    am.set_recipe(args.recipe or "burner-inserter")
     am.insert{name = "iron-plate", count = 10}
     out.assembler = brief_of(am)
   elseif kind == "full_chest" then

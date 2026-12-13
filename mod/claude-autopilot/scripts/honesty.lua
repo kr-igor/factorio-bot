@@ -351,6 +351,9 @@
 --     builds plain reply tables and writes only the tracker's own mod storage (storage.watch.supply:
 --     per machine, since when it has been starved on which item). Every figure is one a player
 --     reads from the machine's tooltip, the production window or Factoriopedia.
+--     trace.lua (ap_trace) reads the same as supply.lua near a place (and labs, the current
+--     research's packs, products_finished, the fluid statistics); it writes only mod storage
+--     (storage.trace_seen: each machine's last products_finished, and belt_flow.lua's probes).
 --     efficiency.lua (ap_efficiency, and the sampling of areas asked about) reads the same: the
 --     force's machines' status, recipe and crafting speed, the items on the lanes of belt tiles at
 --     an area's edge, belt and recipe prototypes; it writes only its own mod storage
