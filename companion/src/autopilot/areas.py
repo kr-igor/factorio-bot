@@ -79,7 +79,7 @@ GUIDES: dict[str, str] = {
 
 AREA_NOTES_MAX_BYTES = 3000
 AREAS_DIR = "areas"
-DEFAULT_CALLS = 40
+DEFAULT_CALLS = 200  # live run 2026-12-13: build jobs need more than 40
 ALERT_DETAIL_CHARS = 400
 
 

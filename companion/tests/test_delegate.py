@@ -121,7 +121,7 @@ async def test_delegate_arguments_are_checked(game, run, split):
     d = Delegation(timeline=run.timeline, game=game, starter=None)
     server = build_server(game, run, split, delegation=d)
     for args in ({"task": "", "done_when": "x"}, {"task": "x" * 1501, "done_when": "x"},
-                 {"task": "x", "done_when": ""}, {"task": "x", "done_when": "y", "max_calls": 121},
+                 {"task": "x", "done_when": ""}, {"task": "x", "done_when": "y", "max_calls": 201},
                  {"task": "x", "done_when": "y", "max_calls": 0}):
         r = await server.dispatch("delegate", args)
         assert r["status"] == "error" and r["reason"] == "bad_args", args

@@ -2463,7 +2463,7 @@ class FactorioServer(MCPServer):
         if not _is_int(calls) or not 1 <= calls <= delegate.MAX_CALLS:
             raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
                            f"{delegate.MAX_CALLS}, got {calls!r}")
-        calls = max(calls, d.min_calls)
+        calls = max(calls, d.min_calls, self.app_settings.specialist_calls)  # a floor: build jobs
         return await self._run_specialist(area, task, done_when, calls)
 
     async def _run_specialist(self, area: str, task: str, done_when: str, calls: int,
@@ -5750,7 +5750,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         done_when: Annotated[str, Field(description="A condition the executor can check.")],
         max_calls: Annotated[int | None, Field(
             description="Tool calls the executor may make: about 3 per step you expect, or "
-                        "leave it out (default 40, at least 25, at most 120; a `do` batch is one "
+                        "leave it out (default 40, at least 25, at most 200; a `do` batch is one "
                         "call).")] = None,
         notes: Annotated[str | None, Field(
             description="Facts the executor needs that are not in the task.")] = None,
@@ -5775,7 +5775,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         done_when: Annotated[str | None, Field(
             description="A condition it can check (default: the area's own).")] = None,
         max_calls: Annotated[int | None, Field(
-            description="Its tool calls (default 40, at least 25, at most 120).")] = None,
+            description="Leave it out: the run's specialist budget (200 by default) is "
+                        "also its least.")] = None,
     ) -> str:
         """Hand a problem or goal in one area to that area's specialist and wait for its
         report. It owns the area (power: generation and fuel; research: the queue and lab

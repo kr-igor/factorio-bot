@@ -790,8 +790,9 @@ class Daemon:
             return "; ".join(verdict) if verdict else None
 
         def notice() -> str | None:
-            limit = int(es.handoff_tokens * EXECUTOR_CONTEXT_FRACTION)
-            if es.handoff_tokens and session.context >= limit:
+            limit = (es.specialist_context_tokens if d.area
+                     else int(es.handoff_tokens * EXECUTOR_CONTEXT_FRACTION))
+            if limit and session.context >= limit:
                 return "your context is nearly full: reply with your report now and stop"
             return None
 
