@@ -67,7 +67,7 @@ local notes = require("scripts.notes")
 
 local gui = {}
 
-local VERSION = 4
+local VERSION = 5
 local WINDOW = "autopilot_window"
 local HEADER = "autopilot_header"
 local TITLE = "autopilot_title"

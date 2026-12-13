@@ -50,7 +50,7 @@ def test_new_player_gets_the_window():
 
 def test_element_tree_and_styles(lua_mod):
     w = window(lua_mod)
-    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 4
+    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 5
     assert names(w) == ["autopilot_header", "autopilot_body"]
     h = header(lua_mod)
     assert names(h) == ["autopilot_title", "autopilot_drag", "autopilot_status",
@@ -339,7 +339,7 @@ def test_window_from_the_previous_version_is_rebuilt_where_it_was():
     m.fake.on_configuration_changed()
     assert old.valid is False
     w = window(m)
-    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 4
+    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 5
     assert w.location.x == 40 and w.location.y == 300
     assert body(m).autopilot_objective.text == "build a mall"  # what the player typed is kept
     assert header(m).autopilot_status.caption == "Idle"
@@ -673,3 +673,28 @@ def test_usage_tooltip_shows_the_executors_share(lua_mod):
     assert "executor: 12.2M tokens ~$0.40" in b.autopilot_usage.tooltip
     bad = lua_mod.invoke("ap_usage", '{"run":' + USAGE_RUN + ',"executor":{"in":1}}')
     assert bad["error"] == "bad_args"
+
+
+
+def _element_names(el):
+    out = []
+    for c in el.children.values():  # a Lua table: iterating it gives the indexes
+        if c.name:
+            out.append(c.name)
+        out.extend(_element_names(c))
+    return sorted(out)
+
+
+def test_the_window_element_set_changes_only_with_a_version_bump():
+    """A saved window is rebuilt only when its version tag differs, so a window of the same
+    version missing an element crashes the next refresh (a usage label and an executor row once
+    came in without a bump). gui_elements.json pins the element names per version: changing
+    them means bumping VERSION in gui.lua and recording the new set under the new version."""
+    import json, pathlib
+    m = LuaMod(new_runtime())
+    w = window(m)
+    version, names = w.tags.autopilot_gui, _element_names(w)
+    seen = json.loads(pathlib.Path(__file__).with_name("gui_elements.json").read_text())
+    assert str(version) in seen, f"record VERSION {version}'s elements in gui_elements.json"
+    assert seen[str(version)] == names, \
+        "the window's elements changed: bump VERSION in gui.lua and record the new set"
