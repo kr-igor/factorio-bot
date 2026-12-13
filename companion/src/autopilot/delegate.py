@@ -54,6 +54,12 @@ EXECUTOR_TOOLS = (
     "map", "data", "research", "pollution", "network", "trains", "surfaces", "notes_read",
     "plan_show", "plan_list", "tool_help")
 
+# The hands-on tools a lean planner (Settings.planner_lean, with an executor) does not have, in
+# a call or a `do` step: the executor walks, mines, crafts, fetches and fills; the planner keeps
+# placing and building (layouts are its own) and every read.
+HANDS_TOOLS = ("walk_to", "mine", "mine_area", "craft", "craft_cancel", "pickup", "pickup_many",
+               "insert", "take", "service", "equip", "unequip")
+
 MAX_TASK_CHARS = 1500
 MAX_DONE_CHARS = 500
 MAX_NOTES_CHARS = 800

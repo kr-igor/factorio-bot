@@ -627,7 +627,8 @@ class Daemon:
         prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause,
                                                split=ex is not None,
                                                specialists=tuple(rs.specialists),
-                                               specialist_auto=rs.specialist_auto)
+                                               specialist_auto=rs.specialist_auto,
+                                               lean=ex is not None and rs.planner_lean)
         model, kind = rs.player_model()
         ex_model, ex_kind = ex.player_model() if ex is not None else (None, None)
         meta = {"model": model, "player": kind, "effort": rs.effort,
@@ -673,7 +674,9 @@ class Daemon:
                                                pause_while_thinking=run_pauses(run),
                                                split=exec_settings is not None,
                                                specialists=tuple(s.specialists),
-                                               specialist_auto=s.specialist_auto)
+                                               specialist_auto=s.specialist_auto,
+                                               lean=exec_settings is not None
+                                               and s.planner_lean)
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
         prompt_path.write_text(prompt, encoding="utf-8")
         cwd = work_dir(s, run)

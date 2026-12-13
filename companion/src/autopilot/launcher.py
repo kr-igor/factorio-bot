@@ -100,6 +100,9 @@ DELEGATE_PARAGRAPH = (
     "tools and rules, but actions, settings and reads only: no notes, goal, decide, research, "
     "lessons, scripts, space or combat strategy tools. Your own actions are refused while it "
     "works. Design, research, notes and goals stay with you.")
+# Added with DELEGATE_PARAGRAPH when the planner is lean (Settings.planner_lean).
+LEAN_PARAGRAPH = ("You have no walking, mining, crafting, fetching or filling tools: delegate "
+                  "them, batched into one task with what to bring where.")
 
 
 # Added to the planner's prompt when the run has area specialists (areas.py).
@@ -119,14 +122,15 @@ SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low
 
 def render_system_prompt(objective: str, pause_while_thinking: bool = False,
                          split: bool = False, specialists: tuple = (),
-                         specialist_auto: bool = True) -> str:
+                         specialist_auto: bool = True, lean: bool = False) -> str:
     # replace, not format: the objective and the prompt may contain braces (pacing first: the
     # objective is the player's text and is not looked into).
     pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
     text = (system_prompt_template().replace("{pacing}", pacing)
             .replace("{objective}", objective.strip()))
     if split:
-        text += f"\n\n**Delegation.** {DELEGATE_PARAGRAPH}\n"
+        text += f"\n\n**Delegation.** {DELEGATE_PARAGRAPH}" + (
+            f" {LEAN_PARAGRAPH}" if lean else "") + "\n"
     if specialists:
         para = SPECIALISTS_PARAGRAPH.replace("{areas}", ", ".join(specialists)).replace(
             "{auto}", SPECIALISTS_AUTO if specialist_auto else "")

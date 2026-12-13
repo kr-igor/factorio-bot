@@ -751,6 +751,9 @@ class FactorioServer(MCPServer):
         if role == "planner" and delegation is not None:
             if delegation.executor:
                 self._handlers["delegate"] = self._delegate
+                if settings.planner_lean:
+                    for k in delegate.HANDS_TOOLS:
+                        self._handlers.pop(k, None)
             if settings.specialists:
                 self._handlers["specialist"] = self._specialist
                 if settings.specialist_auto:
@@ -780,7 +783,8 @@ class FactorioServer(MCPServer):
         tools = []
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
-                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes")):
+                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes")
+                    or fn.__name__ in delegate.HANDS_TOOLS):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
                 self._handlers.pop(fn.__name__, None)  # AUTOPILOT_WIKI_LOOKUPS=0: tools off
@@ -2658,6 +2662,11 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"stop_on must be one of {', '.join(DO_STOP_ON)}, "
                            f"got {stop_on!r}")
         steps = self._do_steps(args)
+        hands = [s["tool"] for s in steps if s["tool"] in delegate.HANDS_TOOLS
+                 and s["tool"] not in self._handlers]
+        if hands:
+            raise ArgError("bad_args", f"{', '.join(sorted(set(hands)))}: the executor's work: "
+                           "hand walking, mining, crafting, fetching and filling to `delegate`")
         for i, st in enumerate(steps, 1):
             if st["tool"] not in self._handlers:
                 raise ArgError("bad_args", f"steps[{i}]: tool {st['tool']!r} is not available "

@@ -227,7 +227,8 @@ async def test_a_stuck_executor_is_killed_after_the_grace(daemon, fake_game, fak
 async def test_yield_and_continue(daemon, fake_game, fake_claude, split):
     split.delegate_yield_s = 0.4
     fake_claude.set(steps=[DELEGATE,
-                           {"call": "walk_to", "args": {"x": 1, "y": 1, "why": "meanwhile"}}]
+                           {"call": "place", "args": {"item": "stone-furnace", "x": 1, "y": 1,
+                                                    "why": "meanwhile"}}]
                     + [{"call": "continue_command", "args": {"why": "wait for the executor"}}] * 12,
                     result=DONE)
     fake_claude.set_executor(steps=[{"call": "observe_self"}, {"sleep": 2.0}], result="DONE late")

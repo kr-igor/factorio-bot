@@ -2,7 +2,7 @@
 alerts that wake a specialist after the planner's call. Fake claude and fake game."""
 import pytest
 
-from autopilot import areas, launcher
+from autopilot import areas, delegate, launcher
 from autopilot.config import Settings
 from autopilot.delegate import EXECUTOR_TOOLS, Delegation
 from autopilot.runs import Run
@@ -226,3 +226,31 @@ async def test_the_start_fingerprint_matches_a_resume(daemon, fake_game, fake_cl
     sha = run.setup["prompt_tools_sha256"]
     prompt = launcher.render_system_prompt(run.objective, specialists=tuple(spec.specialists))
     assert sha == launcher.prompt_tools_sha256(prompt, await daemon._tool_definitions(False))
+
+
+# ------------------------------------------------------------------ the lean planner
+
+
+async def test_a_lean_planner_has_no_hands(game, run, spec):
+    d = Delegation(timeline=run.timeline, game=game, starter=None)
+    planner = await names(build_server(game, run, spec, delegation=d))
+    assert not planner & set(delegate.HANDS_TOOLS)
+    assert {"delegate", "place", "build_plan", "scan", "do"} <= planner
+    r = await build_server(game, run, spec, delegation=d).dispatch(
+        "do", {"steps": [{"tool": "craft", "args": {"recipe": "iron-gear-wheel", "count": 5}}], "why": "w"})
+    assert r["reason"] == "bad_args" and "delegate" in r["detail"]
+    executor = await names(build_server(game, run, spec, role="executor", delegation=d))
+    assert set(delegate.HANDS_TOOLS) <= executor
+    spec.planner_lean = False
+    assert set(delegate.HANDS_TOOLS) <= await names(build_server(game, run, spec, delegation=d))
+    solo = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    spec.planner_lean = True  # no executor: the planner keeps its hands
+    assert set(delegate.HANDS_TOOLS) <= await names(build_server(game, run, spec, delegation=solo))
+
+
+def test_lean_setting_and_prompt():
+    assert Settings.from_env({}).planner_lean
+    assert not Settings.from_env({"AUTOPILOT_PLANNER_LEAN": "0"}).planner_lean
+    lean = launcher.render_system_prompt("x", split=True, lean=True)
+    assert launcher.LEAN_PARAGRAPH in lean
+    assert launcher.LEAN_PARAGRAPH not in launcher.render_system_prompt("x", split=True)

@@ -222,7 +222,8 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "specialist_auto": _flag(env, "AUTOPILOT_SPECIALIST_AUTO", True),
                  "specialist_cooldown_s": _non_negative(env, "AUTOPILOT_SPECIALIST_COOLDOWN_S",
                                                         180.0),
-                 "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 40))}
+                 "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 40)),
+                 "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
         head, sep, rest = raw.partition(":")
@@ -326,6 +327,10 @@ class Settings:
     specialist_auto: bool = True
     specialist_cooldown_s: float = 180.0
     specialist_calls: int = 40
+    # With an executor, the planner has no hands-on tools (delegate.HANDS_TOOLS: walking, mining,
+    # crafting, fetching, filling): a planner call costs ~16x an executor's (live run 2026-12-13:
+    # 40% of the planner's calls were these). AUTOPILOT_PLANNER_LEAN=0 keeps them.
+    planner_lean: bool = True
 
     def specialist_settings(self) -> Settings:
         """These settings for an area specialist's session: its own model when one is set, else
