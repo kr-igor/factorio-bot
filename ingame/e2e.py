@@ -88,6 +88,9 @@ IRON_OBJECTIVE = ("Automate iron plate smelting with burner drills: at least 2 b
                   "iron ore feeding stone furnaces, all fuelled, producing iron plates.")
 AREAS_OBJECTIVE = ("Research automation and then logistics with the lab next to you. Then "
                    "reply OBJECTIVE COMPLETE.")
+AREAS_POWER_OBJECTIVE = ("Build two burner mining drills on iron ore, each feeding a stone "
+                         "furnace, and collect 100 iron plates from them. Then reply OBJECTIVE "
+                         "COMPLETE.")
 AREAS_BOILER_COAL = 20  # the boiler runs dry a few game minutes in: power_short mid-run
 AREAS_KIT = {"coal": 100, "wood": 10, "burner-inserter": 2, "wooden-chest": 2,
              "automation-science-pack": 20}
@@ -258,17 +261,20 @@ def setup_iron(h: Harness) -> dict:
     return {"start": h.rcon("dev_state", {})["position"], "inventory": given.get("inventory")}
 
 
-def setup_areas(h: Harness) -> dict:
+def setup_areas(h: Harness, near: bool = True) -> dict:
     """Area specialists (areas.py) on a real model: dev_scene power (an infinity pipe feeding a
     boiler with AREAS_BOILER_COAL coal, a steam engine, two poles, three gear assemblers), a lab on the same
     network with no research set, and the character beside it with coal, burner inserters,
     chests and red science. The boiler runs dry a few game minutes in: power_short wakes the
     power specialist."""
     h.rcon("dev_give", {"items": {**FREEPLAY_KIT, **AREAS_KIT}, "clear": True})
-    sc_ = h.rcon("dev_scene", {"kind": "power", "coal": AREAS_BOILER_COAL})
+    sc_ = h.rcon("dev_scene", {"kind": "power", "coal": AREAS_BOILER_COAL if near else 2})
     x1, y1 = sc_["area"]["x1"], sc_["area"]["y1"]
     lab = h.rcon("dev_place", {"name": "lab", "positions": [{"x": x1 + 14.5, "y": y1 + 20.5}]})
-    at = h.rcon("dev_teleport", {"x": x1 + 6.5, "y": y1 + 24.5})["position"]
+    # areas_power: the character stays where it was, away from the scene, so only the alert
+    # tells the planner about the power
+    at = h.rcon("dev_teleport", {"x": x1 + 6.5, "y": y1 + 24.5})["position"] if near \
+        else h.rcon("dev_state", {})["position"]
     return {"scene": sc_, "lab": (lab.get("unit_numbers") or [None])[0], "start": at}
 
 
@@ -345,9 +351,9 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             objective = CHOP_OBJECTIVE
             summary["setup"] = setup_chop(h) if fresh else None
             claude_bin = None  # the real `claude`
-        elif scenario == "areas":
-            objective = AREAS_OBJECTIVE
-            summary["setup"] = setup_areas(h) if fresh else None
+        elif scenario in ("areas", "areas_power"):
+            objective = AREAS_OBJECTIVE if scenario == "areas" else AREAS_POWER_OBJECTIVE
+            summary["setup"] = setup_areas(h, near=scenario == "areas") if fresh else None
             extra_env.setdefault("AUTOPILOT_SPECIALISTS", "all")
             claude_bin = None
         elif scenario == "iron":
@@ -545,7 +551,7 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                 "objective_complete_claimed": bool(end_entry.get("objective_complete")),
                 "not_capped": capped is None,
             })
-        elif scenario == "areas":
+        elif scenario in ("areas", "areas_power"):
             ends = [e for e in entries if e.get("kind") == "delegation"
                     and e.get("stage") == "end"]
             alerts = [e for e in entries if e.get("kind") == "specialist_alert"]
@@ -811,7 +817,7 @@ def judge_only(scenario: str, from_save: str, module_plan: str | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="e2e.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenario", choices=["chop", "take_back", "iron", "areas", *sc.SCIENCE,
+    ap.add_argument("scenario", choices=["chop", "take_back", "iron", "areas", "areas_power", *sc.SCIENCE,
                                          "script_copy"])
     ap.add_argument("--max-wall-s", type=float, default=None,
                     help="the run's wall-time cap (companion), all sessions together "
