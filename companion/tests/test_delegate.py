@@ -170,7 +170,7 @@ async def test_the_executor_launch_and_tools(daemon, fake_game, fake_claude, spl
     assert "Do exactly the task" in prompt and "{pacing}" not in prompt
     first = arg("-p")
     assert first.startswith("Task: walk to the tree") and "Done when: you stand there" in first
-    assert "Call budget: 10" in first
+    assert "Call budget: 25" in first
     assert arg("--mcp-config") != fake_claude.launches()[0]["argv"][
         fake_claude.launches()[0]["argv"].index("--mcp-config") + 1]
     planner_model = fake_claude.launches()[0]["argv"]
@@ -198,6 +198,7 @@ async def test_same_model_run_has_no_executor(daemon, fake_game, fake_claude, ds
 
 
 async def test_max_calls_is_enforced(daemon, fake_game, fake_claude, split):
+    split.delegate_min_calls = 1
     args = dict(DELEGATE["args"], max_calls=2)
     fake_claude.set(steps=[{"call": "delegate", "args": args}], result=DONE)
     fake_claude.set_executor(steps=[{"call": "observe_self"}] * 5, result="BLOCKED enough")
@@ -210,6 +211,7 @@ async def test_max_calls_is_enforced(daemon, fake_game, fake_claude, split):
 
 
 async def test_a_stuck_executor_is_killed_after_the_grace(daemon, fake_game, fake_claude, split):
+    split.delegate_min_calls = 1
     args = dict(DELEGATE["args"], max_calls=1)
     fake_claude.set(steps=[{"call": "delegate", "args": args}], result=DONE)
     fake_claude.set_executor(steps=[{"call": "observe_self"}, {"sleep": 60}])
@@ -307,3 +309,13 @@ async def test_executor_usage_is_its_own_rows_in_the_run_usage(daemon, fake_game
     assert tr.window_payload()["executor"]["out"] == ex[0]["output"]
     assert tr.run_totals()["out"] == ex[0]["output"] + planner[0]["output"]
     assert "[exec]" in usage_mod.report(run.dir)
+
+
+async def test_a_low_budget_is_raised_to_the_minimum(daemon, fake_game, fake_claude, split):
+    args = dict(DELEGATE["args"], max_calls=3)
+    fake_claude.set(steps=[{"call": "delegate", "args": args}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "observe_self"}] * 5, result="DONE all")
+    await play(daemon, fake_game, split)
+    r = delegate_result(fake_claude)
+    assert r["status"] == "done" and r["calls"] == 5
+    assert r["max_calls"] == 25 and r["max_calls_asked"] == 3

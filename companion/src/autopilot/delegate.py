@@ -53,6 +53,7 @@ MAX_TASK_CHARS = 1500
 MAX_DONE_CHARS = 500
 MAX_NOTES_CHARS = 800
 DEFAULT_CALLS = 40
+MIN_CALLS = 25  # Settings.delegate_min_calls: a planner's lower max_calls is raised to it
 MAX_CALLS = 120
 REPORT_CHARS = 2000
 BUILT_KEEP = 200
@@ -141,12 +142,13 @@ class Delegation:
 
     def __init__(self, *, timeline, game,
                  starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
-                 yield_s: float = 100.0, grace_s: float = 20.0):
+                 yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS):
         self.timeline = timeline
         self.game = game
         self.starter = starter
         self.yield_s = yield_s
         self.grace_s = grace_s
+        self.min_calls = min_calls
         self.session: ExecutorSession | None = None
         self._task: asyncio.Task | None = None
         self._halt = asyncio.Event()

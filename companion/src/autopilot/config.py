@@ -290,6 +290,7 @@ class Settings:
     executor_effort: str | None = None
     delegate_yield_s: float = 100.0
     delegate_grace_s: float = 20.0
+    delegate_min_calls: int = 25  # a planner's lower max_calls is raised to this
 
     def executor_settings(self) -> Settings | None:
         """These settings for the executor session, or None when it would be the planner's own
@@ -434,6 +435,7 @@ class Settings:
             "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
             "delegate_yield_s": _non_negative(env, "AUTOPILOT_DELEGATE_YIELD_S", 100.0),
             "delegate_grace_s": _non_negative(env, "AUTOPILOT_DELEGATE_GRACE_S", 20.0),
+            "delegate_min_calls": int(_non_negative(env, "AUTOPILOT_DELEGATE_MIN_CALLS", 25)),
             "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
             if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
         }

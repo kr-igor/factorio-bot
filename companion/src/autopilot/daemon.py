@@ -675,7 +675,7 @@ class Daemon:
         if exec_settings is not None:
             a.delegation = delegate.Delegation(
                 timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
-                grace_s=s.delegate_grace_s,
+                grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
                 starter=lambda d, brief: self._start_executor(a, exec_settings, tools_game, d,
                                                               brief))
         server = build_server(tools_game, run, s, guard=a.guard,

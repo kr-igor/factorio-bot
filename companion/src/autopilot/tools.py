@@ -2319,9 +2319,15 @@ class FactorioServer(MCPServer):
                                   or len(notes) > delegate.MAX_NOTES_CHARS):
             raise ArgError("bad_args", f"notes must be a string of at most "
                            f"{delegate.MAX_NOTES_CHARS} characters")
+        asked = calls
+        calls = max(calls, d.min_calls)  # a cheap executor's calls cost little; too few fail
         self.thinking_since, self._thinking_sent = None, None
         try:
-            return await d.start(task, done_when, calls, notes)
+            out = await d.start(task, done_when, calls, notes)
+            if calls != asked and isinstance(out, dict):
+                out["max_calls"] = calls
+                out["max_calls_asked"] = asked
+            return out
         finally:
             self.thinking_since = self._clock()
 
@@ -5496,8 +5502,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                    "coordinates, unit_numbers and plan names it needs.")],
         done_when: Annotated[str, Field(description="A condition the executor can check.")],
         max_calls: Annotated[int | None, Field(
-            description="Tool calls the executor may make (default 40, at most 120; a `do` "
-                        "batch is one call).")] = None,
+            description="Tool calls the executor may make: about 3 per step you expect, or "
+                        "leave it out (default 40, at least 25, at most 120; a `do` batch is one "
+                        "call).")] = None,
         notes: Annotated[str | None, Field(
             description="Facts the executor needs that are not in the task.")] = None,
     ) -> str:
