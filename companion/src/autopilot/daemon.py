@@ -703,13 +703,13 @@ class Daemon:
             await a.delegation.abort("stopped")
         a.delegation = None
         if exec_settings is not None or s.specialists:
-            spec_settings = s.specialist_settings() if s.specialists else None
             a.delegation = delegate.Delegation(
                 timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
                 grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
                 executor=exec_settings is not None,
                 starter=lambda d, brief: self._start_executor(
-                    a, spec_settings if d.area else exec_settings, tools_game, d, brief))
+                    a, s.specialist_settings(d.area) if d.area else exec_settings, tools_game,
+                    d, brief))
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
                               context_notice=lambda: self._context_notice(a),

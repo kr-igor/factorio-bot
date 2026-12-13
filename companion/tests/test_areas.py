@@ -318,3 +318,25 @@ def test_specialists_get_200_calls_and_a_150k_context():
     assert delegate.MAX_CALLS == 200
     s = Settings.from_env({"AUTOPILOT_SPECIALIST_CALLS": "60", "AUTOPILOT_SPECIALIST_CONTEXT": "90000"})
     assert s.specialist_calls == 60 and s.specialist_context_tokens == 90_000
+
+
+def test_one_area_can_have_its_own_model():
+    s = Settings.from_env({"AUTOPILOT_SPECIALISTS": "all", "AUTOPILOT_SPECIALIST": "claude-haiku-5-5",
+                           "AUTOPILOT_SPECIALIST_POWER": "claude-sonnet-5-5"})
+    assert s.specialist_settings("power").claude_model == "claude-sonnet-5-5"
+    assert s.specialist_settings("supply").claude_model == "claude-haiku-5-5"
+    assert s.specialist_settings("power").executor_model_id is None
+    s = Settings.from_env({"AUTOPILOT_SPECIALISTS": "all", "AUTOPILOT_EXECUTOR": "claude-haiku-5-5",
+                           "AUTOPILOT_SPECIALIST_DEFENCE": "claude:claude-sonnet-5-5"})
+    assert s.specialist_settings("defence").claude_model == "claude-sonnet-5-5"
+    assert s.specialist_settings("research").claude_model == "claude-haiku-5-5"  # the executor's
+
+
+async def test_the_power_specialist_launches_on_its_own_model(daemon, fake_game, fake_claude, spec):
+    spec.specialist_area_models = {"power": (None, "claude-sonnet-5-5")}
+    fake_game.game_events.append(POWER)
+    fake_claude.set(steps=[{"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "power"}], result="DONE")
+    await play(daemon, fake_game, spec)
+    argv = fake_claude.launches("specialist:power")[0]["argv"]
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"

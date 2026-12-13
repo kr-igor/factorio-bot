@@ -23,10 +23,12 @@ before it yields, default 100) and AUTOPILOT_DELEGATE_GRACE_S (seconds the execu
 report after its call budget is used, default 20).
 Area specialists (areas.py): AUTOPILOT_SPECIALISTS ("all" or a comma list of power, research,
 defence, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
-executor's, else the planner's) and AUTOPILOT_SPECIALIST_EFFORT, AUTOPILOT_SPECIALIST_AUTO (1, the
+executor's, else the planner's), AUTOPILOT_SPECIALIST_<AREA> (one area's own model, e.g.
+AUTOPILOT_SPECIALIST_POWER=claude-sonnet-5-5) and AUTOPILOT_SPECIALIST_EFFORT, AUTOPILOT_SPECIALIST_AUTO (1, the
 default: alerts wake them; 0: only the planner's `specialist` call), AUTOPILOT_SPECIALIST_COOLDOWN_S
 (wall seconds after an area's session before an alert wakes it again, default 180) and
-AUTOPILOT_SPECIALIST_CALLS (an alert's call budget, default 40).
+AUTOPILOT_SPECIALIST_CALLS (an alert's call budget and the least a specialist gets, default 200),
+AUTOPILOT_SPECIALIST_CONTEXT (context tokens past which a specialist reports, default 150000).
 Wiki (wiki.py): AUTOPILOT_WIKI_LOOKUPS (lookups per run for wiki_search and wiki together;
 default 30, 0 turns both tools off).
 Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
@@ -46,7 +48,7 @@ import os
 import shutil
 from collections.abc import Mapping
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
@@ -216,6 +218,14 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
     return out
 
 
+def _player_model(raw: str) -> tuple[str | None, str | None]:
+    """`[claude|local|codex:]model` as (player or None, model or None)."""
+    head, sep, rest = raw.partition(":")
+    if sep and head.strip().lower() in ("claude", "local", "codex"):
+        return head.strip().lower(), rest.strip() or None
+    return None, raw
+
+
 def _specialists_from_env(env: Mapping[str, str]) -> dict:
     from autopilot import areas
     out: dict = {"specialists": areas.parse_areas(env.get("AUTOPILOT_SPECIALISTS")),
@@ -228,12 +238,13 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
-        head, sep, rest = raw.partition(":")
-        if sep and head.strip().lower() in ("claude", "local", "codex"):
-            out["specialist_player"], out["specialist_model_id"] = head.strip().lower(), \
-                rest.strip() or None
-        else:
-            out["specialist_model_id"] = raw
+        out["specialist_player"], out["specialist_model_id"] = _player_model(raw)
+    # AUTOPILOT_SPECIALIST_<AREA>: one area's own model (e.g. POWER=claude-sonnet-5-5)
+    per_area = {area: _player_model(env[f"AUTOPILOT_SPECIALIST_{area.upper()}"].strip())
+                for area in areas.AREAS
+                if env.get(f"AUTOPILOT_SPECIALIST_{area.upper()}", "").strip()}
+    if per_area:
+        out["specialist_area_models"] = per_area
     if env.get("AUTOPILOT_SPECIALIST_EFFORT"):
         out["specialist_effort"] = _effort(env["AUTOPILOT_SPECIALIST_EFFORT"])
     return out
@@ -333,27 +344,31 @@ class Settings:
     # handoff_tokens, 60k). Live run 2026-12-13: every specialist hit 60k after 25-40 calls,
     # mid-build; Haiku's window is 200k and its calls are cheap.
     specialist_context_tokens: int = 150_000
+    # One area's own (player, model) over specialist_player / specialist_model_id.
+    specialist_area_models: dict = field(default_factory=dict)
     # With an executor, the planner has no hands-on tools (delegate.HANDS_TOOLS: walking, mining,
     # crafting, fetching, filling): a planner call costs ~16x an executor's (live run 2026-12-13:
     # 40% of the planner's calls were these). AUTOPILOT_PLANNER_LEAN=0 keeps them.
     planner_lean: bool = True
 
-    def specialist_settings(self) -> Settings:
-        """These settings for an area specialist's session: its own model when one is set, else
-        the executor's, else the planner's."""
+    def specialist_settings(self, area: str | None = None) -> Settings:
+        """These settings for an area specialist's session: the area's own model when one is
+        set, else the specialists' model, else the executor's, else the planner's."""
         base = self.executor_settings() or replace(
             self, executor_player=None, executor_model_id=None, executor_effort=None)
-        if not (self.specialist_player or self.specialist_model_id or self.specialist_effort):
+        own = self.specialist_area_models.get(area) if area else None
+        s_player, s_model = own if own else (self.specialist_player, self.specialist_model_id)
+        if not (s_player or s_model or self.specialist_effort):
             return base
-        player = self.specialist_player or self.player
+        player = s_player or self.player
         changes: dict = {"player": player, "effort": self.specialist_effort or self.effort,
                          "executor_player": None, "executor_model_id": None,
                          "executor_effort": None}
-        if self.specialist_model_id:
+        if s_model:
             if player == "claude":
-                changes.update(claude_model=self.specialist_model_id, player_model_id=None)
+                changes.update(claude_model=s_model, player_model_id=None)
             else:
-                changes["player_model_id"] = self.specialist_model_id
+                changes["player_model_id"] = s_model
         elif player != self.player:
             changes["player_model_id"] = None
         return replace(self, **changes)
