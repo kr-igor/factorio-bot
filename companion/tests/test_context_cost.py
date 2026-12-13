@@ -10,7 +10,7 @@ from autopilot import compact, tiers
 from autopilot.tools import _compact_options
 
 TOOL_LIST_BUDGET_TOKENS = 12000
-PROMPT_BUDGET_TOKENS = 7000
+PROMPT_BUDGET_TOKENS = 7500  # raised for the belt, delegation and new-tier rules (12 Dec)
 
 
 async def test_report(tools, live_run, capsys):
