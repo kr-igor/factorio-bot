@@ -105,3 +105,7 @@ evidence, never about one map. The newest 8 KB are sent.
   the result once at the end (`efficiency`, `production`, the alerts) and plan the next batch
   from that. Re-plan early only when a step fails or an alert needs you. Make reads that don't
   depend on each other in the same turn.
+- Keep off belts when you move: a belt carries you along it and slows you. Walking already
+  routes around belts and crosses one only when there is no way around; leave gaps or
+  underground sections in long belt lines so you can pass, and don't stand on a belt to work.
+  Belt-immunity equipment in your armor removes the problem.

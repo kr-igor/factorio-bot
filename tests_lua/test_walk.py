@@ -206,3 +206,40 @@ def test_uncharted_goal_with_a_player_connected_is_refused(rt):
     assert s["status"] == "blocked" and s["reason"] == "goal_uncharted"
     assert s["report"]["nearest_charted"] == {"x": 256, "y": 0}
     assert "uncharted" in s["report"]["detail"] and rt.path_requests() == []
+
+
+def _belt_layer(rt):
+    rt.lua.execute("prototypes.collision_layer = {transport_belt = {}, player = {}}")
+
+
+def test_the_path_avoids_belts_first_then_crosses_them(rt):
+    _belt_layer(rt)
+    walk(rt, 10, 0)
+    (first,) = rt.path_requests()
+    layers = first.params.collision_mask.layers
+    assert layers.transport_belt is True and layers.player is True
+    rt.path_failed()  # no way around the belts
+    s = rt.status("c1")
+    assert s["status"] == "running" and len(rt.path_requests()) == 2
+    second = rt.path_requests()[1].params.collision_mask.layers
+    assert second.transport_belt is None and second.player is True
+    assert "belts_crossed" in [e["event"] for e in s["events"]]
+    rt.path_failed()  # nor across them
+    assert rt.status("c1")["reason"] == "no_path"
+
+
+def test_belt_immunity_equipment_walks_over_belts(rt):
+    _belt_layer(rt)
+    rt.lua.execute("""
+      local c = game.get_player(1).character
+      c.grid = {equipment = {{type = "belt-immunity-equipment", name = "belt-immunity-equipment"}}}
+    """)
+    walk(rt, 10, 0)
+    (req,) = rt.path_requests()
+    assert req.params.collision_mask.layers.transport_belt is None
+
+
+def test_an_unknown_belt_layer_leaves_the_mask_alone(rt):
+    walk(rt, 10, 0)  # the fake has no prototypes.collision_layer
+    (req,) = rt.path_requests()
+    assert req.params.collision_mask.layers.transport_belt is None

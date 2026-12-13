@@ -16,6 +16,9 @@
 -- A no_path first retries once from the nearest free spot, but only when the character's box
 -- really collides at its position (a box query that leaves the character itself out), not on a
 -- rounding difference.
+-- Belts: the path first avoids transport belts, splitters and undergrounds (walking on a belt
+-- carries the character along it and slows it); with no such path it asks again with belts
+-- walkable and notes `belts_crossed`. A character wearing belt-immunity equipment walks over them.
 -- Report: {position, distance_walked, ticks}.
 --
 -- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
@@ -91,12 +94,46 @@ local function start_collides(c)
   return ok and v == true
 end
 
+local BELT_LAYER = "transport_belt"
+
+-- The belt collision layer exists in this game version (a mask naming an unknown layer errors).
+local function belt_layer_known()
+  local ok, v = pcall(function() return prototypes.collision_layer[BELT_LAYER] ~= nil end)
+  return ok and v == true
+end
+
+-- True when the character wears belt-immunity equipment (belts then do not move it).
+local function belt_immune(c)
+  local ok, v = pcall(function()
+    local grid = c.grid
+    if grid == nil then return false end
+    for _, eq in pairs(grid.equipment) do
+      if eq.type == "belt-immunity-equipment" then return true end
+    end
+    return false
+  end)
+  return ok and v == true
+end
+
+-- The character's collision mask, with belts as obstacles when the walk avoids them.
+local function path_mask(proto, avoid_belts)
+  local mask = proto.collision_mask
+  if not avoid_belts then return mask end
+  local layers = {}
+  for name in pairs(mask.layers) do layers[name] = true end
+  layers[BELT_LAYER] = true
+  local out = {}
+  for k, v in pairs(mask) do out[k] = v end
+  out.layers = layers
+  return out
+end
+
 local function request(ctx, start)
   local c, slot = ctx.character, ctx.slot
   local proto = c.prototype
   slot.path_id = c.surface.request_path{
     bounding_box = proto.collision_box,
-    collision_mask = proto.collision_mask,
+    collision_mask = path_mask(proto, slot.avoid_belts),
     start = start or c.position,
     goal = slot.goal,
     force = c.force,
@@ -137,6 +174,7 @@ function walk.start(ctx, args)
             report = {position = {x = round(pos.x), y = round(pos.y)}, distance_walked = 0,
                       detail = detail, nearest_charted = near}}
   end
+  slot.avoid_belts = belt_layer_known() and not belt_immune(ctx.character)
   request(ctx)
 end
 
@@ -181,6 +219,13 @@ function walk.on_event(ctx, name, ev)
     return nil
   end
   if ev.path == nil then
+    -- No path around the belts: cross them.
+    if slot.avoid_belts then
+      slot.avoid_belts = false
+      ctx.note("belts_crossed", {})
+      request(ctx, slot.lead_in)
+      return nil
+    end
     -- The pathfinder refuses a start the character's box overlaps (a cliff edge, a building
     -- placed against it). Only when the box really collides here, and once per walk: path from
     -- the nearest free spot within 2 tiles; the character walks to that spot first (real
