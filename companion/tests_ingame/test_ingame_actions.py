@@ -133,6 +133,51 @@ def test_walk_open_ground_finishes_and_pauses(h):
     assert state(h)["walking_state"]["walking"] is False
 
 
+def _belts(h, positions):
+    r = h.rcon("dev_place", {"name": "transport-belt", "positions": positions})
+    assert r["ok"] is True and len(r["unit_numbers"]) == len(positions), r
+    return r["unit_numbers"]
+
+
+def test_walk_goes_around_a_short_belt_line(h):
+    """Walking routes around belts (the transport_belt layer exists in this game: a mask naming
+    an unknown layer would leave belts walkable and this walk straight)."""
+    start, goal = open_ground(h)
+    dx, dy = goal["x"] - start["x"], goal["y"] - start["y"]
+    n = math.hypot(dx, dy)
+    ux, uy = dx / n, dy / n
+    mx, my = start["x"] + dx / 2, start["y"] + dy / 2
+    built = _belts(h, [{"x": math.floor(mx - uy * k) + 0.5, "y": math.floor(my + ux * k) + 0.5}
+                       for k in (-1, 0, 1)])
+    try:
+        start_run(h)
+        act(h, "w1", "walk_to", goal)
+        s = wait_end(h, "w1")
+        events = [e["event"] for e in s["events"]]
+        print("walk around belts", s["report"], events)
+        assert s["status"] == "finished", s
+        assert "belts_crossed" not in events
+        assert s["report"]["distance_walked"] > n + 0.3  # a detour, not straight over
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": built})
+
+
+def test_walk_onto_belts_crosses_them_when_there_is_no_way_around(h):
+    start, goal = open_ground(h)
+    gx, gy = math.floor(goal["x"]), math.floor(goal["y"])
+    built = _belts(h, [{"x": gx + i + 0.5, "y": gy + j + 0.5}
+                       for i in (-2, -1, 0, 1, 2) for j in (-2, -1, 0, 1, 2)])
+    try:
+        start_run(h)
+        act(h, "w1", "walk_to", {"x": gx + 0.5, "y": gy + 0.5, "tolerance": 0.5})
+        s = wait_end(h, "w1")
+        events = [e["event"] for e in s["events"]]
+        print("walk onto belts", s["report"], events)
+        assert "belts_crossed" in events
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": built})
+
+
 def test_walk_into_water_is_no_path(h):
     teleport(h, 0, 0)
     w = h.rcon("dev_find", {"what": "water"})
