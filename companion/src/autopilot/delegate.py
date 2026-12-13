@@ -178,6 +178,8 @@ class Delegation:
         self.n = 0
         self.area: str | None = None  # the running session's area; None: an executor
         self.on_end: Callable[[str | None, str, str], None] | None = None
+        # A specialist's DONE checked against the game (tools.py `_verify`): a disagreement, or None
+        self.verify: Callable[[str], Awaitable[str | None]] | None = None
         self.watch: Any = None  # the planner's areas.AreaWatch, when alerts wake specialists
 
     @property
@@ -348,6 +350,16 @@ class Delegation:
                              halt=reason, calls=self.calls, game_minutes=self._minutes(),
                              model=s.model, player=s.player, usage=s.usage,
                              exit_code=info.code, **({"area": self.area} if self.area else {}))
+        watch_status = status
+        if self.area and status == "done" and self.verify is not None:
+            with contextlib.suppress(Exception):
+                disagree = await self.verify(self.area)
+                if disagree:
+                    result["check"] = {"ok": False, "detail": disagree}
+                    self.timeline.record("delegation", stage="check", n=self.n, area=self.area,
+                                         ok=False, detail=disagree)
+                    watch_status = "unverified"
+                    report = f"DONE said, but {disagree}. {report or ''}"
         if self.on_end is not None:
-            self.on_end(self.area, status, report or "")
+            self.on_end(self.area, watch_status, report or "")
         return result

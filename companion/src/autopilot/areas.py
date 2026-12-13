@@ -31,12 +31,20 @@ from typing import Any
 AREAS = ("power", "research", "defence", "supply")
 
 # Game events (mod: events.lua, machines.lua, defences.lua, supply.lua) that wake an area.
+# Every game event that asks for action has an area (watch.lua lists the events). The rest are
+# news for the planner only: built, defended, alert (the player's), enemies_charted,
+# resources_charted, machines_underused (tuning), platform_trouble and rocket_ready (space: no
+# specialist yet).
 TRIGGERS: dict[str, tuple[str, ...]] = {
     "power": ("power_short", "power_low"),
     "research": ("research_finished",),
-    "defence": ("defences_low", "attacked"),
-    "supply": ("supply_short",),
+    "defence": ("defences_low", "attacked", "destroyed", "enemy_base_near",
+                "pollution_at_spawner", "pollution_near_spawners"),
+    "supply": ("supply_short", "belt_contaminated", "machines_down", "construction_stalled",
+               "train_stuck"),
 }
+NEWS_ONLY = ("built", "defended", "alert", "enemies_charted", "resources_charted",
+             "machines_underused", "platform_trouble", "rocket_ready")
 
 # Tools a specialist has beyond the executor's (delegate.EXECUTOR_TOOLS), per area; every
 # specialist also has `area_notes`.
@@ -113,7 +121,14 @@ def area_of(event: Any, areas: tuple[str, ...]) -> str | None:
     return None
 
 
+POWER_ASK = ("Restore it so it lasts: if max generation is below demand, build more generation "
+             "(boilers and engines, fuelled automatically); refuelling by hand is only a stopgap.")
 ALERT_ASK = {
+    "power_low": POWER_ASK,
+    "power_short": POWER_ASK,
+    "belt_contaminated": "A belt carries an item its consumers do not take. Find where it gets on "
+                         "(the event's via / enters_at, else its suspects: inserters that may put "
+                         "it there), stop that leak, then clear the item off the belts.",
     "research_finished": "Nothing is being researched now: queue the next several researches "
                          "toward the objective. If the labs lack packs or power, name what is "
                          "missing in your report and stop there: making packs is the supply "
@@ -131,7 +146,44 @@ def alert_text(event: dict) -> str:
     if len(body) > ALERT_DETAIL_CHARS:
         body = body[:ALERT_DETAIL_CHARS] + "..."
     ask = ALERT_ASK.get(str(event.get("event")), "Find the cause and fix it.")
-    return f"Alert from the game: {event.get('event')}. {ask} Event: {body}"
+    return f"Alert from the game: {event.get('event')}. {capacity(event)}{ask} Event: {body}"
+
+
+def capacity(event: dict) -> str:
+    """A power alert's demand against the network's max generation, in MW, when both are known."""
+    d, g = event.get("demand_w"), event.get("production_max_w")
+    if not isinstance(d, (int, float)) or not isinstance(g, (int, float)) or d <= 0:
+        return ""
+    short = f": {round((d - g) / 1e6, 1)} MW short" if g < d else ""
+    return f"Demand {round(d / 1e6, 1)} MW, max generation {round(g / 1e6, 1)} MW{short}. "
+
+
+# The done condition of an event when it differs from its area's (ALERT_DONE).
+EVENT_DONE = {
+    "machines_down": "the machines named work again, or you report why not",
+    "construction_stalled": "the ghosts named are built, or you report why not",
+    "train_stuck": "the trains named run again, or you report why not",
+    "destroyed": "what was destroyed is defended and rebuilt, or you report why not",
+    "enemy_base_near": "the base named is cleared or the buildings near it defended, or you "
+                       "report why not",
+    "pollution_at_spawner": "the spawners the pollution reaches are cleared or the factory's "
+                            "edge toward them is defended, or you report why not",
+    "pollution_near_spawners": "the spawners the pollution reaches are cleared or the factory's "
+                               "edge toward them is defended, or you report why not",
+    "belt_contaminated": "nothing puts the item on the line any more and its belts are clear of "
+                         "it, or you report why not",
+}
+
+
+def alert_done(area: str, event: dict) -> str:
+    return EVENT_DONE.get(str(event.get("event")), ALERT_DONE[area])
+
+
+# A specialist's DONE is checked against the game after its session (tools.py `_verify`): power
+# networks at least this satisfied.
+POWER_OK = 0.95
+# While a network is below this, supply and research alerts wait: their shortages follow from it.
+POWER_FIRST_BELOW = 0.5
 
 
 ALERT_DONE = {
@@ -227,7 +279,7 @@ class AreaWatch:
         self.last_end[area] = now
         self.pending.pop(area, None)  # what came in while it worked was its to see
         event = self.current.pop(area, None)
-        if event is not None and status in ("blocked", "budget"):
+        if event is not None and status in ("blocked", "budget", "unverified"):
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
             self.quiet[alert_key(area, event)] = (now + self.quiet_s, status, head)
 

@@ -33,7 +33,10 @@
 --   2. else following the item downstream from H (on to the next belt even if the item has not
 --      reached it) to the first belt that also has an input without the item: a merge, via "transport-belt side-load from the <side>" (or "splitter"),
 --      enters_at = the last belt carrying only the item, line_at = the belt it joins;
---   3. else entry_unknown = true, line_at = H.
+--   3. else entry_unknown = true, line_at = H, and suspects (when any): up to MAX_SUSPECTS
+--      inserters dropping on any belt of the line that hold the item, or pick it from a chest or
+--      a finished-output slot holding it, an assembler making it or a belt carrying it, nearest
+--      to H first: {x, y, unit_number, why}.
 --
 -- belt_contaminated: {item, lane ("left" | "right" | "both": where it sits, looking along the
 --   belts' way), line_at {x, y}, enters_at? {x, y}, via?, entry_unknown?,
@@ -57,6 +60,7 @@
 
 local sweep = require("scripts.sweep")
 local belts = require("scripts.belts")
+local honesty = require("scripts.honesty")
 
 local contamination = {}
 
@@ -68,6 +72,7 @@ contamination.NODES_PER_TICK = 30
 contamination.MAX_NODES = 300
 contamination.MAX_EVENTS = 3
 contamination.MAX_LISTED = 6
+contamination.MAX_SUSPECTS = 3
 contamination.MAX_AREA = 3
 
 local BELT_TYPES = {["transport-belt"] = true, ["underground-belt"] = true, ["splitter"] = true,
@@ -202,6 +207,65 @@ end
 ---------------------------------------------------------------------------- evaluating a line
 
 -- The line's nodes (id -> node) against the inserter index: the flagged items, as findings.
+-- Why an inserter could be putting `item` on the line: it holds it, or its pickup holds it in a
+-- chest or a finished-output slot, makes it (an assembler's recipe), or is a belt carrying it.
+local function feeds_item(ins, item)
+  local holds = try(function()
+    local hs = ins.e.held_stack
+    return hs.valid_for_read and hs.name == item
+  end)
+  if holds then return "holds " .. item end
+  local src = ins.pickup
+  if src == nil or not src.valid then return nil end
+  if src.type == "assembling-machine" then
+    local r = try(function() return src.get_recipe() end)
+    for _, p in pairs(r and try(function() return r.products end) or {}) do
+      if p.name == item then return "from " .. src.name .. " making " .. item end
+    end
+  end
+  if BELT_TYPES[src.type] then
+    for i = 1, 2 do
+      local line = try(function() return src.get_transport_line(i) end)
+      for _, it in pairs(line and try(function() return line.get_contents() end) or {}) do
+        if it.name == item then return "from a belt carrying " .. item end
+      end
+    end
+    return nil
+  end
+  for _, inv in ipairs(try(function() return honesty.entity_inventories(src) end) or {}) do
+    if inv.class == "chest" or inv.class == "output" then
+      local c = try(function() return inv.inventory.get_item_count(item) end)
+      if type(c) == "number" and c > 0 then return "from " .. src.name .. " holding " .. item end
+    end
+  end
+  return nil
+end
+
+-- When the entry is unknown: the inserters dropping on any belt of the line that could be putting
+-- the item there (feeds_item), nearest to the contaminated head first, at most MAX_SUSPECTS.
+local function suspects(pass, nodes, item, head)
+  local out = {}
+  for _, n in pairs(nodes) do
+    for _, ins in ipairs(pass.drop[n.id] or {}) do
+      if ins.e.valid then
+        local why = feeds_item(ins, item)
+        if why then
+          local p = ins.e.position
+          out[#out + 1] = {x = r2(p.x), y = r2(p.y), unit_number = ins.e.unit_number, why = why,
+                           d = (p.x - head.e.position.x) ^ 2 + (p.y - head.e.position.y) ^ 2}
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.d ~= b.d then return a.d < b.d end
+    return (a.unit_number or 0) < (b.unit_number or 0)
+  end)
+  for i = #out, contamination.MAX_SUSPECTS + 1, -1 do out[i] = nil end
+  for _, o in ipairs(out) do o.d = nil end
+  return out
+end
+
 local function evaluate(a, pass)
   local nodes = a.nodes
   a.line_id = nil
@@ -390,7 +454,11 @@ local function evaluate(a, pass)
         cur = nxt
       end
     end
-    if not f.via then f.entry_unknown = true end
+    if not f.via then
+      f.entry_unknown = true
+      local sus = suspects(pass, nodes, item, head)
+      if #sus > 0 then f.suspects = sus end
+    end
     -- what the consumers downstream of line_at take, among the items on the followed belts
     local at = nil
     for _, n in ipairs(order) do

@@ -348,3 +348,28 @@ def test_a_second_item_or_line_is_raised_at_once(crt):
     for b in (belts[3], belts[4], belts[5]):
         g.carry(b, t({"iron-plate": 3}), t({"iron-plate": 1, "coal": 1, "stone": 1}))
     assert [e["item"] for e in contaminated(crt, 4000)] == ["stone"]
+
+
+def test_an_unknown_entry_lists_suspect_inserters_feeding_the_item(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    put_coal_on_line(crt, belts)
+    g = crt.lua.globals()
+    coal_chest = crt.add_entity(name="wooden-chest", type="container", x=1.5, y=12.5,
+                                unit_number=330, half=0.35, inventories=[{"coal": 40}])
+    plate_chest = crt.add_entity(name="wooden-chest", type="container", x=0.5, y=12.5,
+                                 unit_number=331, half=0.35, inventories=[{"iron-plate": 9}])
+    g.inserter(332, 1.5, 11.5, coal_chest, belts[2])   # upstream of the coal, idle: a suspect
+    g.inserter(333, 0.5, 11.5, plate_chest, belts[1])  # feeds iron: not a suspect
+    (e,) = contaminated(crt)
+    assert e["entry_unknown"] is True
+    assert e["suspects"] == [{"x": 1.5, "y": 11.5, "unit_number": 332,
+                              "why": "from wooden-chest holding coal"}]
+
+
+def test_no_suspects_without_a_feeding_inserter(crt):
+    start(crt)
+    belts, _ = iron_line(crt)
+    put_coal_on_line(crt, belts)
+    (e,) = contaminated(crt)
+    assert e["entry_unknown"] is True and "suspects" not in e

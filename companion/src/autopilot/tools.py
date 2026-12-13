@@ -765,6 +765,8 @@ class FactorioServer(MCPServer):
                     watch = self.watch
                     delegation.on_end = (lambda area, status, report:
                                          watch.ended(area, status, report) if area else None)
+            if settings.specialists:
+                delegation.verify = self._verify
         if role == "specialist":
             self._handlers["area_notes"] = self._area_notes
         if role in ("executor", "specialist"):
@@ -2498,13 +2500,53 @@ class FactorioServer(MCPServer):
                     continue
             if event is None:
                 continue
+            if area in ("supply", "research") and "power" in w.areas:
+                weak = await self._weak_networks(areas.POWER_FIRST_BELOW)
+                if weak:  # power first: keep the alert for later, wake nothing now
+                    w.pending.setdefault(area, event)
+                    w.current.pop(area, None)
+                    return None
             self.run_record.timeline.record("specialist_alert", area=area, alert=event)
             calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
             calls = min(calls, areas.ALERT_CALLS.get(area, calls))
             left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
             return await self._run_specialist(area, areas.alert_text(event),
-                                              areas.ALERT_DONE[area], calls,
+                                              areas.alert_done(area, event), calls,
                                               wait_s=max(0.0, min(left, self.delegation.yield_s)))
+
+    async def _weak_networks(self, below: float) -> list[dict]:
+        """The electric networks with demand whose satisfaction is below `below` ([] when the
+        game can't be read)."""
+        try:
+            r = await self.game.power()
+        except (GameError, RconUnavailable):
+            return []
+        out = []
+        for n in (r.get("networks") or []) if isinstance(r, dict) else []:
+            sat, demand = n.get("satisfaction"), n.get("demand_w") or 0
+            if isinstance(sat, (int, float)) and demand > 0 and sat < below:
+                out.append(n)
+        return out
+
+    async def _verify(self, area: str) -> str | None:
+        """A specialist said DONE: what the game says against it, or None when it agrees (or
+        there is nothing to check for the area)."""
+        if area == "power":
+            weak = await self._weak_networks(areas.POWER_OK)
+            if weak:
+                n = min(weak, key=lambda x: x.get("satisfaction", 0))
+                return (f"power satisfaction is {round(n['satisfaction'], 2)} on network "
+                        f"{n.get('network')} after the run (demand "
+                        f"{round((n.get('demand_w') or 0) / 1e6, 1)} MW, max generation "
+                        f"{round((n.get('production_max_w') or 0) / 1e6, 1)} MW)")
+        elif area == "research":
+            try:
+                r = await self.game.research(None)
+            except (GameError, RconUnavailable):
+                return None
+            if isinstance(r, dict) and not r.get("current"):
+                return "nothing is being researched after the run"
+        return None
 
     async def _area_notes(self, args: dict) -> dict:
         text = args.get("text")

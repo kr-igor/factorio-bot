@@ -340,3 +340,58 @@ async def test_the_power_specialist_launches_on_its_own_model(daemon, fake_game,
     await play(daemon, fake_game, spec)
     argv = fake_claude.launches("specialist:power")[0]["argv"]
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+
+
+# ------------------------------------------------------------------ every alert has an owner
+
+def test_every_game_event_has_an_area_or_is_news():
+    import re
+    from pathlib import Path
+    mod = Path(__file__).resolve().parents[2] / "mod" / "claude-autopilot"
+    names = set()
+    for f in [mod / "control.lua", *(mod / "scripts").glob("*.lua")]:
+        names |= set(re.findall(r'event = "([a-z_]+)"', f.read_text()))
+    assert len(names) >= 20
+    owned = {e for ev in areas.TRIGGERS.values() for e in ev}
+    assert not owned & set(areas.NEWS_ONLY)
+    assert names - owned - set(areas.NEWS_ONLY) == set(), "a game event with no owner"
+
+
+def test_a_power_alert_says_how_short_generation_is():
+    t = areas.alert_text({"event": "power_low", "demand_w": 24_300_000, "production_max_w": 14_400_000})
+    assert "Demand 24.3 MW, max generation 14.4 MW: 9.9 MW short." in t and "stopgap" in t
+    assert "MW" not in areas.alert_text({"event": "power_low"}).split("Event:")[0]
+
+
+def test_contamination_wakes_supply_with_its_own_done():
+    assert areas.area_of({"event": "belt_contaminated"}, areas.AREAS) == "supply"
+    e = {"event": "belt_contaminated", "item": "coal"}
+    assert "clear" in areas.alert_done("supply", e) and "suspects" in areas.alert_text(e)
+    assert areas.alert_done("supply", {"event": "supply_short"}) == areas.ALERT_DONE["supply"]
+
+
+WEAK = {"networks": [{"network": 2, "satisfaction": 0.15, "demand_w": 24_000_000,
+                      "production_max_w": 1_800_000}]}
+
+
+async def test_power_first_keeps_a_supply_alert_waiting(game, run, spec, fake_game, live_run):
+    fake_game.power_reply = WEAK
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, delegation=d)
+    server.watch.cooldown_s = 0
+    server.watch.add({"events": [STONE]})
+    assert await server._wake_specialist(0.0) is None
+    assert server.watch.due() == "supply" and not d.busy  # still pending, nothing started
+    assert await server._verify("power") and "0.15" in await server._verify("power")
+
+
+async def test_a_done_power_specialist_is_checked(daemon, fake_game, fake_claude, spec):
+    fake_game.power_reply = WEAK
+    fake_game.game_events.append(POWER)
+    fake_claude.set(steps=[{"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "power"}], result="DONE refuelled")
+    run = await play(daemon, fake_game, spec)
+    woke = [r["specialist"] for r in planner_results(fake_claude) if "specialist" in r]
+    assert woke and woke[0]["check"]["ok"] is False and "0.15" in woke[0]["check"]["detail"]
+    checks = [e for e in kinds(run, "delegation") if e["stage"] == "check"]
+    assert checks and checks[0]["area"] == "power"
