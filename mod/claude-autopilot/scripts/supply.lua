@@ -642,7 +642,8 @@ end
 -- it has been starved on that item is kept per machine across passes. At the end of a pass an
 -- item with >= MIN_MACHINES machines starved on it for >= STARVED_TICKS raises supply_short
 -- (at most once per ALERT_GAP_TICKS per item), with the item's produced (production statistics,
--- last minute) and demanded (consumers at full speed, from the same pass) items per second.
+-- last minute) and demanded (consumers at full speed, from the same pass) items per second, and
+-- `at`: one starved machine's position (where ap_trace starts).
 supply.CHUNKS_PER_TICK = 20
 supply.PASS_TICKS = 1800
 supply.MIN_MACHINES = 5
@@ -658,7 +659,7 @@ local function start_pass(st, surface)
   pcall(function()
     for c in surface.get_chunks() do chunks[#chunks + 1] = {c.x, c.y} end
   end)
-  st.pass = {chunks = chunks, i = 1, starved = {}, groups = {}, cache = {}}
+  st.pass = {chunks = chunks, i = 1, starved = {}, groups = {}, cache = {}, where = {}}
 end
 
 local function finish_pass(st, force, surface, push)
@@ -690,7 +691,7 @@ local function finish_pass(st, force, surface, push)
         end
       end
       local r = rates(force, surface, {item})[item]
-      push({event = "supply_short", item = item, machines = n,
+      push({event = "supply_short", item = item, machines = n, at = (pass.where or {})[item],
             produced_per_s = r2(r.produced), demand_per_s = r2(demand)})
     end
   end
@@ -717,7 +718,14 @@ local function read_chunk(st, force, surface, cx, cy)
           local lacks = H.lacks_of(e, rname, observe.contents(e).input)
           if lacks then
             local t = {}
-            for item in pairs(lacks) do t[item] = true end
+            for item in pairs(lacks) do
+              t[item] = true
+              pass.where = pass.where or {}  -- a pass begun before `where` existed
+              if pass.where[item] == nil then
+                pass.where[item] = {x = math.floor(e.position.x * 10 + 0.5) / 10,
+                                    y = math.floor(e.position.y * 10 + 0.5) / 10}
+              end
+            end
             pass.starved[e.unit_number] = t
           end
         end

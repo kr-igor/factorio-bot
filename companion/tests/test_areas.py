@@ -395,3 +395,88 @@ async def test_a_done_power_specialist_is_checked(daemon, fake_game, fake_claude
     assert woke and woke[0]["check"]["ok"] is False and "0.15" in woke[0]["check"]["detail"]
     checks = [e for e in kinds(run, "delegation") if e["stage"] == "check"]
     assert checks and checks[0]["area"] == "power"
+
+
+# ------------------------------------------------------------------ supply triage (ap_trace)
+
+GEARS = {"event": "supply_short", "item": "iron-gear-wheel", "machines": 6,
+         "at": {"x": 12.5, "y": -40.5}, "produced_per_s": 0, "demand_per_s": 4.5}
+NO_MAKER = {"verdict": {"verdict": "no_producer", "item": "iron-gear-wheel",
+                        "why": "iron-gear-wheel: 0 making it, 4.5/s wanted",
+                        "detail": {"used_by": 6, "demand_per_s": 4.5}},
+            "tree": {"item": "iron-gear-wheel", "case": "no_producer",
+                     "made_by": {"machines": 0, "working": 0, "rate_per_s_max": 0},
+                     "used_by": {"machines": 6, "demand_per_s": 4.5, "waiting": 6}}}
+STARVED_BELT = {"verdict": {"verdict": "producers_idle_inputs", "item": "iron-gear-wheel",
+                            "missing": "iron-plate",
+                            "stops_at": {"item": "iron-plate", "case": "delivery"},
+                            "why": "iron-gear-wheel: 3 making it (0 working); they wait for "
+                                   "inputs; the chain stops at iron-plate (delivery)"},
+                "tree": {"item": "iron-gear-wheel", "case": "producers_idle_inputs",
+                         "made_by": {"machines": 3, "working": 0, "waiting": {"iron-plate": 3},
+                                     "rate_per_s_max": 1.5},
+                         "short_of": [{"item": "iron-plate", "case": "delivery",
+                                       "delivered_by": [{"kind": "belt", "at": {"x": 5, "y": 3},
+                                                         "state": "starved"}]}]}}
+
+
+def test_production_need_reads_the_verdict_and_where_the_chain_stops():
+    assert areas.production_need(NO_MAKER) == {
+        "item": "iron-gear-wheel", "verdict": "no_producer",
+        "detail": {"why": NO_MAKER["verdict"]["why"], "used_by": 6, "demand_per_s": 4.5}}
+    assert areas.production_need(STARVED_BELT) is None
+    deep = {"verdict": {**STARVED_BELT["verdict"], "stops_at": {
+        "item": "iron-plate", "case": "too_few_producers",
+        "detail": {"machines_needed": 20, "machines": 2}}}}
+    need = areas.production_need(deep)
+    assert need["verdict"] == "too_few_producers" and need["item"] == "iron-gear-wheel"
+    assert need["detail"]["stops_at"]["detail"]["machines_needed"] == 20
+    for bad in (None, {}, {"verdict": "ok"}, {"verdict": {"verdict": "ok", "item": "x"}}):
+        assert areas.production_need(bad) is None
+    text = areas.trace_text({**STARVED_BELT, "tick": 5})
+    assert "trace" in text and "starved" in text and '"tick"' not in text
+
+
+async def test_a_shortage_nothing_makes_goes_to_the_planner_not_the_specialist(game, run, spec,
+                                                                                fake_game, live_run):
+    fake_game.trace_reply = {"iron-gear-wheel": NO_MAKER}
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, delegation=d)
+    w = server.watch
+    w.cooldown_s = 0
+    game.pending_events.append(GEARS)
+    r = await server.dispatch("observe_self", {})
+    need = r["needs_production"]
+    assert need["item"] == "iron-gear-wheel" and need["verdict"] == "no_producer"
+    assert need["detail"]["demand_per_s"] == 4.5 and "0 making it" in need["detail"]["why"]
+    assert "specialist" not in r and not d.busy and w.due() is None
+    assert fake_game.trace_calls[-1] == {"item": "iron-gear-wheel", "x": 12.5, "y": -40.5}
+    triage = kinds(run, "specialist_triage")
+    assert triage and triage[0]["needs_production"]["verdict"] == "no_producer"
+    assert not kinds(run, "specialist_alert")
+    # the same alert again while quiet: no news, no wake, no new trace
+    calls = len(fake_game.trace_calls)
+    game.pending_events.append(GEARS)
+    r = await server.dispatch("observe_self", {})
+    assert "needs_production" not in r and "area_alerts" not in r and "specialist" not in r
+    assert w.due() is None and len(fake_game.trace_calls) == calls
+
+
+async def test_producers_idle_on_inputs_wake_the_specialist_with_the_trace(daemon, fake_game,
+                                                                          fake_claude, spec):
+    fake_game.trace_reply = {"iron-gear-wheel": STARVED_BELT}
+    fake_game.game_events.append(GEARS)
+    fake_claude.set(steps=[{"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "trace", "args": {"item": "iron-gear-wheel"}}],
+                             result="DONE the plate belt is fed again")
+    run = await play(daemon, fake_game, spec)
+    results = planner_results(fake_claude)
+    assert not any("needs_production" in r for r in results)
+    woke = [r["specialist"] for r in results if "specialist" in r]
+    assert woke and woke[0]["area"] == "supply"
+    first = fake_claude.launches("specialist:supply")[0]["argv"]
+    brief = first[first.index("-p") + 1]
+    assert "Alert from the game: supply_short" in brief
+    assert "`trace` of the item" in brief and "producers_idle_inputs" in brief
+    assert '"state":"starved"' in brief
+    assert kinds(run, "specialist_alert") and not kinds(run, "specialist_triage")

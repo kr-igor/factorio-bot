@@ -53,7 +53,7 @@ EXTRA_TOOLS: dict[str, tuple[str, ...]] = {
     "power": ("calc_rates", "where", "route"),
     "research": ("set_research", "calc_research", "calc_rates"),
     "defence": ("enemies", "shoot", "use_item", "grid_insert", "grid_remove"),
-    "supply": ("calc_rates", "where", "route", "belt_line"),
+    "supply": ("calc_rates", "where", "route", "belt_line", "trace"),
 }
 
 GUIDES: dict[str, str] = {
@@ -78,8 +78,9 @@ GUIDES: dict[str, str] = {
         "destroyed, and keep a stock of ammo. Don't attack enemy bases unless the task says "
         "so."),
     "supply": (
-        "You own supply: machines get their ingredients. For an item that is short, find "
-        "where it is made (supply, bottlenecks, production) and why it is short: a miner out "
+        "You own supply: machines get their ingredients. Start from `trace` of the short item "
+        "(your task may hold one): its verdict names the cause. Else find where it is made "
+        "(supply, bottlenecks, production) and why it is short: a miner out "
         "of ore, a full or empty belt, a missing input, too few machines. Fix it at the "
         "source: refill, move or add miners, add furnaces or assemblers to an existing line, "
         "clear a jam. Keep changes to existing lines; a new production line is the "
@@ -211,10 +212,50 @@ def brief_text(area: str, task: str, done_when: str, max_calls: int, notes: str)
 # fixes, mostly BLOCKED, holding the one character ~26 minutes.
 QUIET_S = 1200.0
 NOTE_REPORT_CHARS = 300
+NEEDS_STATUS = "needs_production"  # quiet's status for an alert triage gave the planner
 
 
 def alert_key(area: str, event: dict) -> tuple:
     return (area, event.get("event"), event.get("item") or event.get("technology"))
+
+
+# Triage before a supply_short wakes the supply specialist (tools.py `_wake_specialist`): the
+# companion traces the item (ap_trace, one read, no model call). A shortage only new production
+# fixes (nothing makes the item, or its makers run flat out and are too few, here or where its
+# chain stops) goes to the planner as `needs_production` and the alert is quiet for QUIET_S; any
+# other verdict wakes the specialist with the trace in its task. Live run 2026-12-13: the supply
+# specialist ended 13 of 21 sessions BLOCKED, most on shortages only a new line fixes.
+TRIAGE_EVENTS = ("supply_short",)
+NEEDS_PRODUCTION = ("no_producer", "too_few_producers")
+TRACE_BRIEF_CHARS = 3500
+
+
+def production_need(trace: Any) -> dict | None:
+    """{item, verdict, detail} when the trace says new production is needed, else None."""
+    v = trace.get("verdict") if isinstance(trace, dict) else None
+    if not isinstance(v, dict) or not v.get("item"):
+        return None
+    verdict = v.get("verdict")
+    detail: dict[str, Any] = {"why": v.get("why")}
+    if verdict in NEEDS_PRODUCTION:
+        if isinstance(v.get("detail"), dict):
+            detail.update(v["detail"])
+        return {"item": v["item"], "verdict": verdict, "detail": detail}
+    stop = v.get("stops_at")
+    if verdict == "producers_idle_inputs" and isinstance(stop, dict) \
+            and stop.get("case") in NEEDS_PRODUCTION:
+        detail["stops_at"] = stop
+        return {"item": v["item"], "verdict": stop["case"], "detail": detail}
+    return None
+
+
+def trace_text(trace: dict) -> str:
+    """The trace for a specialist's task: its verdict and tree as compact JSON, capped."""
+    body = json.dumps({k: trace[k] for k in ("verdict", "tree", "at", "radius") if k in trace},
+                      separators=(",", ":"), sort_keys=True)
+    if len(body) > TRACE_BRIEF_CHARS:
+        body = body[:TRACE_BRIEF_CHARS] + "..."
+    return f"\nThe game's `trace` of the item (taken just now; start from its verdict): {body}"
 
 
 @dataclass
@@ -232,6 +273,7 @@ class AreaWatch:
     current: dict[str, dict] = field(default_factory=dict)  # the alert a woken session works on
     quiet: dict[tuple, tuple[float, str, str]] = field(default_factory=dict)  # until, status, report
     for_planner: dict[tuple, dict] = field(default_factory=dict)
+    needs: list[dict] = field(default_factory=list)  # needs_production for the planner
 
     def add(self, events: Any) -> None:
         now = self.clock()
@@ -241,6 +283,8 @@ class AreaWatch:
                 continue
             key = alert_key(area, e)
             q = self.quiet.get(key)
+            if q is not None and now < q[0] and q[1] == NEEDS_STATUS:
+                continue  # the planner was told (needs_production)
             if q is not None and now < q[0]:
                 self.for_planner[key] = {
                     "area": area, "alert": _brief_event(e),
@@ -255,6 +299,23 @@ class AreaWatch:
         out = list(self.for_planner.values())
         self.for_planner.clear()
         return out
+
+    def production_needed(self, area: str, event: dict, need: dict) -> None:
+        """Triage found the alert needs new production: the planner gets `need` once, and the
+        alert stays quiet for quiet_s (its specialist is not woken for it)."""
+        self.current.pop(area, None)
+        self.needs.append(need)
+        why = str((need.get("detail") or {}).get("why") or "")
+        self.quiet[alert_key(area, event)] = (self.clock() + self.quiet_s, NEEDS_STATUS,
+                                              why[:NOTE_REPORT_CHARS])
+
+    def take_needs(self) -> dict | list[dict] | None:
+        """The needs_production news for the planner's result: one {item, verdict, detail}, a
+        list when several, None when none."""
+        out, self.needs = self.needs, []
+        if not out:
+            return None
+        return out[0] if len(out) == 1 else out
 
     def handed_over(self, area: str) -> None:
         """The planner called `specialist` for the area: its quiet alerts may wake it again."""

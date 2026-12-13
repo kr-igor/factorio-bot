@@ -205,6 +205,7 @@ def test_supply_short_event_once_per_item_after_three_minutes(rt):
     assert len(ev) == 1
     assert ev[0]["item"] == "iron-plate" and ev[0]["machines"] == 6
     assert ev[0]["produced_per_s"] == 1 and ev[0]["demand_per_s"] == 18
+    assert ev[0]["at"]["y"] == 4.5          # a starved machine: where a trace starts
     tick_to(rt, rt.game.tick + 6000)         # still starved, inside the 10 minutes: silent
     assert events(rt, "supply_short") == []
 

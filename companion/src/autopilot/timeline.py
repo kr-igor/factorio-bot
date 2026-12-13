@@ -27,7 +27,9 @@ time while a run is live; run_end carries the same as `usage_totals`): the run's
 cache_write, cache_read, out, usd?} over all its sessions, the current session's, and the session
 count (usage.py; usd is an approximate on-demand API price, see pricing.py). Only numbers.
 Area specialists (areas.py): `specialist_alert` (an alert that woke an area's specialist: area,
-alert) and `area_notes` (an area's notes written: area, text); their sessions are `delegation`
+alert), `specialist_triage` (a supply alert traced and given to the planner as needs_production
+instead: area, alert, needs_production) and `area_notes` (an area's notes written: area, text);
+their sessions are `delegation`
 entries with `area`, their tool calls carry `agent: specialist:<area>`.
 """
 from __future__ import annotations
@@ -42,7 +44,8 @@ KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "
          "plan_saved", "plan_deleted", "checkpoint", "notes_snapshot", "summary", "compaction",
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
          "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
-         "wiki", "usage", "delegation", "spm", "area_notes", "specialist_alert")
+         "wiki", "usage", "delegation", "spm", "area_notes", "specialist_alert",
+         "specialist_triage")
 
 
 def utc_now_iso() -> str:

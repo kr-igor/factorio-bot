@@ -1101,6 +1101,25 @@ class FakeGame:
             raise _BadArgs("seconds must be between 60 and 600")
         return {**self.spm_reply, "tick": self.tick}
 
+    trace_reply: dict = {}  # {item: ap_trace's reply}; a test sets it
+    trace_calls: list = []
+
+    def _cmd_trace(self, args: dict) -> dict:
+        """ap_trace: `trace_reply[item]`, else a trace that finds nothing wrong (verdict ok)."""
+        self._require_run()
+        item = args.get("item")
+        if not isinstance(item, str) or not item:
+            raise _BadArgs("item must be an item or fluid name")
+        self.trace_calls = [*self.trace_calls, dict(args)]
+        r = self.trace_reply.get(item)
+        if r is None:
+            r = {"verdict": {"verdict": "ok", "item": item, "why": f"{item}: 0 making it"},
+                 "tree": {"item": item, "made_by": {"machines": 0, "working": 0,
+                                                    "rate_per_s_max": 0}, "case": "ok"}}
+        return {"at": {"x": args.get("x", 0), "y": args.get("y", 0)},
+                "radius": args.get("radius", 64), "depth": args.get("depth", 3), **r,
+                "tick": self.tick}
+
     stock_reply: dict = {}  # {item: {total, buildings, nearest}}; a test sets it
 
     def _cmd_stock(self, args: dict) -> dict:

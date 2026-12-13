@@ -88,7 +88,7 @@ REACH_STANCE = 3  # tiles from the target where that walk may end (reach is ~10;
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
 DO_STOP_ON = ("failure", "never")
-OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production", "spm", "stock",
+OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production", "spm", "stock", "trace",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
@@ -175,6 +175,7 @@ MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
 SUPPLY_ITEMS = 10  # supply: items asked for (the mod's cap)
 STOCK_ITEMS, STOCK_NEAREST = 5, 10  # stock: items asked for, nearest buildings listed (mod caps)
+TRACE_RADIUS, TRACE_DEPTH = 256, 5  # trace: the mod's caps
 MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
 MAX_MAP_PAGE = 10000
@@ -291,7 +292,7 @@ def _given(args: dict, key: str) -> bool:
 # Keys whose values are numbers in every tool: a number sent as text ("40") is taken as the number.
 NUMERIC_KEYS = frozenset(("x", "y", "x1", "y1", "x2", "y2", "radius", "limit", "count",
                           "unit_number", "ticks", "max_ticks", "seconds", "nearest", "max_belts",
-                          "max_calls", "dx", "dy"))
+                          "max_calls", "dx", "dy", "depth"))
 _NUMBER_TEXT_RE = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
 
@@ -762,7 +763,7 @@ class FactorioServer(MCPServer):
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production, "spm": self._spm,
-            "stock": self._stock,
+            "stock": self._stock, "trace": self._trace,
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "supply": self._supply, "bottlenecks": self._bottlenecks,
@@ -991,6 +992,9 @@ class FactorioServer(MCPServer):
             woke = await self._wake_specialist(time.monotonic() - t0)
             if woke is not None:
                 result["specialist"] = woke
+            need = self.watch.take_needs()
+            if need is not None:
+                result["needs_production"] = need
         repeated = self._repeats.note(name, result)
         if repeated:
             result["repeated"] = repeated
@@ -2187,6 +2191,22 @@ class FactorioServer(MCPServer):
         game_args.update(_surface_arg(args))
         return self._ok(await self.game.production(game_args))
 
+    async def _trace(self, args: dict) -> dict:
+        item = args.get("item")
+        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+            raise ArgError("bad_args", "item must be an item name, e.g. \"iron-gear-wheel\"")
+        game_args: dict[str, Any] = {"item": item}
+        if _given(args, "x") or _given(args, "y"):
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        for key, top in (("radius", TRACE_RADIUS), ("depth", TRACE_DEPTH)):
+            if _given(args, key):
+                v = args[key]
+                if not _is_int(v) or not 1 <= v <= top:
+                    raise ArgError("bad_args", f"{key} must be an integer from 1 to {top}, "
+                                   f"got {v!r}")
+                game_args[key] = v
+        return self._ok(await self.game.trace(game_args))
+
     async def _stock(self, args: dict) -> dict:
         items = args.get("items")
         if (not isinstance(items, list) or not 1 <= len(items) <= STOCK_ITEMS
@@ -2627,13 +2647,37 @@ class FactorioServer(MCPServer):
                     w.pending.setdefault(area, event)
                     w.current.pop(area, None)
                     return None
+            task = areas.alert_text(event)
+            if area == "supply" and event.get("event") in areas.TRIAGE_EVENTS:
+                trace = await self._triage_trace(event)
+                need = areas.production_need(trace)
+                if need is not None:  # new production: the planner's, no specialist
+                    w.production_needed(area, event, need)
+                    self.run_record.timeline.record("specialist_triage", area=area, alert=event,
+                                                    needs_production=need)
+                    continue
+                if trace is not None:
+                    task += areas.trace_text(trace)
             self.run_record.timeline.record("specialist_alert", area=area, alert=event)
             calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
             calls = min(calls, areas.ALERT_CALLS.get(area, calls))
             left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
-            return await self._run_specialist(area, areas.alert_text(event),
+            return await self._run_specialist(area, task,
                                               areas.alert_done(area, event), calls,
                                               wait_s=max(0.0, min(left, self.delegation.yield_s)))
+
+    async def _triage_trace(self, event: dict) -> dict | None:
+        """ap_trace of a supply alert's item, near where the alert says (else the character);
+        None when it can't be read."""
+        args: dict[str, Any] = {"item": event.get("item")}
+        at = event.get("at")
+        if isinstance(at, dict) and _is_number(at.get("x")) and _is_number(at.get("y")):
+            args["x"], args["y"] = at["x"], at["y"]
+        try:
+            r = await self.game.trace(args)
+        except (GameError, RconUnavailable):
+            return None
+        return r if isinstance(r, dict) and r.get("ok", True) is not False else None
 
     async def _weak_networks(self, below: float) -> list[dict]:
         """The electric networks with demand whose satisfaction is below `below` ([] when the
@@ -5546,6 +5590,28 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             args["nearest"] = nearest
         return dumps(await server.dispatch("stock", args))
 
+    async def trace(
+        item: Annotated[str, Field(description="The item that is short, e.g. "
+                                   "\"iron-gear-wheel\".")],
+        x: Annotated[float | None, Field(description="Where to look (default: you).")] = None,
+        y: Annotated[float | None, Field(description="With x.")] = None,
+        radius: Annotated[int | None, Field(description="Tiles around it, 1 to 256; default "
+                                            "64.")] = None,
+        depth: Annotated[int | None, Field(description="Input levels followed, 1 to 5; default "
+                                           "3.")] = None,
+    ) -> str:
+        """Why an item is short, in one read: its supply chain followed backwards near a place.
+        verdict: no_producer, producers_idle_inputs (stops_at: where the chain stops),
+        too_few_producers (machines_needed), delivery, power, fuel or ok. tree: made_by
+        (machines by state, rate_per_s_max, measured rate_per_s), used_by (demand_per_s),
+        delivered_by (belt state and flow, chest, hand), short_of (the same for missing
+        inputs). No game time passes."""
+        args: dict[str, Any] = {"item": item}
+        for k, v in (("x", x), ("y", y), ("radius", radius), ("depth", depth)):
+            if v is not None:
+                args[k] = v
+        return dumps(await server.dispatch("trace", args))
+
     async def area_status(
         x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
         y1: Annotated[float, Field(description="Its top edge.")],
@@ -6452,7 +6518,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, area_status, power,
+    return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, trace, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,

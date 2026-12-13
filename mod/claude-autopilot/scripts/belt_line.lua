@@ -102,6 +102,8 @@ local function lane_stats(list)
   return out
 end
 
+belt_line._lane_stats = lane_stats  -- for trace.lua
+
 -- The inserters beside the line: {e, drop = belt node it drops on, pick = node it picks from}.
 local function inserters_near(nodes, list, surface, force)
   local cells, found, out = {}, {}, {}
