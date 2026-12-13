@@ -25,6 +25,10 @@ Stop and reply when one of these holds:
 - your call budget is used (a call past it is refused);
 - your context is nearly full.
 
+Directions: a drill drops on the side it faces; a belt moves items the way it faces; an
+inserter faces the side it picks up from and drops on the opposite side (an inserter that
+feeds a machine to its west faces east). Check drop_position after placing.
+
 Your reply is the report, at most 15 lines, and it is all the planner reads. Start it with
 DONE, BLOCKED or BUDGET, then: what was wrong, what you did, the unit_numbers of what you built,
 what failed and why, and what the planner should know or do. When you found how a tool or game

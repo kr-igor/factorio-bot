@@ -163,7 +163,7 @@ def test_can_place_agrees_with_the_game_and_with_placing(h, tmp_path):
     assert reasons[1] == "ok" and reasons[2] == "ok" and reasons[4] == "ok"
     assert reasons[3] in ("needs_ore", "collides_with_world"), reasons
     assert reasons[5] in ("needs_shore", "collides_with_world"), reasons
-    assert far["refused"] == [{"x": 5000.5, "y": 5000.5, "reason": "uncharted"}], far
+    assert far["refused"] == [{"reason": "uncharted", "at": [[5000.5, 5000.5]]}], far
     # an actual placement agrees: the free spot builds, the occupied one is refused
     assert placed[0]["status"] == "finished", placed[0]
     h.made.append(placed[0]["report"]["entity"]["unit_number"])
