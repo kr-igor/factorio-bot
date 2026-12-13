@@ -385,3 +385,37 @@ async def test_build_plan_passes_a_recipe_to_the_mod(tools, fake_game):
 def test_geometry_carries_the_recipe(gd):
     moved = g.transform(gd, GEARS, 3, 0)
     assert moved["entities"][2]["recipe"] == "iron-gear-wheel"
+
+
+# ------------------------------------------------------------------ lane load against capacity
+
+def test_a_lane_offered_more_than_it_carries_is_over_capacity(gd):
+    plan = {"entities": [E("transport-belt", x + 0.5, 0.5, "east") for x in range(6)]}
+    r = flow.estimate(gd, plan, {"0.5,0.5": [{"iron-plate": 10, "lane": "left"},
+                                             {"copper-plate": 4, "lane": "right"}]})
+    left, right = lane(r, "entities[1]", "left"), lane(r, "entities[1]", "right")
+    assert left["capacity_per_s"] == 7.5 and left["per_s"] == 7.5
+    assert left["over_capacity"] == {"at": "entities[1]", "offered_per_s": 10.0,
+                                     "offered": {"iron-plate": 10.0}}
+    assert "over_capacity" not in right and right["capacity_per_s"] == 7.5
+    assert r["belt_lanes_over_capacity"] == 1
+    assert r["warnings_count"].get("lane_over_capacity") == 1
+
+
+def test_a_side_load_onto_a_busy_lane_is_over_capacity_where_it_joins(gd):
+    # 6/s on the south belt's right lane, and a side-load of 6/s from the west onto that lane
+    plan = {"entities": [E("transport-belt", -0.5, 1.5, "east"),
+                         *[E("transport-belt", 0.5, y + 0.5, "south") for y in range(4)]]}
+    r = flow.estimate(gd, plan, {"-0.5,1.5": {"iron-plate": 6, "lane": "left"},
+                                 "0.5,0.5": {"copper-plate": 6, "lane": "right"}})
+    over = [b for b in r["belts"] if b.get("over_capacity")]
+    assert len(over) == 1 and over[0]["lane"] == "right"
+    assert over[0]["over_capacity"]["offered_per_s"] == 12.0
+    assert over[0]["over_capacity"]["at"] == "entities[3]"   # the belt the side-load joins
+
+
+def test_a_lane_within_its_capacity_is_not_flagged(gd):
+    plan = {"entities": [E("transport-belt", x + 0.5, 0.5, "east") for x in range(6)]}
+    r = flow.estimate(gd, plan, {"0.5,0.5": {"iron-plate": 15}})
+    assert r["belt_lanes_over_capacity"] == 0
+    assert all("over_capacity" not in b for b in r["belts"])

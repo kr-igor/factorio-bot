@@ -3715,8 +3715,14 @@ class FactorioServer(MCPServer):
         if kind not in ("belt", "pipe"):
             raise ArgError("bad_args", f"kind must be belt or pipe, got {kind!r}")
         ends = {}
+        goal = args.get("goal")
+        if kind == "belt" and isinstance(goal, dict) and "join" in goal:
+            args = {**args, "goal": await self._join_goal(goal)}
         for key in ("start", "goal"):
             p = args.get(key)
+            if key == "goal" and isinstance(p, dict) and "join" in p:
+                ends[key] = p
+                continue
             if not isinstance(p, dict) or set(p) - {"x", "y", "direction"} or \
                     not _is_number(p.get("x")) or not _is_number(p.get("y")):
                 raise ArgError("bad_args", f"{key} must be {{x, y, direction?}} (numbers; "
@@ -3739,10 +3745,11 @@ class FactorioServer(MCPServer):
                 avoid = self._plan_arg({"plan": args["avoid"]})
         save_as = self._save_as(args)
         margin = route.MARGIN
-        box = {"x1": math.floor(min(ends["start"]["x"], ends["goal"]["x"])) - margin,
-               "y1": math.floor(min(ends["start"]["y"], ends["goal"]["y"])) - margin,
-               "x2": math.floor(max(ends["start"]["x"], ends["goal"]["x"])) + margin + 1,
-               "y2": math.floor(max(ends["start"]["y"], ends["goal"]["y"])) + margin + 1}
+        gp = ends["goal"].get("join") or ends["goal"]
+        box = {"x1": math.floor(min(ends["start"]["x"], gp["x"])) - margin,
+               "y1": math.floor(min(ends["start"]["y"], gp["y"])) - margin,
+               "x2": math.floor(max(ends["start"]["x"], gp["x"])) + margin + 1,
+               "y2": math.floor(max(ends["start"]["y"], gp["y"])) + margin + 1}
         if box["x2"] - box["x1"] > MAX_CHECK_SIDE or box["y2"] - box["y1"] > MAX_CHECK_SIDE:
             raise ArgError("bad_args", f"start and goal are too far apart to route at once (the "
                            f"ground is read for at most {MAX_CHECK_SIDE} tiles per side, "
@@ -3768,6 +3775,28 @@ class FactorioServer(MCPServer):
                 check[key].pop()
                 check[f"{key}_listed"] = len(check[key])
         return {"status": "ok", **result}
+
+    async def _join_goal(self, goal: dict) -> dict:
+        """route's goal {join: unit_number | {x, y}, lane} with the joined belt's position."""
+        if set(goal) - {"join", "lane"}:
+            raise ArgError("bad_args", f"a join goal is {{join, lane}}, got {goal!r}")
+        lane = goal.get("lane")
+        if lane not in ("left", "right"):
+            raise ArgError("bad_args", f"goal.lane must be left or right (looking along the "
+                           f"joined belt's direction), got {lane!r}")
+        j = goal["join"]
+        if _is_int(j) and j > 0:
+            try:
+                e = await self.game.entity({"unit_number": j})
+            except GameError as err:
+                raise ArgError("bad_args", f"goal.join: {err}") from None
+            pos = e.get("position") if isinstance(e, dict) else None
+            if not (isinstance(pos, dict) and _is_number(pos.get("x"))):
+                raise ArgError("bad_args", f"goal.join: no position for unit_number {j}")
+            return {"join": {"x": pos["x"], "y": pos["y"]}, "lane": lane}
+        if isinstance(j, dict) and _is_number(j.get("x")) and _is_number(j.get("y")):
+            return {"join": {"x": j["x"], "y": j["y"]}, "lane": lane}
+        raise ArgError("bad_args", f"goal.join must be a belt's unit_number or {{x, y}}, got {j!r}")
 
     async def _rail_line(self, args: dict) -> dict:
         ends = {}
@@ -6223,7 +6252,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "the previous copy's belt runs into is fed by that belt (a shared "
                         "trunk).")] = None,
     ) -> str:
-        """Steady-state output per second of a plan fed your inputs (outputs, machines, belts, bottlenecks, warnings; tiled: per copy); an estimate, nothing is built."""
+        """Steady-state output per second of a plan fed your inputs (outputs, machines, belts, bottlenecks, warnings; tiled: per copy); an estimate, nothing is built.
+        belts: per run and lane the items/s it carries (items), load and capacity_per_s (the
+        tier's lane: yellow 7.5, red 15, blue 22.5), and over_capacity {at, offered_per_s,
+        offered} where its feeders offer more than the lane carries (warning
+        lane_over_capacity: the rest waits upstream). Mechanics: a side-load fills only the
+        near lane, after what is already on it; inserters drop on the far lane."""
         args = {"plan": plan, "plan_name": plan_name, "inputs": inputs, "tiled": tiled}
         return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
@@ -6235,9 +6269,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "fluid move on it (towards the route). A pipe start with a direction "
                         "is fed from the tile behind it; without one it is a plain pipe.")],
         goal: Annotated[dict[str, Any], Field(
-            description="{x, y, direction?}: the route's last tile, and the way items or fluid "
-                        "leave it (into what it feeds). A pipe goal without a direction is a "
-                        "plain pipe.")],
+            description="{x, y, direction?}: the route's last tile and the way items or fluid "
+                        "leave it; or, for a belt, {join: a belt's unit_number or {x, y}, lane: "
+                        "left | right}: end beside that belt, side-loading the lane.")],
         avoid: Annotated[dict[str, Any] | str | None, Field(
             description="A plan of yours not built yet (build_plan's format, or a stored plan's "
                         "name): the route keeps off its tiles, and off ore its drills will mine "
@@ -6262,7 +6296,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         items, length, pieces, pairs, turns, obstacles (trees or rocks on the way: mine them
         first) and check (plan_check's verdict on the route). No route: error no_route with
         blocked (what stops it, nearest the goal first). The points are yours; it returns only
-        the route between them."""
+        the route between them. A belt goal {join, lane} ends on the joined belt's side of
+        that lane, facing it (joins: {at, lane, direction, from}); the joined belt must be a
+        plain belt fed from behind (one fed only from the side is a curve, keeping lanes).
+        Mechanics: a side-load fills only the near lane and only where it has gaps; a belt
+        joining end to end keeps its lanes."""
         args = {"kind": kind, "start": start, "goal": goal, "avoid": avoid, "tier": tier,
                 "ore": ore, "save_as": save_as}
         return dumps(await server.dispatch("route", {k: v for k, v in args.items()

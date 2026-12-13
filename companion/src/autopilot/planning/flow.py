@@ -70,6 +70,7 @@ BOTTLENECKS_CAP = 6
 WARNINGS_CAP = 10
 PER_CODE = 3
 COPIES_CAP = 20
+OVER_SLACK = 0.01  # a lane offered this share more than its capacity is over capacity
 LANES = ("left", "right")
 CONTAINERS = {"container", "logistic-container", "infinity-container", "linked-container"}
 MACHINES = {"assembling-machine", "furnace"}
@@ -1194,17 +1195,29 @@ def _belt_runs(gd: GameData, G: _Graph) -> list[dict]:
         name = _label(first) if len(run) == 1 else f"{_label(first)} .. {_label(last)}"
         for lane in (0, 1):
             best, items = 0.0, {}
+            offered, offered_items, over_at = 0.0, {}, None
             for p in run:
                 n = G.lanes[id(p)][lane]
                 flows = _inflow(n)
                 tot = sum(flows.values())
                 if tot >= best:
                     best, items = tot, flows
+                # what the feeders would put on the lane if it took everything (offers)
+                off = {x: r for x, r in _inoffer(n).items() if x != UNKNOWN and r < INF}
+                off_tot = sum(off.values())
+                if off_tot > offered:
+                    offered, offered_items = off_tot, off
+                    if n.cap and off_tot > n.cap * (1 + OVER_SLACK) and over_at is None:
+                        over_at = _label(p)
             cap = G.lanes[id(first)][lane].cap
             rec = {"run": name, "belts": len(run), "lane": LANES[lane], "per_s": _r(best),
-                   "load": _r(best / cap) if cap else 0.0}
+                   "load": _r(best / cap) if cap else 0.0, "capacity_per_s": _r(cap)}
             if items:
                 rec["items"] = {k: _r(r) for k, r in sorted(items.items()) if r > EPS}
+            if over_at is not None:
+                rec["over_capacity"] = {"at": over_at, "offered_per_s": _r(offered),
+                                        "offered": {k: _r(r) for k, r in
+                                                    sorted(offered_items.items()) if r > EPS}}
             clog = next((G.lanes[id(p)][lane].clogged for p in run
                          if G.lanes[id(p)][lane].clogged), None)
             if clog:
@@ -1355,6 +1368,13 @@ def _report(gd: GameData, G: _Graph, copies: int = 1) -> dict:
     out["belts"] = [b for b in belts if b["per_s"] > 0 or b.get("clogged_with")][:BELTS_CAP]
     out["belt_lanes_count"] = len(belts)
     out["belt_lanes_full"] = sum(1 for b in belts if b["load"] >= FULL)
+    over = [b for b in belts if b.get("over_capacity")]
+    out["belt_lanes_over_capacity"] = len(over)
+    for b in over[:PER_CODE]:
+        oc = b["over_capacity"]
+        G.warn("lane_over_capacity", oc["at"], f"{b['run']}: its {b['lane']} lane is offered "
+               f"{oc['offered_per_s']}/s ({', '.join(f'{k} {r}' for k, r in oc['offered'].items())})"
+               f" but carries at most {b['capacity_per_s']}/s: the rest waits upstream.")
     capped = []
     for n in G.nodes:
         if n.kind == "inserter" and n.outs:

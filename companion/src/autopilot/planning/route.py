@@ -39,6 +39,13 @@ items in; the start excepted), for a plain pipe a tile a foreign fluid connectio
 would join that fluid; the ends excepted), and with ore="avoid" (default) ore under the mining
 area of a drill in `avoid` (without a world: that whole area; ore="allow" to run a belt there).
 
+A belt goal may instead join an existing belt: goal {join: {x, y} (a tile of a plain transport belt
+of the world), lane: "left" | "right"} (left / right looking along the joined belt). A side-load
+fills only the lane nearest the joining belt, so the route's last tile is the joined belt's
+neighbour on that side, facing it (join_goal). The joined belt must be straight: some belt runs
+into it from behind (else a belt joining its side turns it into a curve, which keeps both lanes
+instead). The result then carries `joins` {at, lane, direction}.
+
 Result: {plan: {entities, lines?} in build_plan's format (underground belts with their type;
 straight runs of three or more plain belts or pipes as lines; build in any order), items (what
 to hold), length (tiles from start to goal), pieces, pairs, turns, obstacles?, note? (more
@@ -119,6 +126,48 @@ def _end(p: Any, what: str) -> tuple[tuple[int, int], str | None]:
     if d is not None and d not in g.DIRECTIONS:
         raise RouteError(f"{what}.direction must be one of {', '.join(g.DIRECTIONS)}, got {d!r}")
     return g.tile_of(float(p["x"]), float(p["y"])), d
+
+
+def join_goal(gd: GameData, goal: dict, world: dict | None) -> tuple[dict, dict]:
+    """The goal {x, y, direction} that side-loads onto goal["join"]'s `lane`, and the joins
+    fact {at, lane, direction}. RouteError when it can't be."""
+    j, lane = goal.get("join"), goal.get("lane")
+    if lane not in ("left", "right"):
+        raise RouteError(f"goal.lane must be left or right (looking along the joined belt), got "
+                         f"{lane!r}")
+    if not isinstance(j, dict) or not all(isinstance(j.get(k), (int, float)) and
+                                          not isinstance(j.get(k), bool) for k in ("x", "y")):
+        raise RouteError(f"goal.join must be {{x, y}} of a belt, got {j!r}")
+    t = g.tile_of(float(j["x"]), float(j["y"]))
+    w = v._World(gd, world)
+    target = next((p for p in w.parts if t in p["tiles"] and
+                   v._type(gd, p) in g.BELT_TYPES), None)
+    if target is None:
+        raise RouteError(f"no belt at ({t[0] + 0.5}, {t[1] + 0.5}) to join")
+    if v._type(gd, target) != "transport-belt":
+        raise RouteError(f"goal.join is a {target['name']}: a side-load is planned only onto a "
+                         "plain transport belt")
+    d = target["direction"]
+    behind = _add(t, d, -1)
+    fed_straight = False
+    for p in w.parts:
+        if behind in p["tiles"] and v._type(gd, p) in g.BELT_TYPES and p["direction"] == d and \
+                not (v._type(gd, p) == "underground-belt" and p.get("type") == "input"):
+            fed_straight = True
+    side = g.turn(d, 3) if lane == "left" else g.turn(d, 1)   # where the joining belt stands
+    other = _add(t, g.turn(d, 1) if lane == "left" else g.turn(d, 3))
+    other_side_load = any(other in p["tiles"] and v._type(gd, p) in g.BELT_TYPES and
+                          p["direction"] == g.turn(d, 3 if lane == "left" else 1)
+                          for p in w.parts)
+    if not fed_straight and not other_side_load:
+        raise RouteError(f"the belt at ({t[0] + 0.5}, {t[1] + 0.5}) has no belt running into it "
+                         f"from behind: a belt joining its {side} side would turn it into a "
+                         "curve (both lanes kept), not a side-load. Join a belt further along "
+                         "its line.")
+    last = _add(t, side)
+    facing = g.opposite(side)
+    return ({"x": last[0] + 0.5, "y": last[1] + 0.5, "direction": facing},
+            {"at": g.tile_centre(t), "lane": lane, "direction": d, "from": side})
 
 
 def _add(t: tuple[int, int], d: str, k: int = 1) -> tuple[int, int]:
@@ -258,6 +307,11 @@ def route(gd: GameData, kind: str, start: dict, goal: dict, world: dict | None =
     surface, under, reach = _names(gd, kind, tier)
     if ore not in ("avoid", "allow"):
         raise RouteError(f"ore must be avoid or allow, got {ore!r}")
+    joins = None
+    if isinstance(goal, dict) and "join" in goal:
+        if kind != "belt":
+            raise RouteError("goal.join is for belt routes")
+        goal, joins = join_goal(gd, goal, world)
     s, sd = _end(start, "start")
     t_goal, gdir = _end(goal, "goal")
     margin = max(0, int(margin))
@@ -272,12 +326,19 @@ def route(gd: GameData, kind: str, start: dict, goal: dict, world: dict | None =
         plain = kind == "pipe"
         why = ground.surface_why(t, surface, plain)
         if why is not None and (kind == "belt" or ground.surface_why(t, under) is not None):
-            return {"error": "bad_end", "detail": f"the {what} tile ({t[0] + 0.5}, "
-                    f"{t[1] + 0.5}) can't hold the route: {why}."}
+            detail = f"the {what} tile ({t[0] + 0.5}, {t[1] + 0.5}) can't hold the route: {why}."
+            if kind == "belt" and what == "goal" and why in gd.entities and \
+                    gd.entities[why].type in g.BELT_TYPES:
+                detail += (" To feed that belt, give goal {join: {x, y} of it, lane: left | "
+                           "right}: the route then ends beside it, side-loading that lane.")
+            return {"error": "bad_end", "detail": detail}
     found = _search(gd, kind, ground, s, sd, t_goal, gdir, surface, under, reach)
     if isinstance(found, dict):
         return found
-    return _result(gd, kind, ground, found, world, avoid, s, t_goal)
+    out = _result(gd, kind, ground, found, world, avoid, s, t_goal)
+    if joins is not None:
+        out["joins"] = joins
+    return out
 
 
 def _search(gd, kind, ground: _Ground, s, sd, goal, gdir, surface, under, reach):
