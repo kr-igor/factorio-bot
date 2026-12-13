@@ -31,7 +31,6 @@ async def test_place_ghost_reaches_the_game_and_consumes_nothing(tools, fake_gam
 @pytest.mark.parametrize("tool, args, says", [
     ("place_ghost", {"x": 1, "y": 2}, "name"),
     ("place_ghost", {"name": "Big Thing", "x": 1, "y": 2}, "name"),
-    ("place_ghost", {"name": "stone-furnace", "x": "1", "y": 2}, "x"),
     ("place_ghost", {"name": "stone-furnace", "x": 1, "y": 2, "direction": "up"}, "direction"),
     ("place_ghost", {"name": "stone-furnace", "x": 1, "y": 2, "recipe": 5}, "recipe"),
     ("deconstruct_mark", {}, "area"),

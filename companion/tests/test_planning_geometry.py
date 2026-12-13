@@ -354,7 +354,6 @@ async def test_plan_tools(tools):
 
 @pytest.mark.parametrize("tool,args,match", [
     ("where", {"name": "iron-plate", "x": 0, "y": 0}, "no placeable entity"),
-    ("where", {"name": "inserter", "x": "1", "y": 0}, "finite number"),
     ("where", {"name": "inserter", "x": 0, "y": 0, "direction": "up"}, "direction"),
     ("plan_transform", {"plan": MODULE, "rotate": 45}, "rotate"),
     ("plan_transform", {"plan": MODULE, "dx": 0.5}, "dx"),

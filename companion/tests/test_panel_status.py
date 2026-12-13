@@ -24,7 +24,7 @@ async def test_goal_is_sent_kept_and_recorded(tools, fake_game, run):
 
 @pytest.mark.parametrize("args", [{}, {"text": ""}, {"text": "   "}, {"text": 5},
                                   {"text": "x" * (GOAL_MAX + 1)},
-                                  {"text": "a goal", "why": "w"}])
+                                  ])
 async def test_goal_bad_args_change_nothing(tools, fake_game, run, args):
     r = await tools.call("goal", args)
     assert r["status"] == "error" and r["reason"] == "bad_args", r

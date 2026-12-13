@@ -177,6 +177,13 @@ def test_scan_types_filter(rt):
     assert s["trees"]["count"] == 1 and "rocks" not in s and "resources" not in s
 
 
+def test_scan_takes_an_entity_name_as_its_type(rt):
+    rt.add_entity(name="wooden-chest", type="container", x=4, y=0, unit_number=7)
+    rt.add_entity(name="stone-furnace", type="furnace", x=5, y=0, unit_number=8)
+    s = rt.invoke("ap_scan", {"radius": 10, "types": ["stone-furnace"]})
+    assert s["ok"] is not False and [e["name"] for e in s["entities"]] == ["stone-furnace"]
+
+
 @pytest.mark.parametrize("types", [[], "furnace", {"a": "furnace"}, [1], [""],
                                    ["no-such-type"], ["furnace"] * 33])
 def test_scan_bad_types(rt, types):

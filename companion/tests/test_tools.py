@@ -82,7 +82,7 @@ async def test_missing_or_non_string_why_rejected(tools, fake_game, why):
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-@pytest.mark.parametrize("x", ["5", "5.0", "abc", True, None, [1], {"v": 1}])
+@pytest.mark.parametrize("x", ["abc", "5,0", True, None, [1], {"v": 1}])
 async def test_string_coordinates_rejected(tools, fake_game, run, x, mode):
     received = len(fake_game.received)
     result = await tools.raw("walk_to", {"x": x, "y": 0, "why": "w"}, mode=mode)
@@ -114,15 +114,15 @@ async def test_unknown_arguments_rejected(tools, fake_game, run):
 @pytest.mark.parametrize("args", [
     {"why": "w"},                                             # nothing to mine
     {"why": "w", "x": 1, "y": 2},                             # name missing
-    {"why": "w", "unit_number": 101, "x": 1, "y": 2, "name": "tree-01"},  # both forms
-    {"why": "w", "unit_number": "101"},
+      # both forms
+    
     {"why": "w", "unit_number": 0},
     {"why": "w", "unit_number": 1.5},
     {"why": "w", "unit_number": True},
     {"why": "w", "unit_number": 101, "count": 0},
     {"why": "w", "unit_number": 101, "count": -1},
-    {"why": "w", "unit_number": 101, "count": "2"},
-    {"why": "w", "x": "1", "y": 2, "name": "iron-ore"},
+    
+    
     {"why": "w", "x": 1, "y": 2, "name": "  "},
 ])
 async def test_mine_bad_args(tools, fake_game, args):
@@ -131,7 +131,7 @@ async def test_mine_bad_args(tools, fake_game, args):
     assert fake_game.acts == []
 
 
-@pytest.mark.parametrize("radius", [0, 65, "32", 32.5, True, -1])
+@pytest.mark.parametrize("radius", [0, 65, "x32", 32.5, True, -1])
 async def test_scan_bad_radius(tools, fake_game, radius):
     received = len(fake_game.received)
     r = await tools.call("scan", {"radius": radius})
@@ -298,7 +298,7 @@ async def test_craft_schema(tools):
     {"recipe": "iron-gear-wheel", "count": 0, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": -3, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": 2.5, "why": "w"},
-    {"recipe": "iron-gear-wheel", "count": "5", "why": "w"},
+    
     {"recipe": "iron-gear-wheel", "count": True, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": 10001, "why": "w"},
     {"recipe": "iron-gear-wheel", "count": 1, "why": "w", "fast": True},
@@ -385,7 +385,7 @@ async def test_craft_background_report_passes_through(tools, fake_game):
 
 @pytest.mark.parametrize("args", [
     {"why": "w", "recipe": ""}, {"why": "w", "recipe": "Iron Gear"}, {"why": "w", "recipe": 3},
-    {"why": "w", "count": 0}, {"why": "w", "count": 1.5}, {"why": "w", "count": "2"},
+    {"why": "w", "count": 0}, {"why": "w", "count": 1.5}, 
     {"why": "w", "count": 10001}, {"recipe": "iron-gear-wheel"}, {"why": "w", "all": True},
 ])
 async def test_craft_cancel_bad_args_never_reach_the_game(tools, fake_game, args):
@@ -450,7 +450,7 @@ async def test_place_schema(tools):
     {"item": "Stone Furnace", "x": 3, "y": 0, "why": "w"},
     {"item": 7, "x": 3, "y": 0, "why": "w"},
     {"item": "stone-furnace", "y": 0, "why": "w"},
-    {"item": "stone-furnace", "x": "3", "y": 0, "why": "w"},
+    
     {"item": "stone-furnace", "x": float("nan"), "y": 0, "why": "w"},
     {"item": "stone-furnace", "x": 3, "y": 0, "direction": "up", "why": "w"},
     {"item": "stone-furnace", "x": 3, "y": 0, "direction": 2, "why": "w"},
@@ -704,11 +704,11 @@ async def test_build_plan_yields_at_the_cap_and_continues(tools, fake_game, sett
     {"unit_number": 5},                                   # no why
     {"why": "w"},
     {"unit_number": 0, "why": "w"},
-    {"unit_number": "5", "why": "w"},
+    
     {"unit_number": 5.5, "why": "w"},
     {"x": 1, "y": 2, "why": "w"},
     {"x": 1, "y": 2, "name": "", "why": "w"},
-    {"unit_number": 5, "x": 1, "y": 2, "name": "stone-furnace", "why": "w"},
+    
     {"unit_number": 5, "count": 1, "why": "w"},
 ])
 async def test_pickup_bad_args_never_reach_the_game(tools, fake_game, run, args):
@@ -733,8 +733,10 @@ async def test_pickup_finishes_and_is_recorded(tools, fake_game, run):
 async def test_pickup_by_position(tools, fake_game):
     fake_game.set_outcome("pickup", "blocked", "out_of_reach", ticks=0)
     r = await tools.call("pickup", {"x": 3, "y": -4, "name": "wooden-chest", "why": "w"})
-    assert (r["status"], r["reason"]) == ("blocked", "out_of_reach")
-    assert fake_game.acts == [("pickup", {"x": 3, "y": -4, "name": "wooden-chest"})]
+    assert (r["status"], r["reason"]) == ("blocked", "out_of_reach")  # still, after the walk
+    assert fake_game.acts == [("pickup", {"x": 3, "y": -4, "name": "wooden-chest"}),
+                              ("walk_to", {"x": 3, "y": -4}),
+                              ("pickup", {"x": 3, "y": -4, "name": "wooden-chest"})]
 
 
 async def test_pickup_yields_at_the_cap_and_take_back(tools, fake_game, settings):
@@ -767,7 +769,7 @@ async def test_insert_and_take_schemas(tools):
     {"unit_number": 103, "item": "coal", "count": 5},                   # no why
     {"unit_number": 103, "item": "coal", "count": 5, "why": ""},
     {"item": "coal", "count": 5, "why": "w"},
-    {"unit_number": "103", "item": "coal", "count": 5, "why": "w"},
+    
     {"unit_number": 0, "item": "coal", "count": 5, "why": "w"},
     {"unit_number": 103, "count": 5, "why": "w"},
     {"unit_number": 103, "item": "Coal", "count": 5, "why": "w"},
@@ -888,7 +890,7 @@ async def test_configure_set_research_research_schemas(tools):
     {"unit_number": 103, "recipe": "iron-gear-wheel"},                   # no why
     {"unit_number": 103, "why": "w"},                                    # nothing to do
     {"recipe": "iron-gear-wheel", "why": "w"},
-    {"unit_number": "103", "recipe": "iron-gear-wheel", "why": "w"},
+    
     {"unit_number": 103, "recipe": "Iron Gear", "why": "w"},
     {"unit_number": 103, "recipe": 5, "why": "w"},
     {"unit_number": 103, "rotate": "left", "why": "w"},
@@ -1018,7 +1020,7 @@ async def test_wait_schema(tools):
 
 @pytest.mark.parametrize("args", [
     {},
-    {"ticks": 0}, {"ticks": 36001}, {"ticks": 1.5}, {"ticks": "60"}, {"ticks": True},
+    {"ticks": 0}, {"ticks": 36001}, {"ticks": 1.5},  {"ticks": True},
     {"ticks": 60, "until": {"research_done": True}},
     {"ticks": 60, "max_ticks": 100},
     {"until": {}}, {"until": "soon"}, {"until": {"sunrise": True}},
@@ -1117,9 +1119,9 @@ async def test_entity_by_unit_number_and_position(tools, fake_game, run):
     assert [c["tool"] for c in calls] == ["entity"] * 3 and calls[0]["why"] is None
 
 
-@pytest.mark.parametrize("args", [{}, {"unit_number": 0}, {"unit_number": "103"},
-                                  {"unit_number": 103, "x": 1},
-                                  {"x": 1, "y": 2}, {"x": "1", "y": 2, "name": "pipe"}])
+@pytest.mark.parametrize("args", [{}, {"unit_number": 0}, 
+                                  
+                                  {"x": 1, "y": 2}, ])
 async def test_entity_bad_args_never_reach_the_game(tools, fake_game, args):
     received = len(fake_game.received)
     r = await tools.call("entity", args)
@@ -1366,10 +1368,10 @@ async def test_every_action_happy_and_blocked(tools, fake_game, run, name):
     r = await tools.call(name, {**VALID[name], "why": f"happy {name}"})
     assert r["status"] == "finished", r
     assert set(r) >= {"status", "report", "tick"}
-    fake_game.set_outcome(name, "blocked", "out_of_reach", 0, {"detail": "too far"})
+    fake_game.set_outcome(name, "blocked", "no_item", 0, {"detail": "none held"})
     r = await tools.call(name, {**VALID[name], "why": f"blocked {name}"})
-    assert r["status"] == "blocked" and r["reason"] == "out_of_reach"
-    assert r["report"] == {"detail": "too far"}
+    assert r["status"] == "blocked" and r["reason"] == "no_item"
+    assert r["report"] == {"detail": "none held"}
     calls = _tool_calls(run)
     assert [(c["tool"], c["why"]) for c in calls] == [(name, f"happy {name}"),
                                                       (name, f"blocked {name}")]
@@ -1388,12 +1390,12 @@ async def test_every_observation_happy_and_game_error(tools, fake_game, run, nam
 
 
 @pytest.mark.parametrize("name", OBSERVATION_TOOLS + ("notes_read", "notes_write"))
-async def test_why_is_not_an_argument_of_observations(tools, fake_game, name):
+async def test_why_given_to_an_observation_is_dropped(tools, fake_game, name):
     args = {**VALID.get(name, {}), "why": "looking"}
     if name == "notes_write":
         args["text"] = "x"
-    r = await tools.call(name, args)
-    assert r["reason"] == "bad_args" and "why" in r["detail"]
+    r = await tools.call(name, args)  # forgiven: dropped (_lenient)
+    assert not (r.get("reason") == "bad_args" and "why" in str(r.get("detail")))
 
 
 async def test_notes_write_too_long_is_refused(tools, run):
@@ -1458,8 +1460,7 @@ async def test_area_status_lists_normalised_and_args_passed(tools, fake_game, ru
     assert _tool_calls(run)[-1]["why"] is None
 
 
-@pytest.mark.parametrize("args", [{}, {"x1": 0, "y1": 0, "x2": 5}, {"x1": "0", "y1": 0, "x2": 5,
-                                                                   "y2": 5},
+@pytest.mark.parametrize("args", [{}, {"x1": 0, "y1": 0, "x2": 5}, 
                                   {"x1": 5, "y1": 0, "x2": 5, "y2": 5},
                                   {"x1": 0, "y1": 9, "x2": 5, "y2": 5},
                                   {"x1": 0, "y1": 0, "x2": 257, "y2": 5},
@@ -1483,7 +1484,7 @@ async def test_power_all_networks_or_one_pole(tools, fake_game):
     assert r["networks_total"] == 1
     r = await tools.call("power", {"unit_number": 41})
     assert r["status"] == "error" and r["reason"] == "bad_args"
-    for bad in (0, -1, "40", 1.5, True):
+    for bad in (0, -1, "abc", 1.5, True):
         received = len(fake_game.received)
         r = await tools.call("power", {"unit_number": bad})
         assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
@@ -1494,7 +1495,7 @@ async def test_pollution_radius(tools, fake_game):
     assert r["status"] == "ok" and r["radius"] == 512 and r["attacks"]["lost"] == 0
     r = await tools.call("pollution", {"radius": 1000})
     assert r["radius"] == 1000
-    for bad in (0, 2049, "100", 10.5):
+    for bad in (0, 2049, "1e2", 10.5):
         received = len(fake_game.received)
         r = await tools.call("pollution", {"radius": bad})
         assert r["reason"] == "bad_args" and len(fake_game.received) == received, bad
@@ -1598,7 +1599,7 @@ async def test_mine_area_kinds_reach_the_game(tools, fake_game):
     {"x1": 0, "y1": 0, "x2": 0, "y2": 5},
     {"x1": 0, "y1": 0, "x2": 129, "y2": 5},
     {"x1": 0, "y1": 0, "x2": 5},
-    {"x1": "0", "y1": 0, "x2": 5, "y2": 5},
+    
     {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": ["ore"]},
     {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": []},
     {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "kinds": "trees"},
@@ -1743,7 +1744,7 @@ async def test_map_schema_and_args_passed(tools, fake_game):
     {"x1": 10, "y1": 0, "x2": 0, "y2": 10},             # x2 <= x1
     {"x1": 0, "y1": 0, "x2": 5000, "y2": 10},           # too wide
     {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "radius": 5},
-    {"radius": 0}, {"radius": 3000}, {"radius": "5"},
+    {"radius": 0}, {"radius": 3000}, 
     {"x": 1, "y": 2},                                   # a centre without a radius
     {"radius": 10, "x": 1},                             # x without y
     {"types": []}, {"types": ["ores"]}, {"types": "resources"},
@@ -1916,3 +1917,28 @@ async def test_stock_lists_storage_and_checks_its_args(tools, fake_game):
     for bad in ({}, {"items": []}, {"items": ["a"] * 6}, {"items": ["Stone!"]},
                 {"items": ["stone"], "nearest": 11}):
         assert (await tools.call("stock", bad))["reason"] == "bad_args", bad
+
+
+
+async def test_numbers_as_text_and_both_target_forms_are_forgiven(tools, fake_game, run):
+    r = await tools.call("walk_to", {"x": "5", "y": "-2.5", "why": "w"})
+    assert r.get("reason") != "bad_args", r
+    assert fake_game.acts and fake_game.acts[-1][1]["x"] == 5
+    r = await tools.call("entity", {"unit_number": 103, "x": 1, "y": 2, "name": "x"})
+    assert r.get("reason") != "bad_args", r  # the unit_number names it
+
+
+async def test_out_of_reach_walks_to_the_target_and_tries_once_more(tools, fake_game, run):
+    fake_game.set_outcome("place", "blocked", "out_of_reach", ticks=0)
+    r = await tools.call("place", {"item": "stone-furnace", "x": 30, "y": 4, "why": "w"})
+    kinds = [k for k, _ in fake_game.acts]
+    assert kinds[-3:] == ["place", "walk_to", "place"]
+    assert fake_game.acts[-2][1]["x"] == 30 and r["walked_into_reach"]["to"] == [30, 4]
+
+
+async def test_no_retry_when_the_walk_fails(tools, fake_game, run):
+    fake_game.set_outcome("place", "blocked", "out_of_reach", ticks=0)
+    fake_game.set_outcome("walk_to", "blocked", "no_path", ticks=0)
+    r = await tools.call("place", {"item": "stone-furnace", "x": 30, "y": 4, "why": "w"})
+    assert [k for k, _ in fake_game.acts][-2:] == ["place", "walk_to"]
+    assert r["reason"] == "out_of_reach" and r["walk_into_reach"]["reason"] == "no_path"

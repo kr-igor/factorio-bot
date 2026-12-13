@@ -406,11 +406,20 @@ bridge.register("ap_scan", function(args)
     for _ in pairs(types) do n = n + 1 end
     if n ~= #types then bridge.fail("bad_args", "types must be a list, not an object") end
     local known = observe.known_entity_types()
-    for _, t in ipairs(types) do
+    for i, t in ipairs(types) do
       if type(t) ~= "string" or t == "" then
         bridge.fail("bad_args", "types must be entity type names (strings)")
       end
-      if known and not known[t] then bridge.fail("bad_args", "unknown entity type " .. t) end
+      if known and not known[t] then
+        -- an entity name where a type was meant (live run 2026-12-13: "stone-furnace",
+        -- "steam-engine"): its type
+        local ok, p = pcall(function() return prototypes.entity[t] end)
+        if ok and p ~= nil and known[p.type] then
+          types[i] = p.type
+        else
+          bridge.fail("bad_args", "unknown entity type " .. t)
+        end
+      end
     end
   end
   local character = observed_character()

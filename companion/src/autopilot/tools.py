@@ -80,6 +80,8 @@ DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "product
             "efficiency", "supply", "bottlenecks", "power", "can_place", "finished", "belt_line",
             "route")
 DO_TOOLS = DO_ACTIONS + DO_READS
+# Actions that walk into reach by themselves when the target is too far (_call_reaching)
+AUTO_REACH = ("insert", "take", "pickup", "place", "configure")
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
 DO_STOP_ON = ("failure", "never")
@@ -281,12 +283,32 @@ def _given(args: dict, key: str) -> bool:
     return args.get(key) is not None
 
 
+# Keys whose values are numbers in every tool: a number sent as text ("40") is taken as the number.
+NUMERIC_KEYS = frozenset(("x", "y", "x1", "y1", "x2", "y2", "radius", "limit", "count",
+                          "unit_number", "ticks", "max_ticks", "seconds", "nearest", "max_belts",
+                          "max_calls", "dx", "dy"))
+_NUMBER_TEXT_RE = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
+
+
+def _lenient(args: dict, allowed: set | frozenset | None) -> dict:
+    """Forgive the slips the models make most (live runs 2026-12-13: ~300 failed calls): `why`
+    given to a tool that has none is dropped, and a number sent as text is the number."""
+    out = dict(args)
+    if allowed is not None and "why" in out and "why" not in allowed:
+        del out["why"]
+    for k in NUMERIC_KEYS & out.keys():
+        v = out[k]
+        if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
+            f = float(v)
+            out[k] = int(f) if f.is_integer() and "." not in v else f
+    return out
+
+
 def _target_args(args: dict, example: str) -> dict[str, Any]:
-    """An entity named by unit_number, or by x, y and name (mine, pickup)."""
+    """An entity named by unit_number, or by x, y and name (mine, pickup). Both given: the
+    unit_number names it (it is exact)."""
     by_unit = _given(args, "unit_number")
-    by_pos = [k for k in ("x", "y", "name") if _given(args, k)]
-    if by_unit and by_pos:
-        raise ArgError("bad_args", "give either unit_number, or x, y and name, not both")
+    by_pos = [] if by_unit else [k for k in ("x", "y", "name") if _given(args, k)]
     if by_unit:
         unit = args["unit_number"]
         if not _is_int(unit) or unit <= 0:
@@ -835,7 +857,7 @@ class FactorioServer(MCPServer):
         t0 = time.monotonic()
         call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
-        args = arguments if isinstance(arguments, dict) else {}
+        args = _lenient(arguments, self._allowed.get(name)) if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
         try:
             if self.gate is not None:
@@ -860,6 +882,7 @@ class FactorioServer(MCPServer):
             unknown = sorted(set(args) - self._allowed[name])
             if unknown:
                 allowed = ", ".join(sorted(self._allowed[name])) or "none"
+                # (`why` on a read and numbers as text were already forgiven: _lenient)
                 raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
                                f"{name} takes: {allowed}")
             if name in ACTION_TOOLS:
@@ -873,7 +896,7 @@ class FactorioServer(MCPServer):
             if since_given:
                 args = {k: v for k, v in args.items() if k != "since"}
             try:
-                result = await self._handlers[name](args)
+                result = await self._call_reaching(name, args)
                 if name in shaping.SNAPSHOT_TOOLS:
                     result = self._snapshots.apply(
                         name, {**args, **({"since": arguments["since"]} if since_given else {})},
@@ -1048,6 +1071,43 @@ class FactorioServer(MCPServer):
                 extra.update(x=_number(args, "x"), y=_number(args, "y"))
         result = self._ok(await self.game.scan(radius, types, extra))
         return result if types is not None else shaping.group_scan(result)
+
+    async def _call_reaching(self, name: str, args: dict) -> dict:
+        """The tool; when it is blocked out_of_reach (AUTO_REACH tools), walk to the target and
+        try once more, as a player steps closer (live runs 2026-12-13: 82 out_of_reach failures,
+        each a walk and a retry by the model)."""
+        result = await self._handlers[name](args)
+        if (name not in AUTO_REACH or not isinstance(result, dict)
+                or result.get("reason") != "out_of_reach"):
+            return result
+        pos = await self._target_position(args)
+        if pos is None:
+            return result
+        walk = await self._walk_to({"x": pos[0], "y": pos[1]})
+        if walk.get("status") != "finished":
+            return {**result, "walk_into_reach": {"status": walk.get("status"),
+                                                  "reason": walk.get("reason")}}
+        again = await self._handlers[name](args)
+        if isinstance(again, dict):
+            again["walked_into_reach"] = {
+                "to": [pos[0], pos[1]],
+                "distance": (walk.get("report") or {}).get("distance_walked")}
+        return again
+
+    async def _target_position(self, args: dict) -> tuple[float, float] | None:
+        if _is_number(args.get("x")) and _is_number(args.get("y")):
+            return args["x"], args["y"]
+        unit = args.get("unit_number")
+        if not _is_int(unit):
+            return None
+        try:
+            e = await self.game.entity({"unit_number": unit})
+        except (GameError, RconUnavailable):
+            return None
+        p = e.get("position") if isinstance(e, dict) else None
+        if isinstance(p, dict) and _is_number(p.get("x")) and _is_number(p.get("y")):
+            return p["x"], p["y"]
+        return None
 
     async def _walk_to(self, args: dict) -> dict:
         x, y = _number(args, "x"), _number(args, "y")
@@ -2590,8 +2650,12 @@ class FactorioServer(MCPServer):
                            f"{{tool, args}} objects, got {type(steps).__name__}")
         out = []
         for i, st in enumerate(steps, 1):
-            if not isinstance(st, dict) or set(st) - {"tool", "args", "why"}:
+            if not isinstance(st, dict):
                 raise ArgError("bad_args", f"steps[{i}] must be {{tool, args, why?}}")
+            extra = {k: v for k, v in st.items() if k not in ("tool", "args", "why")}
+            if extra and isinstance(st.get("args") or {}, dict):  # args written beside tool
+                st = {**st, "args": {**extra, **(st.get("args") or {})}}
+                st = {k: v for k, v in st.items() if k in ("tool", "args", "why")}
             tool, sargs = st.get("tool"), st.get("args") or {}
             if tool not in DO_TOOLS:
                 raise ArgError("bad_args", f"steps[{i}]: tool {tool!r} is not allowed in a batch; "
@@ -2683,6 +2747,7 @@ class FactorioServer(MCPServer):
             why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
             sargs["why"] = why
         try:
+            sargs = _lenient(sargs, self._allowed.get(tool))
             unknown = sorted(set(sargs) - self._allowed[tool])
             if unknown:
                 raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
@@ -2691,7 +2756,7 @@ class FactorioServer(MCPServer):
                 _check_why(sargs)
                 self.game.display_why = why.strip()
             batch["command_id"] = None
-            result = await self._handlers[tool](sargs)
+            result = await self._call_reaching(tool, sargs)
             if result.get("status") == protocol.S_YIELDED:
                 batch["command_id"] = self.game.current_command_id
             if tool in ACTION_TOOLS and result.get("reason") == "died":

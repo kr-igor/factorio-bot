@@ -68,16 +68,16 @@ async def test_each_step_is_its_own_timeline_entry_with_a_batch_id(tools, fake_g
 
 
 async def test_stops_at_the_first_failure(tools, fake_game):
-    fake_game.set_outcome("place", "blocked", "out_of_reach", ticks=0,
-                          report={"detail": "12 tiles away"})
+    fake_game.set_outcome("place", "blocked", "cannot_place", ticks=0,
+                          report={"detail": "a tree is in the way"})
     r = await tools.call("do", {"why": "w", "steps": [
         step("walk_to", x=1, y=1), step("place", item="stone-furnace", x=30, y=1),
         step("insert", unit_number=103, item="coal", count=1)]})
     assert [k for k, _ in fake_game.acts] == ["walk_to", "place"]
-    assert (r["status"], r["reason"]) == ("blocked", "out_of_reach")
+    assert (r["status"], r["reason"]) == ("blocked", "cannot_place")
     assert r["done"] == 1 and r["of"] == 3 and r["stopped_at"] == 2
     assert r["failed"] == {"step": 2, "tool": "place", "status": "blocked",
-                           "reason": "out_of_reach", "detail": "12 tiles away"}
+                           "reason": "cannot_place", "detail": "a tree is in the way"}
     assert len(r["steps"]) == 2
 
 
