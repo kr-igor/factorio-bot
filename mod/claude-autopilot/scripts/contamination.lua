@@ -178,6 +178,8 @@ local function accepts_of(t)
   return {set = set, consumer = true}
 end
 
+contamination.accepts = accepts_of   -- (belt_line.lua's junction risks)
+
 ---------------------------------------------------------------------------- reading a belt
 
 local function valid_belt(e)

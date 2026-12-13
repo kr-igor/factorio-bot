@@ -125,12 +125,13 @@ def test_do_a_batch_of_walk_place_insert_set_filters_and_one_that_stops(h, tmp_p
                    if e["kind"] == "tool_call" and e.get("batch") == res["batch"]]
         assert [e["step"] for e in entries] == [1, 2, 3, 4, 5]
 
-        # a step out of reach stops the batch there; later steps never run
-        stopped = await server.dispatch("do", {"why": "one too far", "steps": [
-            {"tool": "place", "args": {"item": "wooden-chest", "x": x0 + 40.5, "y": y0 + 0.5}},
+        # a step that fails stops the batch there; later steps never run (out of reach no
+        # longer fails: the step walks into reach)
+        stopped = await server.dispatch("do", {"why": "one not held", "steps": [
+            {"tool": "place", "args": {"item": "rocket-silo", "x": x0 + 40.5, "y": y0 + 0.5}},
             {"tool": "insert", "args": {"unit_number": chest, "item": "iron-plate", "count": 1}}]})
         print("do stopped:", stopped)
-        assert stopped["status"] == "blocked" and stopped["reason"] == "out_of_reach", stopped
+        assert stopped["status"] == "blocked" and stopped["reason"] == "no_item", stopped
         assert stopped["done"] == 0 and stopped["stopped_at"] == 1 and len(stopped["steps"]) == 1
         assert stopped["failed"]["step"] == 1 and stopped["failed"]["tool"] == "place"
         await client.close()

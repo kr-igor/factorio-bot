@@ -60,8 +60,8 @@ log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
 ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
-                "pickup", "pickup_many", "upgrade", "insert", "take", "service", "equip",
-                "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
+                "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service",
+                "equip", "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
@@ -69,7 +69,8 @@ ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "
                 "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
                 "landing_pad_requests", "platform_build",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
-DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "place", "place_line",
+DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "belt_clear", "place",
+              "place_line",
               "build_plan", "craft", "craft_cancel", "insert", "take", "service", "equip",
               "unequip", "configure", "set_filters", "set_splitter", "set_requests",
               "set_research", "insert_modules", "remove_modules", "wire", "set_circuit",
@@ -81,7 +82,7 @@ DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "product
             "route")
 DO_TOOLS = DO_ACTIONS + DO_READS
 # Actions that walk into reach by themselves when the target is too far (_call_reaching)
-AUTO_REACH = ("insert", "take", "pickup", "place", "configure")
+AUTO_REACH = ("insert", "take", "pickup", "place", "configure", "belt_clear")
 REACH_STANCE = 3  # tiles from the target where that walk may end (reach is ~10; a building's centre is not walkable)
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
@@ -179,6 +180,8 @@ MAX_MAP_PAGE = 10000
 MAX_ORE_SIDE = 256  # map ore_tiles: an area's tiles per side (the mod's cap)
 MAX_GHOST_SIDE = 64  # deconstruct_mark / cancel_mark / cancel_ghosts: tiles per side (the mod's)
 MAX_BELT_LINE = 3000  # belt_line: belts walked (the mod's cap)
+MAX_BELT_CLEAR = 200  # belt_clear: belts of the line looked at (the mod's cap)
+BELT_CLEAR_STANDOFF = 3  # belt_clear's walk into reach stops this many tiles from the belt
 MAX_NETWORK_RADIUS = 128  # network: tiles around a point (the mod's cap)
 MAX_CAN_PLACE = 200  # can_place: positions per call (the mod's cap)
 CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
@@ -323,6 +326,17 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
                            f"gives it ({example}), got {name!r}")
         return {"x": x, "y": y, "name": name}
     raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+
+
+def _belt_args(args: dict) -> dict[str, Any]:
+    """A belt named by unit_number, or by x and y of a tile on it (belt_line, belt_clear)."""
+    if _given(args, "unit_number"):
+        if _given(args, "x") or _given(args, "y"):
+            raise ArgError("bad_args", "give either unit_number, or x and y, not both")
+        return {"unit_number": _unit_number(args)}
+    if _given(args, "x") and _given(args, "y"):
+        return {"x": _number(args, "x"), "y": _number(args, "y")}
+    raise ArgError("bad_args", "give a belt's unit_number, or x and y (a tile on it)")
 
 
 def _surface_arg(args: dict) -> dict[str, Any]:
@@ -725,6 +739,7 @@ class FactorioServer(MCPServer):
             "craft_cancel": self._craft_cancel,
             "place": self._place, "place_line": self._place_line,
             "build_plan": self._build_plan, "pickup": self._pickup,
+            "belt_clear": self._belt_clear,
             "insert": self._insert, "take": self._take, "service": self._service,
             "equip": self._equip, "unequip": self._unequip,
             "set_filters": self._set_filters, "set_splitter": self._set_splitter,
@@ -1081,12 +1096,18 @@ class FactorioServer(MCPServer):
         if (name not in AUTO_REACH or not isinstance(result, dict)
                 or result.get("reason") != "out_of_reach"):
             return result
-        pos = await self._target_position(args)
+        walk_args: dict[str, Any] = {}
+        nb = (result.get("report") or {}).get("next_belt") if name == "belt_clear" else None
+        if isinstance(nb, dict) and _is_number(nb.get("x")) and _is_number(nb.get("y")):
+            # beside the nearest belt holding the items, not on it (a belt carries the character)
+            pos: tuple[float, float] | None = (nb["x"], nb["y"])
+            walk_args["tolerance"] = BELT_CLEAR_STANDOFF
+        else:
+            pos = await self._target_position(args)
         if pos is None:
             return result
-        walk = shaping.drop_trivial_events(self._action_result(await self.game.run_command(
-            protocol.WALK_TO, {"x": pos[0], "y": pos[1], "tolerance": REACH_STANCE},
-            **self._wait_kwargs())))
+        walk = await self._walk_to({"x": pos[0], "y": pos[1], "tolerance": REACH_STANCE,
+                                    **walk_args})
         if walk.get("status") != "finished":
             return {**result, "walk_into_reach": {"status": walk.get("status"),
                                                   "reason": walk.get("reason")}}
@@ -1114,8 +1135,11 @@ class FactorioServer(MCPServer):
 
     async def _walk_to(self, args: dict) -> dict:
         x, y = _number(args, "x"), _number(args, "y")
+        game_args: dict[str, Any] = {"x": x, "y": y}
+        if _is_number(args.get("tolerance")):
+            game_args["tolerance"] = args["tolerance"]
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
-            protocol.WALK_TO, {"x": x, "y": y}, **self._wait_kwargs())))
+            protocol.WALK_TO, game_args, **self._wait_kwargs())))
 
     async def _mine(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. iron-ore")
@@ -1402,6 +1426,26 @@ class FactorioServer(MCPServer):
         game_args = _target_args(args, "e.g. stone-furnace")
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.PICKUP, game_args, **self._wait_kwargs())))
+
+    async def _belt_clear(self, args: dict) -> dict:
+        game_args = _belt_args(args)
+        item = _item(args, "item", required=False)
+        if item is not None:
+            game_args["item"] = item
+        if _given(args, "max_belts"):
+            n = args["max_belts"]
+            if not _is_int(n) or not 1 <= n <= MAX_BELT_CLEAR:
+                raise ArgError("bad_args", f"max_belts must be an integer from 1 to "
+                               f"{MAX_BELT_CLEAR}, got {n!r}")
+            game_args["max_belts"] = n
+        result = shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.BELT_CLEAR, game_args, **self._wait_kwargs())))
+        report = result.get("report")
+        if isinstance(report, dict):
+            for k in ("removed", "left_on_belts"):
+                if report.get(k) == []:
+                    report[k] = {}
+        return result
 
     async def _insert(self, args: dict) -> dict:
         game_args = {"unit_number": _unit_number(args),
@@ -2895,14 +2939,7 @@ class FactorioServer(MCPServer):
         return out
 
     async def _belt_line(self, args: dict) -> dict:
-        if _given(args, "unit_number"):
-            if _given(args, "x") or _given(args, "y"):
-                raise ArgError("bad_args", "give either unit_number, or x and y, not both")
-            game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
-        elif _given(args, "x") and _given(args, "y"):
-            game_args = {"x": _number(args, "x"), "y": _number(args, "y")}
-        else:
-            raise ArgError("bad_args", "give a belt's unit_number, or x and y (a tile on it)")
+        game_args = _belt_args(args)
         if _given(args, "max_belts"):
             n = args["max_belts"]
             if not _is_int(n) or not 1 <= n <= MAX_BELT_LINE:
@@ -3680,8 +3717,14 @@ class FactorioServer(MCPServer):
         if kind not in ("belt", "pipe"):
             raise ArgError("bad_args", f"kind must be belt or pipe, got {kind!r}")
         ends = {}
+        goal = args.get("goal")
+        if kind == "belt" and isinstance(goal, dict) and "join" in goal:
+            args = {**args, "goal": await self._join_goal(goal)}
         for key in ("start", "goal"):
             p = args.get(key)
+            if key == "goal" and isinstance(p, dict) and "join" in p:
+                ends[key] = p
+                continue
             if not isinstance(p, dict) or set(p) - {"x", "y", "direction"} or \
                     not _is_number(p.get("x")) or not _is_number(p.get("y")):
                 raise ArgError("bad_args", f"{key} must be {{x, y, direction?}} (numbers; "
@@ -3704,10 +3747,11 @@ class FactorioServer(MCPServer):
                 avoid = self._plan_arg({"plan": args["avoid"]})
         save_as = self._save_as(args)
         margin = route.MARGIN
-        box = {"x1": math.floor(min(ends["start"]["x"], ends["goal"]["x"])) - margin,
-               "y1": math.floor(min(ends["start"]["y"], ends["goal"]["y"])) - margin,
-               "x2": math.floor(max(ends["start"]["x"], ends["goal"]["x"])) + margin + 1,
-               "y2": math.floor(max(ends["start"]["y"], ends["goal"]["y"])) + margin + 1}
+        gp = ends["goal"].get("join") or ends["goal"]
+        box = {"x1": math.floor(min(ends["start"]["x"], gp["x"])) - margin,
+               "y1": math.floor(min(ends["start"]["y"], gp["y"])) - margin,
+               "x2": math.floor(max(ends["start"]["x"], gp["x"])) + margin + 1,
+               "y2": math.floor(max(ends["start"]["y"], gp["y"])) + margin + 1}
         if box["x2"] - box["x1"] > MAX_CHECK_SIDE or box["y2"] - box["y1"] > MAX_CHECK_SIDE:
             raise ArgError("bad_args", f"start and goal are too far apart to route at once (the "
                            f"ground is read for at most {MAX_CHECK_SIDE} tiles per side, "
@@ -3733,6 +3777,28 @@ class FactorioServer(MCPServer):
                 check[key].pop()
                 check[f"{key}_listed"] = len(check[key])
         return {"status": "ok", **result}
+
+    async def _join_goal(self, goal: dict) -> dict:
+        """route's goal {join: unit_number | {x, y}, lane} with the joined belt's position."""
+        if set(goal) - {"join", "lane"}:
+            raise ArgError("bad_args", f"a join goal is {{join, lane}}, got {goal!r}")
+        lane = goal.get("lane")
+        if lane not in ("left", "right"):
+            raise ArgError("bad_args", f"goal.lane must be left or right (looking along the "
+                           f"joined belt's direction), got {lane!r}")
+        j = goal["join"]
+        if _is_int(j) and j > 0:
+            try:
+                e = await self.game.entity({"unit_number": j})
+            except GameError as err:
+                raise ArgError("bad_args", f"goal.join: {err}") from None
+            pos = e.get("position") if isinstance(e, dict) else None
+            if not (isinstance(pos, dict) and _is_number(pos.get("x"))):
+                raise ArgError("bad_args", f"goal.join: no position for unit_number {j}")
+            return {"join": {"x": pos["x"], "y": pos["y"]}, "lane": lane}
+        if isinstance(j, dict) and _is_number(j.get("x")) and _is_number(j.get("y")):
+            return {"join": {"x": j["x"], "y": j["y"]}, "lane": lane}
+        raise ArgError("bad_args", f"goal.join must be a belt's unit_number or {{x, y}}, got {j!r}")
 
     async def _rail_line(self, args: dict) -> dict:
         ends = {}
@@ -4830,6 +4896,30 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("pickup", {k: v for k, v in args.items()
                                                       if v is not None}))
 
+    async def belt_clear(
+        why: Why,
+        unit_number: Annotated[int | None, Field(
+            description="A belt, underground belt or splitter of the line.")] = None,
+        x: Annotated[float | None, Field(description="Or a tile on the line (with y).")] = None,
+        y: Annotated[float | None, Field(description="See x.")] = None,
+        item: Annotated[str | None, Field(
+            description="Only this item, e.g. coal (default: everything).")] = None,
+        max_belts: Annotated[int | None, Field(
+            description=f"Belts of the line looked at, 1 to {MAX_BELT_CLEAR} (default 50).")] = None,
+    ) -> str:
+        """Pick the items off a belt line into your inventory, as holding F along it: the line
+        through the belt is followed both ways (undergrounds, splitters; not across a
+        side-load), and every belt of it within your reach is cleared, nearest first (about 7
+        ticks a belt holding items; game time passes). Belts out of reach are not touched:
+        report.out_of_reach_belts counts those holding the items, report.next_belt {x, y,
+        unit_number} is the nearest; walk there and call again. Report: removed {item: count},
+        belts_cleared. blocked inventory_full (what fitted is kept; left_on_belts), out_of_reach
+        (none in reach). Belts upstream keep moving: stop what feeds the wrong item first."""
+        args = {"why": why, "unit_number": unit_number, "x": x, "y": y, "item": item,
+                "max_belts": max_belts}
+        return dumps(await server.dispatch("belt_clear", {k: v for k, v in args.items()
+                                                          if v is not None}))
+
     async def insert(
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
         item: Annotated[str, Field(description="An item you hold, e.g. coal, wood, iron-ore.")],
@@ -5801,18 +5891,29 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         surface: Surface = None,
     ) -> str:
         """The belt line through one belt, followed both ways through undergrounds and
-        splitters (within your sight like entity: 64 tiles, or remote view); no game time passes.
-        Facts only. line: {start, end, belts, tiers, length}; lanes {left, right} (left and right
-        of the way the belt runs): items now on each lane {item: count}, belts carrying them and
-        fill (items per lane tile slot, 0 to 1), and head / tail: the items on the first and last
-        few belts; entries: inserters dropping onto the line (item held, lane, machine they
-        pick from), side-loads (which belt joins, at which belt, which lane it fills), belts that
-        merge head-on, splitters with filter / priorities; exits: inserters picking from it
-        (their machine and recipe), splitters branching off, and the line's end (a machine, a
-        chest, a belt beyond, a loader, or open ground). truncated: true when the walk hit
-        max_belts (the line goes on). Lines with a loop say loop: true. A belt's lanes: the
-        left lane is on the left looking along its direction; a side-load fills the lane
-        nearest the joining belt; an inserter drops onto the far lane."""
+        splitters; no game time passes. Within 64 tiles, or farther (give x, y) in a charted
+        chunk a working radar of yours covers. Per lane: items, fill, capacity_per_s and, from
+        the second read on, measured flow and state. Facts only.
+        line: {start, end, belts, tiers, length}; lanes {left, right} (left and right of the
+        way the belt runs): items now on each lane {item: count}, belts carrying them, fill (0
+        to 1), capacity_per_s (the belt tier's lane: yellow 7.5, red 15, blue 22.5, turbo 30),
+        flow_per_s / flow_items / occupancy measured at flow.at (the belt you named, else the
+        nearest plain belt; the first read starts measuring: flow.measuring, ready_in_s; read
+        again after it for the last <= 10 s), state: saturated (full, moving at capacity),
+        backed_up (full, held back), starved (thin while an inserter taking from it waits),
+        empty, flowing. demand_per_s: what the machines fed from the line use at full speed;
+        consumers_waiting. head / tail: items on the first and last few belts; entries:
+        inserters dropping onto the line (item, lane, source), side-loads (which belt joins,
+        which lane it fills), splitters with filter / priorities; exits: inserters picking
+        from it (their machine and recipe), splitters, the line's end (a machine, a chest, a
+        belt beyond, a loader, or open ground). truncated: the walk hit max_belts.
+        junction_risks: where a side-load or an inserter joins a lane, what happens once that
+        lane has a gap: unwanted (items no consumer downstream takes: they stay and block the
+        lane), mixes_with (the lane already carries another item upstream), why.
+        Mechanics: a side-load fills only the lane nearest the joining belt, and only where
+        that lane has gaps; a belt joining head-on (end to end) or around a curve keeps its
+        lanes; an inserter drops onto the far lane and picks from both; a splitter keeps
+        lanes and shares each between its outputs evenly."""
         args = {"surface": surface, "unit_number": unit_number, "x": x, "y": y,
                 "max_belts": max_belts}
         return dumps(await server.dispatch("belt_line", {k: v for k, v in args.items()
@@ -6140,7 +6241,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         the plan's belt carries its items in, and your poles count as a power source only
         when their network has power (world_network_unpowered warns otherwise). Then
         no_power names the nearest pole and burner_not_fed the nearest belt of yours carrying
-        a fuel it burns. It reports problems; the design is yours."""
+        a fuel it burns. junction_risk warnings: where a side-load, an inserter's or drill's
+        drop or a splitter input joins a lane, the items it can bring that nothing downstream
+        takes (unwanted) or that mix into a lane carrying another item (mixes_with): a
+        side-load fills only the near lane, and only whenever that lane has a gap, so a
+        perpendicular belt contaminates the line as soon as it gaps. It reports problems; the
+        design is yours."""
         args = {"plan": plan, "plan_name": plan_name, "tiled": tiled, "inputs": inputs,
                 "context": context}
         return dumps(await server.dispatch("plan_check", {k: v for k, v in args.items()
@@ -6156,7 +6262,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "the previous copy's belt runs into is fed by that belt (a shared "
                         "trunk).")] = None,
     ) -> str:
-        """Steady-state output per second of a plan fed your inputs (outputs, machines, belts, bottlenecks, warnings; tiled: per copy); an estimate, nothing is built."""
+        """Steady-state output per second of a plan fed your inputs (outputs, machines, belts, bottlenecks, warnings; tiled: per copy); an estimate, nothing is built.
+        belts: per run and lane the items/s it carries (items), load and capacity_per_s (the
+        tier's lane: yellow 7.5, red 15, blue 22.5), and over_capacity {at, offered_per_s,
+        offered} where its feeders offer more than the lane carries (warning
+        lane_over_capacity: the rest waits upstream). Mechanics: a side-load fills only the
+        near lane, after what is already on it; inserters drop on the far lane."""
         args = {"plan": plan, "plan_name": plan_name, "inputs": inputs, "tiled": tiled}
         return dumps(await server.dispatch("plan_rates", {k: v for k, v in args.items()
                                                           if v is not None}))
@@ -6168,9 +6279,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "fluid move on it (towards the route). A pipe start with a direction "
                         "is fed from the tile behind it; without one it is a plain pipe.")],
         goal: Annotated[dict[str, Any], Field(
-            description="{x, y, direction?}: the route's last tile, and the way items or fluid "
-                        "leave it (into what it feeds). A pipe goal without a direction is a "
-                        "plain pipe.")],
+            description="{x, y, direction?}: the route's last tile and the way items or fluid "
+                        "leave it; or, for a belt, {join: a belt's unit_number or {x, y}, lane: "
+                        "left | right}: end beside that belt, side-loading the lane.")],
         avoid: Annotated[dict[str, Any] | str | None, Field(
             description="A plan of yours not built yet (build_plan's format, or a stored plan's "
                         "name): the route keeps off its tiles, and off ore its drills will mine "
@@ -6195,7 +6306,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         items, length, pieces, pairs, turns, obstacles (trees or rocks on the way: mine them
         first) and check (plan_check's verdict on the route). No route: error no_route with
         blocked (what stops it, nearest the goal first). The points are yours; it returns only
-        the route between them."""
+        the route between them. A belt goal {join, lane} ends on the joined belt's side of
+        that lane, facing it (joins: {at, lane, direction, from}); the joined belt must be a
+        plain belt fed from behind (one fed only from the side is a curve, keeping lanes).
+        Mechanics: a side-load fills only the near lane and only where it has gaps; a belt
+        joining end to end keeps its lanes."""
         args = {"kind": kind, "start": start, "goal": goal, "avoid": avoid, "tier": tier,
                 "ore": ore, "save_as": save_as}
         return dumps(await server.dispatch("route", {k: v for k, v in args.items()
@@ -6318,7 +6433,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
-            pickup, pickup_many, upgrade,
+            pickup, pickup_many, belt_clear, upgrade,
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             wire, set_circuit, set_combinator, circuit,

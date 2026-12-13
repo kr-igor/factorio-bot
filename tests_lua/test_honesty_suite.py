@@ -1052,7 +1052,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 27)} | {"G", "P", "R"}
+    assert set(items) == {str(i) for i in range(1, 28)} | {"G", "P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

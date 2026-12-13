@@ -298,6 +298,59 @@ def test_validate_reads_the_worlds_underground_types(gd):
     assert "belt_underground_unpaired" not in rep["counts"], rep
 
 
+# ------------------------------------------------------------------ joining a belt's lane
+
+def iron_line(y=0, x1=-5, x2=15, d="east"):
+    return [{"name": "transport-belt", "x": x + 0.5, "y": y + 0.5, "direction": d}
+            for x in range(x1, x2)]
+
+
+@pytest.mark.parametrize("lane,side_y,facing", [("left", -1, "south"), ("right", 1, "north")])
+def test_a_join_goal_ends_beside_the_belt_on_the_lanes_side(gd, lane, side_y, facing):
+    # an east line along y 0: its left lane is the north side, its right lane the south
+    start = P(5, -8, "south") if side_y < 0 else P(5, 8, "north")
+    r = R.route(gd, "belt", start, {"join": {"x": 5.5, "y": 0.5}, "lane": lane},
+                world=world(entities=iron_line()))
+    assert "error" not in r, r
+    assert r["joins"] == {"at": {"x": 5.5, "y": 0.5}, "lane": lane, "direction": "east",
+                          "from": "north" if side_y < 0 else "south"}
+    last = parts(gd, r)
+    ends = [p for p in last if g.tile_of(p["x"], p["y"]) == (5, side_y)]
+    assert len(ends) == 1 and ends[0]["direction"] == facing
+    assert r["check"]["ok"] is True, r["check"]
+
+
+def test_a_join_from_the_far_side_routes_round_to_the_lanes_side(gd):
+    # start south of the line, but the left lane (north side) asked: the route crosses the line
+    r = R.route(gd, "belt", P(5, 6, "north"), {"join": {"x": 8.5, "y": 0.5}, "lane": "left"},
+                world=world(entities=iron_line()))
+    assert "error" not in r, r
+    tail = [p for p in parts(gd, r) if g.tile_of(p["x"], p["y"]) == (8, -1)]
+    assert tail and tail[0]["direction"] == "south"
+
+
+def test_a_join_onto_a_line_start_or_an_underground_is_refused(gd):
+    with pytest.raises(R.RouteError, match="curve"):
+        R.route(gd, "belt", P(-5, -8, "south"), {"join": {"x": -4.5, "y": 0.5}, "lane": "left"},
+                world=world(entities=iron_line()))
+    ug = [{"name": "underground-belt", "x": 20.5, "y": 0.5, "direction": "east",
+           "belt_to_ground_type": "input"}]
+    with pytest.raises(R.RouteError, match="plain transport belt"):
+        R.route(gd, "belt", P(20, -8, "south"), {"join": {"x": 20.5, "y": 0.5}, "lane": "left"},
+                world=world(entities=iron_line() + ug))
+    with pytest.raises(R.RouteError, match="no belt"):
+        R.route(gd, "belt", P(5, -8, "south"), {"join": {"x": 5.5, "y": 30.5}, "lane": "left"},
+                world=world(entities=iron_line()))
+    with pytest.raises(R.RouteError, match="lane"):
+        R.route(gd, "belt", P(5, -8, "south"), {"join": {"x": 5.5, "y": 0.5}, "lane": "near"},
+                world=world(entities=iron_line()))
+
+
+def test_a_goal_on_a_belt_says_how_to_join_it(gd):
+    r = R.route(gd, "belt", P(5, -8, "south"), P(5, 0, "east"), world=world(entities=iron_line()))
+    assert r["error"] == "bad_end" and "join" in r["detail"]
+
+
 # ------------------------------------------------------------------ MCP tool
 
 async def test_route_tool_reads_the_ground_and_returns_the_route(tools, fake_game):
@@ -332,3 +385,20 @@ async def test_route_tool_reads_the_ground_and_returns_the_route(tools, fake_gam
 async def test_route_tool_bad_args(tools, args, match):
     r = await tools.call("route", args)
     assert r["status"] == "error" and r["reason"] == "bad_args" and match in r["detail"]
+
+
+async def test_route_tool_joins_a_belt_by_unit_number(tools, fake_game, run):
+    def tiles(area):
+        return {"water": {}, "resources": {}, "obstacles": {}, "cliffs": {},
+                "entities": [{"name": "transport-belt", "type": "transport-belt", "x": x + 0.5,
+                              "y": 0.5, "direction": "east"} for x in range(-5, 15)]}
+    fake_game.tiles_fn = tiles
+    fake_game.entities.append({"name": "transport-belt", "type": "transport-belt",
+                               "unit_number": 77, "position": {"x": 5.5, "y": 0.5}})
+    r = await tools.call("route", {"kind": "belt", "start": P(5, 8, "north"),
+                                   "goal": {"join": 77, "lane": "right"}})
+    assert r["status"] == "ok", r
+    assert r["joins"]["lane"] == "right" and r["joins"]["from"] == "south"
+    bad = await tools.call("route", {"kind": "belt", "start": P(5, 8, "north"),
+                                     "goal": {"join": 77, "lane": "middle"}})
+    assert bad["status"] == "error" and bad["reason"] == "bad_args"

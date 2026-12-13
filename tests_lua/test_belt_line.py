@@ -1,7 +1,7 @@
 """belt_line.lua / belts.lua: ap_belt_line, the belt line through one belt as facts."""
 import pytest
 from test_contamination import crt  # noqa: F401  (the fixture: Lua helpers chain, carry, ...)
-from test_watch import start
+from test_watch import settle, start
 
 
 def inserter(rt, unit, x, y, pick, drop, held=None):
@@ -202,3 +202,137 @@ def test_not_a_belt_or_too_far_is_refused(crt):
     assert "farther than" in bad(crt.invoke("ap_belt_line", {"unit_number": 500}))
     bad(crt.invoke("ap_belt_line", {}))
     bad(crt.invoke("ap_belt_line", {"unit_number": 100, "max_belts": 0}))
+
+
+# ------------------------------------------------------------------ measured flow and lane state
+
+def moving(rt, b, lane, n_items, every, item="iron-plate"):
+    """Lane `lane` (1 left, 2 right) of belt b holds n_items; one leaves every `every` ticks (0:
+    none moves)."""
+    fn = rt.lua.eval("""function(n, every, item)
+      return function(tick)
+        local base = every > 0 and math.floor(tick / every) or 0
+        local out = {}
+        for j = 0, n - 1 do out[#out + 1] = {item, base + j} end
+        return out
+      end
+    end""")(n_items, every, item)
+    b.get_transport_line(lane).moving = fn
+    b.get_transport_line(lane).contents[item] = n_items
+
+
+def test_the_first_read_starts_measuring_and_a_later_one_gives_flow_and_state(crt):
+    belts = line(crt, 5)
+    moving(crt, belts[3], 1, 4, 8)      # full and moving at 7.5/s: saturated
+    moving(crt, belts[3], 2, 4, 0)      # full and still: backed up
+    r = read(crt, 102)
+    assert r["flow"]["measuring"] is True and r["flow"]["ready_in_s"] == 2
+    assert r["flow"]["at"] == {"x": 2.5, "y": 10.5}
+    assert r["lanes"]["left"]["capacity_per_s"] == 7.5
+    assert "flow_per_s" not in r["lanes"]["left"] and "state" not in r["lanes"]["left"]
+    settle(crt, 300)
+    r = crt.invoke("ap_belt_line", {"unit_number": 102})
+    left, right = r["lanes"]["left"], r["lanes"]["right"]
+    assert 7.0 <= left["flow_per_s"] <= 8.0 and left["state"] == "saturated", left
+    assert left["flow_items"]["iron-plate"] == left["flow_per_s"]
+    assert right["flow_per_s"] == 0 and right["state"] == "backed_up", right
+    assert r["flow"]["measured_s"] >= 4
+
+
+def test_a_thin_moving_lane_is_flowing_and_an_empty_one_empty(crt):
+    belts = line(crt, 5)
+    moving(crt, belts[1], 1, 2, 16)
+    read(crt, 100)
+    settle(crt, 300)
+    r = crt.invoke("ap_belt_line", {"unit_number": 100})
+    assert r["lanes"]["left"]["state"] == "flowing" and 3 <= r["lanes"]["left"]["flow_per_s"] <= 4.5
+    assert r["lanes"]["right"]["state"] == "empty"
+
+
+def test_waiting_consumers_on_a_thin_line_are_starved_and_demand_is_given(crt):
+    belts = line(crt, 5)
+    asm = crt.add_entity(name="assembling-machine-1", type="assembling-machine", x=2.5, y=14,
+                         unit_number=200, recipe="iron-gear-wheel")
+    ins = inserter(crt, 201, 2.5, 11.5, belts[3], asm)
+    ins.status = crt.lua.globals().defines.entity_status.waiting_for_source_items
+    r = read(crt, 100)
+    assert r["consumers_waiting"] == 1
+    assert r["lanes"]["left"]["state"] == "starved"   # told before any flow is measured
+    assert set(r["demand_per_s"]) == {"iron-plate"} and r["demand_per_s"]["iron-plate"] > 0
+
+
+def test_a_far_belt_is_read_when_a_working_radar_covers_its_chunk(crt):
+    g = crt.lua.globals()
+    g.chain(500, 200.5, 10.5, 3, t(crt, {"coal": 1}))
+    start(crt)
+    r = crt.invoke("ap_belt_line", {"unit_number": 500})
+    assert r["ok"] is False and "radars watch" in r["detail"]
+    radar = crt.add_entity(name="radar", type="radar", x=180.5, y=10.5, unit_number=600,
+                           status=g.defines.entity_status.working)
+    radar.prototype.max_distance_of_nearby_sector_revealed = 3   # chunks 2..8 around chunk 5
+    r = crt.invoke("ap_belt_line", {"unit_number": 500})
+    assert r["ok"] is True and r["remote"] == "radar" and r["line"]["belts"] == 3
+    radar.status = g.defines.entity_status.no_power           # an unpowered radar watches nothing
+    assert crt.invoke("ap_belt_line", {"unit_number": 500})["ok"] is False
+    radar.status = g.defines.entity_status.working
+    crt.world.uncharted["6,0"] = True                         # covered but not charted
+    assert crt.invoke("ap_belt_line", {"unit_number": 500})["ok"] is False
+
+
+# ------------------------------------------------------------------ junction risks
+
+def iron_line_with_gears(rt, right=None):
+    """Belts 100..104 east along y 10.5, iron plates on the left lane (and `right` on the right),
+    an inserter at the end into a gear assembler."""
+    from test_contamination import iron_line
+    belts, asm = iron_line(rt)
+    g = rt.lua.globals()
+    for b in belts.values():
+        g.carry(b, t(rt, {"iron-plate": 3}), t(rt, right or {}))
+    return belts
+
+
+def side_load(rt, belts, item):
+    """Two belts from the south at x 2.5 into belt 102, carrying `item` (both lanes)."""
+    g = rt.lua.globals()
+    c1 = g.belt(110, 2.5, 12.5, "north", t(rt, {item: 2}), t(rt, {item: 1}))
+    c2 = g.belt(111, 2.5, 11.5, "north", t(rt, {item: 2}), t(rt, {}))
+    g.link(c1, c2)
+    g.link(c2, belts[3])
+
+
+def test_coal_side_loaded_onto_an_iron_line_is_a_junction_risk(crt):
+    belts = iron_line_with_gears(crt, {"iron-plate": 2})
+    side_load(crt, belts, "coal")
+    r = read(crt, 100)
+    (j,) = r["junction_risks"]
+    assert j["kind"] == "side_load" and j["at"] == {"x": 2.5, "y": 10.5}
+    assert j["joins_lane"] == "right" and j["items"] == ["coal"] and j["unwanted"] == ["coal"]
+    assert j["mixes_with"] == ["iron-plate"] and j["from"] == {"x": 2.5, "y": 11.5}
+    assert j["why"].startswith("a side-load from the south fills the right lane whenever it has "
+                               "a gap; consumers downstream take only iron-plate, not coal")
+
+
+def test_a_side_load_of_the_same_item_is_no_risk(crt):
+    belts = iron_line_with_gears(crt, {"iron-plate": 2})
+    side_load(crt, belts, "iron-plate")
+    assert "junction_risks" not in read(crt, 100)
+
+
+def test_a_side_load_onto_an_empty_lane_the_consumers_take_is_no_risk(crt):
+    belts = iron_line_with_gears(crt)          # the right lane is empty
+    side_load(crt, belts, "coal")
+    boiler = crt.add_entity(name="boiler", type="boiler", x=6.5, y=14, unit_number=310)
+    crt.lua.eval("function(e) e.prototype.burner_prototype = {fuel_categories = {chemical = true}} "
+                 "prototypes.item = prototypes.item or {} "
+                 "prototypes.item.coal = {fuel_category = 'chemical', fuel_value = 4e6} end")(boiler)
+    crt.lua.globals().inserter(311, 4.5, 11.5, belts[5], boiler)
+    assert "junction_risks" not in read(crt, 100)
+
+
+def test_an_inserter_dropping_an_item_nobody_downstream_takes_is_a_risk(crt):
+    belts = iron_line_with_gears(crt)
+    inserter(crt, 320, 1.5, 11.5, None, belts[2], "copper-plate")
+    (j,) = read(crt, 100)["junction_risks"]
+    assert j["kind"] == "inserter" and j["unwanted"] == ["copper-plate"]
+    assert j["joins_lane"] == "left" and "mixes_with" not in j

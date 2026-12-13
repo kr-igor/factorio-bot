@@ -70,6 +70,7 @@ BOTTLENECKS_CAP = 6
 WARNINGS_CAP = 10
 PER_CODE = 3
 COPIES_CAP = 20
+OVER_SLACK = 0.01  # a lane offered this share more than its capacity is over capacity
 LANES = ("left", "right")
 CONTAINERS = {"container", "logistic-container", "infinity-container", "linked-container"}
 MACHINES = {"assembling-machine", "furnace"}
@@ -1194,17 +1195,29 @@ def _belt_runs(gd: GameData, G: _Graph) -> list[dict]:
         name = _label(first) if len(run) == 1 else f"{_label(first)} .. {_label(last)}"
         for lane in (0, 1):
             best, items = 0.0, {}
+            offered, offered_items, over_at = 0.0, {}, None
             for p in run:
                 n = G.lanes[id(p)][lane]
                 flows = _inflow(n)
                 tot = sum(flows.values())
                 if tot >= best:
                     best, items = tot, flows
+                # what the feeders would put on the lane if it took everything (offers)
+                off = {x: r for x, r in _inoffer(n).items() if x != UNKNOWN and r < INF}
+                off_tot = sum(off.values())
+                if off_tot > offered:
+                    offered, offered_items = off_tot, off
+                    if n.cap and off_tot > n.cap * (1 + OVER_SLACK) and over_at is None:
+                        over_at = _label(p)
             cap = G.lanes[id(first)][lane].cap
             rec = {"run": name, "belts": len(run), "lane": LANES[lane], "per_s": _r(best),
-                   "load": _r(best / cap) if cap else 0.0}
+                   "load": _r(best / cap) if cap else 0.0, "capacity_per_s": _r(cap)}
             if items:
                 rec["items"] = {k: _r(r) for k, r in sorted(items.items()) if r > EPS}
+            if over_at is not None:
+                rec["over_capacity"] = {"at": over_at, "offered_per_s": _r(offered),
+                                        "offered": {k: _r(r) for k, r in
+                                                    sorted(offered_items.items()) if r > EPS}}
             clog = next((G.lanes[id(p)][lane].clogged for p in run
                          if G.lanes[id(p)][lane].clogged), None)
             if clog:
@@ -1355,6 +1368,13 @@ def _report(gd: GameData, G: _Graph, copies: int = 1) -> dict:
     out["belts"] = [b for b in belts if b["per_s"] > 0 or b.get("clogged_with")][:BELTS_CAP]
     out["belt_lanes_count"] = len(belts)
     out["belt_lanes_full"] = sum(1 for b in belts if b["load"] >= FULL)
+    over = [b for b in belts if b.get("over_capacity")]
+    out["belt_lanes_over_capacity"] = len(over)
+    for b in over[:PER_CODE]:
+        oc = b["over_capacity"]
+        G.warn("lane_over_capacity", oc["at"], f"{b['run']}: its {b['lane']} lane is offered "
+               f"{oc['offered_per_s']}/s ({', '.join(f'{k} {r}' for k, r in oc['offered'].items())})"
+               f" but carries at most {b['capacity_per_s']}/s: the rest waits upstream.")
     capped = []
     for n in G.nodes:
         if n.kind == "inserter" and n.outs:
@@ -1533,6 +1553,130 @@ def estimate_tiled(gd: GameData, plan: dict, k: int, dx: int, dy: int, inputs: A
 
 
 # ------------------------------------------------------------------ for the validator
+JOIN_KINDS = {"side": "side-load", "drop": "drop"}
+MAIN_KINDS = ("straight", "turn", "under", "source")
+
+
+def _drains(gd: GameData, G: _Graph) -> dict[int, set[str] | None]:
+    """Per lane: the items something downstream of it takes (None: anything; a belt leaving the
+    plan, a chest, an inserter onto another belt). Lanes are not clogged here."""
+    lanes = [n for n in G.nodes if n.kind == "lane"]
+    accepts: dict[int, set[str] | None] = {}
+    drains: dict[int, set[str] | None] = {id(n): set() for n in lanes}
+    for _ in range(len(lanes) + 2):
+        changed = False
+        for n in lanes:
+            cur = drains[id(n)]
+            if cur is None:
+                continue
+            new: set[str] | None = set(cur)
+            for e in n.outs:
+                d = e.dst
+                if d.kind == "sink":
+                    new = None
+                elif d.kind == "inserter":
+                    if id(d) not in accepts:
+                        accepts[id(d)] = _accepts(gd, d)
+                    a = accepts[id(d)]
+                    new = None if a is None else new | a
+                elif d.kind == "lane":
+                    dd = drains[id(d)]
+                    new = None if dd is None else new | dd
+                if new is None:
+                    break
+            if new != cur:
+                drains[id(n)] = new
+                changed = True
+        if not changed:
+            break
+    return drains
+
+
+def _compass(src: dict, dst: dict) -> str:
+    dx, dy = src["x"] - dst["x"], src["y"] - dst["y"]
+    if abs(dx) >= abs(dy):
+        return "east" if dx > 0 else "west"
+    return "south" if dy > 0 else "north"
+
+
+def junction_risks(gd: GameData, plan: dict, inputs: Any = None, world: dict | None = None
+                   ) -> list[dict]:
+    """Where something joins a lane (a side-load, an inserter's or a drill's drop, a splitter's
+    inputs), what happens once that lane has a gap: {at (the joined belt's ref), part,
+    joins_lane, from (the source's ref), kind, items, unwanted?, mixes_with?, why}. unwanted: items
+    the source can carry that nothing downstream takes (told only when something downstream
+    takes items and nothing takes anything); mixes_with (side-loads and splitters): what the lane
+    carries from upstream, when the source brings an item it does not."""
+    G = _build(gd, plan, inputs, world)
+    for p in G.parts:
+        p["_type"] = gd.entities[p["name"]].type
+    _propagate(gd, G)
+    drains = _drains(gd, G)
+    out: list[dict] = []
+    for n in G.nodes:
+        if n.kind != "lane":
+            continue
+        d = drains[id(n)]
+        straight = [e for e in n.ins if e.kind in MAIN_KINDS]
+        groups: dict[int, list[_Edge]] = {}
+        order: list[int] = []
+        for e in n.ins:
+            if e.kind in JOIN_KINDS:
+                key = id(e.src.part) if e.src.kind == "lane" else id(e.src)
+            elif n.balanced and e.kind == "straight" and \
+                    len({id(x.src.part) for x in straight}) > 1:
+                key = id(e.src.part)
+            else:
+                continue
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(e)
+        for key in order:
+            edges = groups[key]
+            e0 = edges[0]
+            items: set[str] = set()
+            for e in edges:
+                items |= e.items
+            items.discard(UNKNOWN)
+            if not items:
+                continue
+            main: set[str] = set()
+            for e in straight:
+                if key != (id(e.src.part) if e.src.kind == "lane" else id(e.src)):
+                    main |= e.items
+            main.discard(UNKNOWN)
+            src = e0.src.part or {}
+            lane = LANES[n.lane]
+            if e0.kind == "side":
+                kind = "side_load"
+                how = (f"a side-load from the {_compass(src, n.part)} fills the {lane} lane "
+                       "whenever it has a gap")
+            elif e0.kind == "drop":
+                kind = e0.src.kind  # inserter / drill
+                how = f"the {e0.src.name} drops onto the {lane} lane whenever it has a gap"
+            else:
+                kind = "splitter"
+                how = f"the splitter takes this input onto its {lane} lane whenever it has a gap"
+            rec: dict[str, Any] = {"at": n.label, "part": n.part, "joins_lane": lane,
+                                   "from": e0.src.label, "kind": kind, "items": sorted(items)}
+            whys = []
+            if d:  # something downstream takes items, nothing takes anything
+                bad = sorted(items - d)
+                if bad:
+                    rec["unwanted"] = bad
+                    whys.append(f"consumers downstream take only {', '.join(sorted(d))}, not "
+                                f"{', '.join(bad)}: it stays on the lane and blocks it")
+            if kind in ("side_load", "splitter") and main and items - main:
+                rec["mixes_with"] = sorted(main)
+                whys.append(f"the lane already carries {', '.join(sorted(main))} from upstream: "
+                            f"{', '.join(sorted(items - main))} mixes in")
+            if whys:
+                rec["why"] = how + "; " + "; ".join(whys)
+                out.append(rec)
+    return out
+
+
 
 def pickup_items(gd: GameData, plan: dict, inputs: Any = None, world: dict | None = None
                  ) -> dict[str, set[str]]:
