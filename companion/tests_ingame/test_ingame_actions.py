@@ -139,14 +139,17 @@ def _belts(h, positions):
     return r["unit_numbers"]
 
 
-def test_walk_goes_around_a_short_belt_line(h):
-    """Walking routes around belts (the transport_belt layer exists in this game: a mask naming
-    an unknown layer would leave belts walkable and this walk straight)."""
-    start, goal = open_ground(h)
+def _line(start, goal):
     dx, dy = goal["x"] - start["x"], goal["y"] - start["y"]
     n = math.hypot(dx, dy)
-    ux, uy = dx / n, dy / n
-    mx, my = start["x"] + dx / 2, start["y"] + dy / 2
+    return n, dx / n, dy / n
+
+
+def test_walk_crosses_a_belt_line_straight(h):
+    """Stepping across a belt is fine: three belts across the way are walked over, not around."""
+    start, goal = open_ground(h)
+    n, ux, uy = _line(start, goal)
+    mx, my = start["x"] + ux * n / 2, start["y"] + uy * n / 2
     built = _belts(h, [{"x": math.floor(mx - uy * k) + 0.5, "y": math.floor(my + ux * k) + 0.5}
                        for k in (-1, 0, 1)])
     try:
@@ -154,26 +157,30 @@ def test_walk_goes_around_a_short_belt_line(h):
         act(h, "w1", "walk_to", goal)
         s = wait_end(h, "w1")
         events = [e["event"] for e in s["events"]]
-        print("walk around belts", s["report"], events)
+        print("walk across belts", s["report"], events)
         assert s["status"] == "finished", s
-        assert "belts_crossed" not in events
-        assert s["report"]["distance_walked"] > n + 0.3  # a detour, not straight over
+        assert "belts_avoided" not in events and "belts_walked" not in events
+        assert s["report"]["distance_walked"] < n + 0.5
     finally:
         h.rcon("dev_remove", {"unit_numbers": built})
 
 
-def test_walk_onto_belts_crosses_them_when_there_is_no_way_around(h):
+def test_walk_beside_a_belt_line_not_along_it(h):
+    """A belt along the way (the transport_belt layer exists in this game: with an unknown layer
+    the walk would go straight along the belt)."""
     start, goal = open_ground(h)
-    gx, gy = math.floor(goal["x"]), math.floor(goal["y"])
-    built = _belts(h, [{"x": gx + i + 0.5, "y": gy + j + 0.5}
-                       for i in (-2, -1, 0, 1, 2) for j in (-2, -1, 0, 1, 2)])
+    n, ux, uy = _line(start, goal)
+    built = _belts(h, [{"x": math.floor(start["x"] + ux * k) + 0.5,
+                        "y": math.floor(start["y"] + uy * k) + 0.5}
+                       for k in range(3, int(n) - 3)])
     try:
         start_run(h)
-        act(h, "w1", "walk_to", {"x": gx + 0.5, "y": gy + 0.5, "tolerance": 0.5})
+        act(h, "w1", "walk_to", goal)
         s = wait_end(h, "w1")
         events = [e["event"] for e in s["events"]]
-        print("walk onto belts", s["report"], events)
-        assert "belts_crossed" in events
+        print("walk beside belts", s["report"], s["events"], start, goal)
+        assert s["status"] == "finished", s
+        assert "belts_avoided" in events
     finally:
         h.rcon("dev_remove", {"unit_numbers": built})
 

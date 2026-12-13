@@ -16,9 +16,12 @@
 -- A no_path first retries once from the nearest free spot, but only when the character's box
 -- really collides at its position (a box query that leaves the character itself out), not on a
 -- rounding difference.
--- Belts: the path first avoids transport belts, splitters and undergrounds (walking on a belt
--- carries the character along it and slows it); with no such path it asks again with belts
--- walkable and notes `belts_crossed`. A character wearing belt-immunity equipment walks over them.
+-- Belts: stepping across a belt is fine; walking along one is not (it carries the character and
+-- slows it). When the path found runs over belts for more than MAX_ON_BELT tiles in a row, a
+-- second path is asked with belts as obstacles; it is taken when it is at most DETOUR_FACTOR x
+-- the first's length + DETOUR_EXTRA tiles (note `belts_avoided`), else the first path is walked
+-- (note `belts_walked`, with the tiles on belts). A character wearing belt-immunity equipment
+-- is not checked.
 -- Report: {position, distance_walked, ticks}.
 --
 -- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
@@ -95,6 +98,11 @@ local function start_collides(c)
 end
 
 local BELT_LAYER = "transport_belt"
+local BELT_TYPES = {"transport-belt", "underground-belt", "splitter"}
+local MAX_ON_BELT = 3      -- tiles in a row on belts that count as walking along them
+local DETOUR_FACTOR = 1.5
+local DETOUR_EXTRA = 10    -- tiles
+local SAMPLE = 0.5         -- tiles between belt probes along the path
 
 -- The belt collision layer exists in this game version (a mask naming an unknown layer errors).
 local function belt_layer_known()
@@ -126,6 +134,38 @@ local function path_mask(proto, avoid_belts)
   for k, v in pairs(mask) do out[k] = v end
   out.layers = layers
   return out
+end
+
+local function on_belt(surface, p)
+  local ok, n = pcall(function()
+    -- an area query meets the belts' boxes (a radius query measures to their centres)
+    return surface.count_entities_filtered{area = {{p.x - 0.2, p.y - 0.2}, {p.x + 0.2, p.y + 0.2}},
+                                           type = BELT_TYPES, limit = 1}
+  end)
+  return ok and n > 0
+end
+
+-- The path's length, and its longest stretch (tiles) on belts.
+local function measure(surface, from, pts)
+  local len, run, best = 0, 0, 0
+  local prev = from
+  for _, q in ipairs(pts) do
+    local dx, dy = q.x - prev.x, q.y - prev.y
+    local d = math.sqrt(dx * dx + dy * dy)
+    local steps = math.max(1, math.floor(d / SAMPLE))
+    for i = 1, steps do
+      local t = i / steps
+      if on_belt(surface, {x = prev.x + dx * t, y = prev.y + dy * t}) then
+        run = run + d / steps
+        if run > best then best = run end
+      else
+        run = 0
+      end
+    end
+    len = len + d
+    prev = q
+  end
+  return len, best
 end
 
 local function request(ctx, start)
@@ -174,7 +214,8 @@ function walk.start(ctx, args)
             report = {position = {x = round(pos.x), y = round(pos.y)}, distance_walked = 0,
                       detail = detail, nearest_charted = near}}
   end
-  slot.avoid_belts = belt_layer_known() and not belt_immune(ctx.character)
+  slot.avoid_belts = false
+  slot.belt_check = belt_layer_known() and not belt_immune(ctx.character)
   request(ctx)
 end
 
@@ -218,14 +259,15 @@ function walk.on_event(ctx, name, ev)
     request(ctx)
     return nil
   end
+  if ev.path == nil and slot.avoid_belts and slot.direct then
+    -- No way off the belts: walk the first path.
+    ctx.note("belts_walked", {tiles = round(slot.direct.on_belt)})
+    slot.path, slot.wp, slot.best = slot.direct.pts, 1, nil
+    slot.direct, slot.avoid_belts = nil, false
+    ctx.note("path_found", {waypoints = #slot.path})
+    return nil
+  end
   if ev.path == nil then
-    -- No path around the belts: cross them.
-    if slot.avoid_belts then
-      slot.avoid_belts = false
-      ctx.note("belts_crossed", {})
-      request(ctx, slot.lead_in)
-      return nil
-    end
     -- The pathfinder refuses a start the character's box overlaps (a cliff edge, a building
     -- placed against it). Only when the box really collides here, and once per walk: path from
     -- the nearest free spot within 2 tiles; the character walks to that spot first (real
@@ -246,6 +288,28 @@ function walk.on_event(ctx, name, ev)
   if slot.lead_in then pts[1] = {x = slot.lead_in.x, y = slot.lead_in.y} end
   for _, wp in ipairs(ev.path) do
     pts[#pts + 1] = {x = wp.position.x, y = wp.position.y}
+  end
+  if slot.belt_check then
+    local c = ctx.character
+    local len, on = measure(c.surface, c.position, pts)
+    if not slot.avoid_belts then
+      if on > MAX_ON_BELT then
+        slot.direct = {pts = pts, len = len, on_belt = on}
+        slot.avoid_belts = true
+        request(ctx, slot.lead_in)
+        return nil
+      end
+    else
+      local direct = slot.direct
+      slot.direct, slot.avoid_belts = nil, false
+      if len <= direct.len * DETOUR_FACTOR + DETOUR_EXTRA then
+        ctx.note("belts_avoided", {on_belt = round(direct.on_belt), extra = round(len - direct.len)})
+      else
+        ctx.note("belts_walked", {tiles = round(direct.on_belt)})
+        pts = direct.pts
+      end
+    end
+    slot.belt_check = false
   end
   slot.path, slot.wp, slot.best = pts, 1, nil
   ctx.note("path_found", {waypoints = #pts})

@@ -208,38 +208,83 @@ def test_uncharted_goal_with_a_player_connected_is_refused(rt):
     assert "uncharted" in s["report"]["detail"] and rt.path_requests() == []
 
 
+
 def _belt_layer(rt):
     rt.lua.execute("prototypes.collision_layer = {transport_belt = {}, player = {}}")
 
 
-def test_the_path_avoids_belts_first_then_crosses_them(rt):
+def _belts(rt, xs, y=0.5):
+    # the fake's radius query matches entity centres, not boxes: a belt line is placed every
+    # half tile so each probe along it finds one
+    for x in xs:
+        rt.add_entity(name="transport-belt", type="transport-belt", x=x, y=y, half=0.5)
+
+
+def _events(rt):
+    return [e["event"] for e in rt.status("c1")["events"]]
+
+
+def test_a_path_that_only_crosses_a_belt_is_walked(rt):
     _belt_layer(rt)
+    _belts(rt, [5.5], y=0.0)  # one belt across the way
     walk(rt, 10, 0)
-    (first,) = rt.path_requests()
-    layers = first.params.collision_mask.layers
-    assert layers.transport_belt is True and layers.player is True
-    rt.path_failed()  # no way around the belts
-    s = rt.status("c1")
-    assert s["status"] == "running" and len(rt.path_requests()) == 2
-    second = rt.path_requests()[1].params.collision_mask.layers
-    assert second.transport_belt is None and second.player is True
-    assert "belts_crossed" in [e["event"] for e in s["events"]]
-    rt.path_failed()  # nor across them
-    assert rt.status("c1")["reason"] == "no_path"
+    rt.path_found([(10, 0)])
+    assert len(rt.path_requests()) == 1  # no second request
+    assert "belts_avoided" not in _events(rt) and "belts_walked" not in _events(rt)
 
 
-def test_belt_immunity_equipment_walks_over_belts(rt):
+def test_a_path_along_a_belt_takes_a_short_detour(rt):
     _belt_layer(rt)
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)  # a belt along the way
+    walk(rt, 10, 0)
+    first = rt.path_requests()[0].params.collision_mask.layers
+    assert first.transport_belt is None  # the first path may cross belts
+    rt.path_found([(10, 0)])
+    reqs = rt.path_requests()
+    assert len(reqs) == 2 and reqs[1].params.collision_mask.layers.transport_belt is True
+    rt.path_found([(0, 2), (10, 2), (10, 0)])  # 14 tiles: within 1.5 x 10 + 10
+    assert "belts_avoided" in _events(rt)
+    rt.run_ticks(200)
+    assert rt.status("c1")["status"] == "finished"
+    assert max(abs(y) for _, y in rt.positions()) > 1.5  # went the detour
+
+
+def test_a_long_detour_walks_the_belt_instead(rt):
+    _belt_layer(rt)
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
+    walk(rt, 10, 0)
+    rt.path_found([(10, 0)])
+    rt.path_found([(0, 30), (10, 30), (10, 0)])  # 70 tiles: too long
+    assert "belts_walked" in _events(rt)
+    rt.run_ticks(200)
+    assert max(abs(y) for _, y in rt.positions()) < 0.01
+
+
+def test_no_way_off_the_belt_walks_it(rt):
+    _belt_layer(rt)
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
+    walk(rt, 10, 0)
+    rt.path_found([(10, 0)])
+    rt.path_failed()
+    assert rt.status("c1")["status"] == "running" and "belts_walked" in _events(rt)
+    rt.run_ticks(200)
+    assert rt.status("c1")["status"] == "finished"
+
+
+def test_belt_immunity_equipment_skips_the_check(rt):
+    _belt_layer(rt)
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
     rt.lua.execute("""
       local c = game.get_player(1).character
       c.grid = {equipment = {{type = "belt-immunity-equipment", name = "belt-immunity-equipment"}}}
     """)
     walk(rt, 10, 0)
-    (req,) = rt.path_requests()
-    assert req.params.collision_mask.layers.transport_belt is None
+    rt.path_found([(10, 0)])
+    assert len(rt.path_requests()) == 1
 
 
-def test_an_unknown_belt_layer_leaves_the_mask_alone(rt):
+def test_an_unknown_belt_layer_skips_the_check(rt):
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
     walk(rt, 10, 0)  # the fake has no prototypes.collision_layer
-    (req,) = rt.path_requests()
-    assert req.params.collision_mask.layers.transport_belt is None
+    rt.path_found([(10, 0)])
+    assert len(rt.path_requests()) == 1
