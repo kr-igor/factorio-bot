@@ -254,3 +254,58 @@ def test_lean_setting_and_prompt():
     lean = launcher.render_system_prompt("x", split=True, lean=True)
     assert launcher.LEAN_PARAGRAPH in lean
     assert launcher.LEAN_PARAGRAPH not in launcher.render_system_prompt("x", split=True)
+
+
+# ------------------------------------------------------------------ alerts a specialist couldn't fix
+
+STONE = {"event": "supply_short", "item": "stone", "produced_per_s": 0, "demand_per_s": 3.75}
+
+
+def test_a_blocked_alert_goes_to_the_planner_until_quiet_ends():
+    now = [0.0]
+    w = areas.AreaWatch(("supply",), cooldown_s=0, clock=lambda: now[0], quiet_s=600)
+    w.add({"events": [STONE]})
+    assert w.due() == "supply" and w.take("supply") == STONE
+    w.ended("supply", "blocked", "BLOCKED  stone needs a new\n belt line from the chest")
+    now[0] = 60
+    w.add({"events": [STONE]})
+    assert w.due() is None
+    notes = w.take_for_planner()
+    assert len(notes) == 1 and notes[0]["area"] == "supply" and notes[0]["alert"]["item"] == "stone"
+    assert "BLOCKED" in notes[0]["note"] and "new belt line from the chest" in notes[0]["note"]
+    assert w.take_for_planner() == []
+    w.add({"events": [{**STONE, "item": "coal"}]})  # another item still wakes it
+    assert w.due() == "supply"
+    w.take("supply")
+    w.ended("supply", "done", "DONE")
+    now[0] = 700  # quiet over
+    w.add({"events": [STONE]})
+    assert w.due() == "supply"
+
+
+def test_done_is_not_quiet_and_a_handover_clears_quiet():
+    w = areas.AreaWatch(("supply",), cooldown_s=0, clock=lambda: 0.0)
+    w.add({"events": [STONE]})
+    w.take("supply")
+    w.ended("supply", "done", "DONE")
+    w.add({"events": [STONE]})
+    assert w.due() == "supply"
+    w.take("supply")
+    w.ended("supply", "budget", "BUDGET")
+    w.add({"events": [STONE]})
+    assert w.due() is None and w.take_for_planner()
+    w.handed_over("supply")
+    w.add({"events": [STONE]})
+    assert w.due() == "supply"
+
+
+async def test_the_planner_gets_area_alerts_and_no_specialist_starts(game, run, spec):
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, delegation=d)
+    w = server.watch
+    w.cooldown_s = 0
+    w.quiet[areas.alert_key("supply", STONE)] = (w.clock() + 600, "blocked", "BLOCKED needs a line")
+    game.pending_events.append(STONE)
+    r = await server.dispatch("observe_self", {})
+    assert r["area_alerts"][0]["area"] == "supply" and "needs a line" in r["area_alerts"][0]["note"]
+    assert "specialist" not in r and not d.busy and w.due() is None

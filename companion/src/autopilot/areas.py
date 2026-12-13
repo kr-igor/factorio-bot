@@ -152,22 +152,61 @@ def brief_text(area: str, task: str, done_when: str, max_calls: int, notes: str)
     return "\n".join(parts)
 
 
+# After an alert's specialist reports BLOCKED or BUDGET, the same alert (area, event, item) does
+# not wake it again for this long: it goes to the planner as `area_alerts` instead. Live run
+# 2026-12-13: the supply specialist woke ~20 times in 90 minutes on shortages only a new line
+# fixes, mostly BLOCKED, holding the one character ~26 minutes.
+QUIET_S = 1200.0
+NOTE_REPORT_CHARS = 300
+
+
+def alert_key(area: str, event: dict) -> tuple:
+    return (area, event.get("event"), event.get("item") or event.get("technology"))
+
+
 @dataclass
 class AreaWatch:
     """The planner's view of pending alerts: the latest triggering event per area, and when
-    each area's last specialist session ended (wall clock)."""
+    each area's last specialist session ended (wall clock). An alert whose specialist could not
+    fix it (`quiet`) goes to the planner (`for_planner`) instead of waking it again."""
     areas: tuple[str, ...]
     cooldown_s: float = 180.0
     clock: Callable[[], float] = time.monotonic
+    quiet_s: float = QUIET_S
     pending: dict[str, dict] = field(default_factory=dict)
     last_end: dict[str, float] = field(default_factory=dict)
     woken: int = 0
+    current: dict[str, dict] = field(default_factory=dict)  # the alert a woken session works on
+    quiet: dict[tuple, tuple[float, str, str]] = field(default_factory=dict)  # until, status, report
+    for_planner: dict[tuple, dict] = field(default_factory=dict)
 
     def add(self, events: Any) -> None:
+        now = self.clock()
         for e in (events.get("events") if isinstance(events, dict) else None) or []:
             area = area_of(e, self.areas)
-            if area is not None:
-                self.pending[area] = e
+            if area is None:
+                continue
+            key = alert_key(area, e)
+            q = self.quiet.get(key)
+            if q is not None and now < q[0]:
+                self.for_planner[key] = {
+                    "area": area, "alert": _brief_event(e),
+                    "note": f"the {area} specialist reported {q[1].upper()} on this alert "
+                            f"{round((now - (q[0] - self.quiet_s)) / 60)} min ago and is not woken "
+                            f"for it again for {round((q[0] - now) / 60)} min: decide yourself, "
+                            f"or hand it over with `specialist`. Its report: {q[2]}"}
+                continue
+            self.pending[area] = e
+
+    def take_for_planner(self) -> list[dict]:
+        out = list(self.for_planner.values())
+        self.for_planner.clear()
+        return out
+
+    def handed_over(self, area: str) -> None:
+        """The planner called `specialist` for the area: its quiet alerts may wake it again."""
+        for key in [k for k in self.quiet if k[0] == area]:
+            del self.quiet[key]
 
     def due(self) -> str | None:
         """The first area with a pending alert past its cool-down, or None."""
@@ -178,8 +217,21 @@ class AreaWatch:
         return None
 
     def take(self, area: str) -> dict | None:
-        return self.pending.pop(area, None)
+        event = self.pending.pop(area, None)
+        if event is not None:
+            self.current[area] = event
+        return event
 
-    def ended(self, area: str) -> None:
-        self.last_end[area] = self.clock()
+    def ended(self, area: str, status: str | None = None, report: str = "") -> None:
+        now = self.clock()
+        self.last_end[area] = now
         self.pending.pop(area, None)  # what came in while it worked was its to see
+        event = self.current.pop(area, None)
+        if event is not None and status in ("blocked", "budget"):
+            head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
+            self.quiet[alert_key(area, event)] = (now + self.quiet_s, status, head)
+
+
+def _brief_event(e: dict) -> dict:
+    return {k: v for k, v in e.items() if k in ("event", "item", "technology", "produced_per_s",
+                                                "demand_per_s", "satisfaction", "name", "tick")}

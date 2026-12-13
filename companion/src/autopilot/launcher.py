@@ -117,7 +117,9 @@ SPECIALISTS_PARAGRAPH = (
     "give the next task or take over only if it reports BLOCKED.")
 SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low or attacked, "
                     "an item short) wake its specialist by themselves after your next call; "
-                    "its report comes as `specialist` in that call's result. ")
+                    "its report comes as `specialist` in that call's result. An alert its "
+                    "specialist could not fix comes to you as `area_alerts` instead: yours to "
+                    "decide. ")
 
 
 def render_system_prompt(objective: str, pause_while_thinking: bool = False,

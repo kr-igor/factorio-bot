@@ -763,7 +763,8 @@ class FactorioServer(MCPServer):
                                                  cooldown_s=settings.specialist_cooldown_s)
                     delegation.watch = self.watch
                     watch = self.watch
-                    delegation.on_end = lambda area: watch.ended(area) if area else None
+                    delegation.on_end = (lambda area, status, report:
+                                         watch.ended(area, status, report) if area else None)
         if role == "specialist":
             self._handlers["area_notes"] = self._area_notes
         if role in ("executor", "specialist"):
@@ -906,6 +907,10 @@ class FactorioServer(MCPServer):
             result["game_events"] = compact.slim(events)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
+        if self.role == "planner" and self.watch is not None:
+            quiet = self.watch.take_for_planner()  # the executor's alerts too (one watch)
+            if quiet:
+                result["area_alerts"] = quiet
         drop = await self._production_drop()
         if drop is not None:
             result = {"production_drop": drop, **result}
@@ -2438,6 +2443,8 @@ class FactorioServer(MCPServer):
             area = "defence"
         if area not in on:
             raise ArgError("bad_args", f"area must be one of: {', '.join(on)}, got {area!r}")
+        if self.watch is not None:
+            self.watch.handed_over(area)
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() \
                 or len(task) > delegate.MAX_TASK_CHARS:

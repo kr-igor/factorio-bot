@@ -22,7 +22,7 @@ failures [...], game_events {event: count}}.
 
 The same object runs area specialists (areas.py): `start(..., area=..., brief=...)` sets `area`
 for that session (the daemon's starter reads it: the specialist's prompt, tools and notes), its
-timeline entries and result carry `area`, and `on_end(area)` is called when it ends. One session
+timeline entries and result carry `area`, and `on_end(area, status, report)` is called when it ends. One session
 at a time either way: there is one character.
 """
 from __future__ import annotations
@@ -177,7 +177,7 @@ class Delegation:
         self.tick0: int | None = None
         self.n = 0
         self.area: str | None = None  # the running session's area; None: an executor
-        self.on_end: Callable[[str | None], None] | None = None
+        self.on_end: Callable[[str | None, str, str], None] | None = None
         self.watch: Any = None  # the planner's areas.AreaWatch, when alerts wake specialists
 
     @property
@@ -209,7 +209,7 @@ class Delegation:
                                  error=f"{type(e).__name__}: {e}",
                                  **({"area": area} if area else {}))
             if self.on_end is not None:
-                self.on_end(area)
+                self.on_end(area, "failed", "")
             return error_result("executor_failed", f"{type(e).__name__}: {e}")
         self._task = asyncio.create_task(self._supervise())
         return await self.wait_more(wait_s)
@@ -349,5 +349,5 @@ class Delegation:
                              model=s.model, player=s.player, usage=s.usage,
                              exit_code=info.code, **({"area": self.area} if self.area else {}))
         if self.on_end is not None:
-            self.on_end(self.area)
+            self.on_end(self.area, status, report or "")
         return result
