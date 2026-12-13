@@ -54,6 +54,38 @@ def test_retrospective(tmp_path):
     assert r["game_minutes"] == round((6 * 600 + 60) / 3600, 1)
 
 
+def _calls(tmp_path, rows):
+    p = tmp_path / "timeline.jsonl"
+    with p.open("w") as f:
+        for tool, tick, res in rows:
+            f.write(json.dumps({"kind": "tool_call", "tool": tool, "result": res,
+                                "tick_before": tick, "tick_after": tick + 10}) + "\n")
+    return p
+
+
+def test_retrospective_hand_craft_and_walk_minutes(tmp_path):
+    done = "finished"
+    p = _calls(tmp_path, [
+        # queued at 0 for 3600 ticks; queued at 1800 until 5400: 1800 more; waited 1800 at 9000
+        ("craft", 0, {"status": done, "report": {"eta_ticks": 3600, "ticks": 0}}),
+        ("craft", 1800, {"status": done, "report": {"eta_ticks": 3600, "queue_position": 2}}),
+        ("craft", 9000, {"status": done, "report": {"ticks": 1800}}),
+        ("craft", 9500, err("bad_args", "no recipe")),
+        # walk_to: 3600 ticks for 360 tiles (0.1 tiles/tick); build_plan walked 360 tiles more
+        ("walk_to", 12000, {"status": done, "report": {"ticks": 3600, "distance_walked": 360}}),
+        ("build_plan", 16000, {"status": done, "report": {"walked": 360}}),
+    ])
+    r = mistakes.retrospective(p)
+    assert r["hand_craft_minutes"] == round((3600 + 1800 + 1800) / 3600, 1)
+    assert r["walk_minutes"] == 2.0
+
+
+def test_character_minutes_without_walk_to_uses_running_speed():
+    calls = [{"tool": "mine_area", "result": {"status": "finished", "report": {"walked": 540}}}]
+    assert mistakes.character_minutes(calls) == {"hand_craft_minutes": 0.0,
+                                                 "walk_minutes": round(540 / 0.15 / 3600, 1)}
+
+
 def test_report_lessons():
     rep = "DONE fixed power\nbuilt 3 engines\nLesson: offshore pumps need water on 3 sides\n" \
           "- lesson: steam engines take 30 water/s\nLesson: a third"

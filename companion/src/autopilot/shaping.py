@@ -29,7 +29,10 @@ SCAN_NEAREST_PER_NAME = 5
 BUILD_FAILED_LISTED = 10
 BUILT_LISTED = 40
 LINEAR = re.compile(r"belt|pipe|pole|splitter|wall|gate|rail|wire")
-TRIVIAL_EVENTS = ("started", "finished", "path_found")
+# (yielded / continued: the steps of a command continued past its cap; goal_off_belt: a walk's
+# goal moved off a belt; nothing to act on once the command has ended)
+TRIVIAL_EVENTS = ("started", "finished", "path_found", "plan_walk", "yielded", "continued",
+                  "goal_off_belt")
 
 
 def _dumps(v: Any) -> str:
@@ -121,13 +124,36 @@ def brief_build_report(report: dict) -> dict:
                 by_name[e["name"]] = by_name.get(e["name"], 0) + 1
         if by_name:
             report["remaining_by_name"] = by_name
-    for key in ("order", "walks", "lines"):
+    for key in ("order", "walks", "lines", "path"):  # path: counts of paths found / fallen back
         report.pop(key, None)
     failed = report.get("failed")
     if isinstance(failed, list) and len(failed) > BUILD_FAILED_LISTED:
         report["failed_total"] = len(failed)
         del failed[BUILD_FAILED_LISTED:]
     return report
+
+
+def brief_can_place(r: dict) -> dict:
+    """can_place: refusals grouped by reason and what is in the way {reason, with?, at: [[x, y]
+    or [x, y, bx, by] when the blocker stands elsewhere (bx, by: its position)]}."""
+    refused = r.get("refused")
+    if not isinstance(refused, list):
+        return r
+    groups: dict[tuple, dict] = {}
+    for f in refused:
+        if not isinstance(f, dict):
+            continue
+        g = groups.setdefault((f.get("reason"), f.get("with")),
+                              {"reason": f.get("reason"), **({"with": f["with"]}
+                                                             if f.get("with") else {}),
+                               "at": []})
+        xy = [f.get("x"), f.get("y")]
+        b = f.get("at") if isinstance(f.get("at"), dict) else None
+        if b is not None and [b.get("x"), b.get("y")] != xy:
+            xy += [b.get("x"), b.get("y")]
+        g["at"].append(xy)
+    r["refused"] = list(groups.values())
+    return r
 
 
 def group_scan(r: dict) -> dict:
@@ -151,11 +177,11 @@ def group_scan(r: dict) -> dict:
     return r
 
 
-def drop_trivial_events(result: dict) -> dict:
-    """walk_to / craft / pickup: the started / path_found / finished events say nothing the
-    status does not; other events (a craft finishing meanwhile) stay."""
+def drop_trivial_events(result: dict, any_status: bool = False) -> dict:
+    """walk_to / craft / pickup / build_plan: the TRIVIAL_EVENTS say nothing the status does not; other events (a craft finishing meanwhile) stay.
+    Only on a finished result, unless `any_status` (mine_area: one path_found per tree)."""
     events = result.get("events")
-    if isinstance(events, list) and result.get("status") == "finished":
+    if isinstance(events, list) and (any_status or result.get("status") == "finished"):
         kept = [e for e in events
                 if not (isinstance(e, dict) and e.get("event") in TRIVIAL_EVENTS)]
         if kept:

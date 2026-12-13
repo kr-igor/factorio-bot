@@ -112,13 +112,76 @@ def test_scan_default_lists_nearest_three_and_is_bounded_on_a_big_base():
     r = compact.apply("scan", _scan_result())
     assert cr.size(r) <= compact.CAP_DEFAULT
     assert len(r["entities"]) <= compact.SCAN_NAMES
-    assert all(len(g["nearest"]) <= compact.SCAN_NEAREST for g in r["entities"].values())
+    assert all(len(g["at"]) <= compact.SCAN_NEAREST for g in r["entities"].values())
+    assert r["entities"]["thing-0"]["at"][1] == [1, 1, 0]  # [unit_number, x, y]
     assert r["names_not_listed"] >= 40
     r = compact.apply("scan", _scan_result(), limit=1)
-    assert all(len(g["nearest"]) == 1 for g in r["entities"].values())
+    assert all(len(g["at"]) == 1 for g in r["entities"].values())
     r = compact.apply("scan", _scan_result(), detail=True)
     assert cr.size(r) <= compact.CAP_DETAIL
     assert len(r["entities"]) > compact.SCAN_NAMES or "truncated" in r
+    assert "distance" in r["entities"]["thing-0"]["nearest"][0]
+
+
+def test_scan_with_types_is_grouped_unless_detail():
+    rows = [{"unit_number": i, "name": "transport-belt" if i % 3 else "inserter",
+             "type": "x", "position": {"x": i + 0.5, "y": 1.5}, "distance": i} for i in range(30)]
+    full = {"status": "ok", "types": ["x"], "entities": rows, "tick": 1}
+    r = compact.apply("scan", json.loads(json.dumps(full)))
+    assert r["entities"]["transport-belt"]["count"] == 20
+    assert r["entities"]["transport-belt"]["at"][0] == [1, 1.5, 1.5]
+    assert len(r["entities"]["transport-belt"]["at"]) == compact.SCAN_TYPES_AT
+    r = compact.apply("scan", json.loads(json.dumps(full)), limit=2)
+    assert len(r["entities"]["inserter"]["at"]) == 2
+    r = compact.apply("scan", json.loads(json.dumps(full)), detail=True)
+    assert isinstance(r["entities"], list) and len(r["entities"]) == 30
+
+
+def test_area_status_lists_stuck_runs_only_by_default():
+    runs = [{"state": s, "belts": 3} for s in ("backed_up", "moving", "empty", "backed_up",
+                                                "backed_up", "moving")]
+    full = {"status": "ok", "belts": {"backed_up": 3, "empty": 1, "moving": 2}, "runs": runs}
+    r = compact.apply("area_status", json.loads(json.dumps(full)))
+    assert [x["state"] for x in r["runs"]] == ["backed_up", "empty", "backed_up"]
+    r = compact.apply("area_status", json.loads(json.dumps(full)), detail=True)
+    assert len(r["runs"]) == 6
+
+
+def test_belt_line_groups_inserters_unless_detail():
+    def ins(u, recipe):
+        return {"kind": "inserter", "at": {"x": u, "y": 0.5}, "unit_number": u, "lane": "left",
+                "item": "iron-plate", "from": {"name": "stone-furnace", "unit_number": u + 100,
+                                               "at": {"x": u, "y": 2}, "recipe": recipe}}
+    side = {"kind": "side_load", "at": {"x": 1, "y": 1}, "lane": "right", "from_unit": 7}
+    full = {"status": "ok", "entries": [side] + [ins(u, "iron-plate") for u in range(10)]
+            + [ins(20, "copper-plate")], "exits": [{"kind": "end", "what": "open ground"}]}
+    r = compact.apply("belt_line", json.loads(json.dumps(full)))
+    assert r["entries"][0] == side
+    g = r["entries"][1]
+    assert g["kind"] == "inserters" and g["count"] == 10 and g["machine"] == "stone-furnace"
+    assert g["recipe"] == "iron-plate" and len(g["at"]) == compact.BELT_UNITS
+    assert g["at"][0] == [0, 0, 0.5] and r["entries"][2]["count"] == 1
+    assert r["exits"] == full["exits"]
+    r = compact.apply("belt_line", json.loads(json.dumps(full)), detail=True)
+    assert len(r["entries"]) == 12
+
+
+def test_grouped_events_lose_the_hint_and_repeat_without_places():
+    def ev():
+        return {"events": [{"event": "machines_underused", "window_minutes": 10, "sweep_s": 16.5,
+                            "groups": [{"name": "lab", "count": 16, "working_pct": 28,
+                                        "idle_state": "no_ingredients", "hint": "h",
+                                        "places": [{"x": 48, "y": 48, "count": 13}]}]},
+                           {"event": "research_finished", "technology": "t"}]}
+    seen: dict = {}
+    first = compact.events(ev(), seen)
+    g = first["events"][0]["groups"][0]
+    assert "hint" not in g and g["places"] and "sweep_s" not in first["events"][0]
+    again = compact.events(ev(), seen)["events"][0]["groups"][0]
+    assert again["again"] is True and "places" not in again and again["working_pct"] == 28
+    changed = ev()
+    changed["events"][0]["groups"][0]["count"] = 17
+    assert compact.events(changed, seen)["events"][0]["groups"][0]["places"]
 
 
 def test_area_status_default_top_problems_only():

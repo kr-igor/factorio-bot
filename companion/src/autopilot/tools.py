@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import inspect
 import json
 import logging
@@ -92,6 +93,15 @@ OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", 
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
+ROBOTS_CHECK_EVERY = 20  # planner calls between two robots checks (on its observe_self)
+ROBOT_TECHS = ("construction-robotics", "personal-roboport-equipment")
+_ROBOTS = ("Construction robots are researched and you wear no roboport: robots build ghosts "
+           "(place_ghost, build_plan with as_ghosts) and remove deconstruct_mark'ed buildings, "
+           "with no walking or hand-building, inside the construction area of ")
+ROBOTS_NOTE = _ROBOTS + "a roboport you place that holds construction robots."
+ROBOTS_NOTE_PERSONAL = _ROBOTS + ("a placed roboport holding construction robots, or of "
+                                  "personal-roboport-equipment in your powered armour grid "
+                                  "(grid_insert) with the robots in your inventory.")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -817,6 +827,7 @@ class FactorioServer(MCPServer):
             for k in [k for k in self._handlers if k not in keep]:
                 del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
+        self._events_seen: dict = {}  # compact.events: the last grouped event's groups per kind
         self._snapshots = shaping.SnapshotStore()
         self._repeats = mistakes.Repeats()
         self._attacks = attacks.AttackLog()
@@ -949,7 +960,8 @@ class FactorioServer(MCPServer):
                     self.delegation.watch.add(events)  # alerts the executor met wake a specialist
             elif self.watch is not None:
                 self.watch.add(events)
-            result["game_events"] = compact.slim(events)
+            # a copy: the watches above keep the events as the game sent them
+            result["game_events"] = compact.events(copy.deepcopy(events), self._events_seen)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
         if self.role == "planner" and self.watch is not None:
@@ -995,6 +1007,10 @@ class FactorioServer(MCPServer):
             need = self.watch.take_needs()
             if need is not None:
                 result["needs_production"] = need
+        if self.role == "planner" and name == "observe_self" and result.get("status") == "ok":
+            robots = await self._robots_note(result)
+            if robots:
+                result["robots"] = robots
         repeated = self._repeats.note(name, result)
         if repeated:
             result["repeated"] = repeated
@@ -1028,6 +1044,33 @@ class FactorioServer(MCPServer):
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
         return result
+
+    async def _robots_note(self, me: dict) -> str | None:
+        """Once per session, on the planner's observe_self (once ROBOTS_CHECK_EVERY calls have
+        passed since the start or the last check): when construction robots are researched and the character wears no roboport
+        (no personal_network), the one sentence ROBOTS_NOTE / ROBOTS_NOTE_PERSONAL."""
+        if me.get("personal_network"):
+            self._robots_noted = True  # a roboport is worn: no note in this session
+        if getattr(self, "_robots_noted", False):
+            return None
+        n = getattr(self, "_retro_calls", 0)
+        if n - getattr(self, "_robots_checked", 0) < ROBOTS_CHECK_EVERY:
+            return None  # (the first check after ROBOTS_CHECK_EVERY calls, not at the start)
+        self._robots_checked = n
+        try:
+            done = set()
+            for t in ROBOT_TECHS:  # the personal roboport only after construction robots
+                if ((await self.game.research(t)).get("technology") or {}).get("researched"):
+                    done.add(t)
+                else:
+                    break
+        except (GameError, RconUnavailable, AttributeError) as e:
+            log.debug("robots check failed: %s", e)
+            return None
+        if "construction-robotics" not in done:
+            return None
+        self._robots_noted = True
+        return ROBOTS_NOTE_PERSONAL if "personal-roboport-equipment" in done else ROBOTS_NOTE
 
     def thinking_report(self) -> int | None:
         """The seconds Claude has been thinking (since the last action ended, or the session
@@ -1194,7 +1237,7 @@ class FactorioServer(MCPServer):
             _lists(report, "unreached")
             if isinstance(report.get("remaining"), dict):
                 _lists(report["remaining"], "nearest")
-        return result
+        return shaping.drop_trivial_events(result, any_status=True)  # a path_found per tree
 
     async def _upgrade(self, args: dict) -> dict:
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
@@ -1394,7 +1437,9 @@ class FactorioServer(MCPServer):
                 if isinstance(line, dict):
                     _lists(line, "segments")
             shaping.brief_build_report(report)
-        return result
+            if result.get("status") == protocol.S_FINISHED:
+                report.pop("have", None)  # the inventory before: `need` is what it took
+        return shaping.drop_trivial_events(result)
 
     async def _ghost_stored(self, name: Any) -> dict:
         """build_plan {plan_name, as_ghosts}: the whole stored plan as ghosts, in commands of at
@@ -2412,7 +2457,7 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"positions[{i}] must be [x, y] (two numbers), got "
                                f"{xy!r}")
         game_args["positions"] = pos
-        return self._ok(await self.game.can_place(game_args))
+        return shaping.brief_can_place(self._ok(await self.game.can_place(game_args)))
 
     # -------------------------------------------------------------- ghosts and deconstruction
 
@@ -3499,11 +3544,14 @@ class FactorioServer(MCPServer):
             lst = rep.get(key)
             lst = lst if isinstance(lst, list) else []
             out["chunk"][key] = len(lst)
-            if key == "built":  # brief: which entry, what, its unit_number (at most 30)
+            if key == "built":  # brief: which entry, what, its unit_number (at most 40);
+                # belts, pipes and poles only counted (chunk.built), as in brief_build_report
+                rows = [x for x in lst if isinstance(x, dict)
+                        and not shaping.LINEAR.search(str(x.get("name", "")))]
                 out[key] = [{k: v for k, v in plans.plan_ref(x, cmap).items()
                              if k in ("index", "line", "tile", "name", "unit_number")}
-                            for x in lst[:BUILT_LISTED] if isinstance(x, dict)]
-                if len(lst) > BUILT_LISTED:
+                            for x in rows[:BUILT_LISTED]]
+                if len(rows) > BUILT_LISTED:
                     out["built_listed"] = BUILT_LISTED
             elif key == "recipes_failed":
                 out[key] = [plans.plan_ref(x, cmap) for x in lst if isinstance(x, dict)]
@@ -3543,7 +3591,7 @@ class FactorioServer(MCPServer):
                 out[f"{key}_listed"] = len(out[key])
         result = dict(result)
         result["report"] = out
-        return result
+        return shaping.drop_trivial_events(result)
 
     @staticmethod
     def _whole(args: dict, key: str, lo: int, hi: int, default: int | None = None) -> int:
@@ -4568,13 +4616,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
           distance}} (counted within the radius). Mine any tile of a patch by x, y and name.
         - trees / rocks: {count, nearest: up to 10 {name, position, distance}}; mine them by
           position and name (they have no unit_number).
-        - entities: everything else, grouped by name {count, type, nearest: up to 5 {unit_number,
-          position, distance}}; with `types`: nearest first, at most 30 per type {unit_number,
-          name, type, position, distance}. entity_counts has the totals per type.
+        - entities: everything else, grouped by name, the most numerous first {count, type, at:
+          [[unit_number, x, y], ...] nearest first} (3 per name; with `types` 10; `limit` sets
+          it); detail: true gives every name with rows {unit_number, position, distance} (with
+          `types`: one row per entity). entity_counts has the totals per type.
         - truncated: true when the reply hit its size limit: use a smaller radius or `types`.
-        You see only what your map shows: anything but your own buildings only in chunks your
-        force has charted; uncharted_chunks counts the chunks in the radius you have not charted
-        (unknown land, not empty land)."""
+        Only charted chunks show anything but your buildings; uncharted_chunks counts the
+        radius's uncharted chunks (unknown land, not empty)."""
         args: dict[str, Any] = {"radius": radius}
         if types is not None:
             args["types"] = types
@@ -5632,8 +5680,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         (armed) or no_ammo.
         short (when machines starve): {machines_lacking: {item: how many starved machines lack
         it}, from_outside: the lacked items no machine in the area makes}.
-        inserters: {status: count}. belts: counts of runs; runs (at most 5, backed up first,
-        then empty): a run is belts feeding one another {state backed_up / empty / moving, from,
+        inserters: {status: count}. belts: counts of runs by state; runs (the backed up, then
+        empty ones, at most 3; detail: true adds the moving ones, up to 5): a run is belts
+        feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
         backed_up: both lanes at least 90% full (nothing takes the items at its end)."""
         args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "since": since}
@@ -5929,9 +5978,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         """Could this entity stand at each position, by the game's own placement check (the
         green or red ghost a player sees while placing)? Reach and your inventory are not
         counted; no game time passes, nothing is built. Each position is snapped as the game
-        snaps it. placeable: the snapped positions [x, y] that can be built. refused: [{x, y,
-        reason, with?, at?}]: reason collides_with_entity (a building or the character: with
-        its name, at its position), collides_with_world (a tree, rock or cliff: with its name;
+        snaps it. placeable: the snapped positions [x, y] that can be built. refused: grouped by
+        reason and blocker [{reason, with?, at: [[x, y] or [x, y, bx, by] (bx, by: where the
+        blocker stands, when not at x, y)]}]: reason collides_with_entity (a building or the
+        character: with its name), collides_with_world (a tree, rock or cliff: with its name;
         or water: with "water"), needs_ore (a drill with no ore in its mining area),
         needs_shore (an offshore pump not at the water's edge facing the water), cannot_place
         (another reason), uncharted (its ground touches land your map doesn't show: not
@@ -5994,9 +6044,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         backed_up (full, held back), starved (thin while an inserter taking from it waits),
         empty, flowing. demand_per_s: what the machines fed from the line use at full speed;
         consumers_waiting. head / tail: items on the first and last few belts; entries:
-        inserters dropping onto the line (item, lane, source), side-loads (which belt joins,
+        inserters dropping onto the line, grouped by source machine, recipe, item and lane
+        {kind: inserters, count, machine, recipe, item, lane, at: [[unit_number, x, y], ...]
+        (6 listed; detail: true gives one row per inserter)}, side-loads (which belt joins,
         which lane it fills), splitters with filter / priorities; exits: inserters picking
-        from it (their machine and recipe), splitters, the line's end (a machine, a chest, a
+        from it, grouped the same way by the machine they feed and its recipe, splitters, the line's end (a machine, a chest, a
         belt beyond, a loader, or open ground). truncated: the walk hit max_belts.
         junction_risks: where a side-load or an inserter joins a lane, what happens once that
         lane has a gap: unwanted (items no consumer downstream takes: they stay and block the
