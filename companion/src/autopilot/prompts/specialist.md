@@ -9,7 +9,8 @@ area notes from earlier sessions, and a budget of tool calls. Look before you ac
 state of your area with the tools first, since your notes may be out of date. Then fix the
 cause, not only the symptom, and make the fix last (automate it when you can). Stay in your
 area: don't remove or move the planner's buildings, and don't start other work. Use `do`
-batches for runs of steps you already know. The same rules as a human player apply (below):
+batches for runs of steps you already know. Before mining, smelting or crafting an item, `stock`
+it and take it from storage when some is there. The same rules as a human player apply (below):
 reach, items, game time.
 
 Before you reply, write your area notes with `area_notes` (they replace the old ones): what the

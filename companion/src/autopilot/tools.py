@@ -76,14 +76,14 @@ DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "place", 
               "set_combinator", "set_train_stop", "set_schedule", "wait", "place_ghost",
               "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 # the reads a batch may hold (a small result each); `route` only calculates
-DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "production",
+DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "production", "stock",
             "efficiency", "supply", "bottlenecks", "power", "can_place", "finished", "belt_line",
             "route")
 DO_TOOLS = DO_ACTIONS + DO_READS
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
 DO_STOP_ON = ("failure", "never")
-OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production", "spm",
+OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", "data", "production", "spm", "stock",
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
@@ -169,6 +169,7 @@ MAX_WORLD_BLOCKS = 100  # build_plan / plan_bill by name: ap_tiles blocks read a
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
 MAX_POLLUTION_RADIUS = 2048
 SUPPLY_ITEMS = 10  # supply: items asked for (the mod's cap)
+STOCK_ITEMS, STOCK_NEAREST = 5, 10  # stock: items asked for, nearest buildings listed (mod caps)
 MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
 MAX_MAP_PAGE = 10000
@@ -722,6 +723,7 @@ class FactorioServer(MCPServer):
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production, "spm": self._spm,
+            "stock": self._stock,
             "area_status": self._area_status, "power": self._power,
             "pollution": self._pollution, "finished": self._finished, "map": self._map,
             "supply": self._supply, "bottlenecks": self._bottlenecks,
@@ -2056,6 +2058,21 @@ class FactorioServer(MCPServer):
             game_args["seconds"] = sec
         game_args.update(_surface_arg(args))
         return self._ok(await self.game.production(game_args))
+
+    async def _stock(self, args: dict) -> dict:
+        items = args.get("items")
+        if (not isinstance(items, list) or not 1 <= len(items) <= STOCK_ITEMS
+                or not all(isinstance(n, str) and PROTOTYPE_NAME_RE.match(n) for n in items)):
+            raise ArgError("bad_args", f"items must be a list of 1 to {STOCK_ITEMS} item names, "
+                           "e.g. [\"stone\", \"coal\"]")
+        game_args: dict[str, Any] = {"items": items}
+        if _given(args, "nearest"):
+            n = args["nearest"]
+            if not _is_int(n) or not 1 <= n <= STOCK_NEAREST:
+                raise ArgError("bad_args", f"nearest must be an integer from 1 to "
+                               f"{STOCK_NEAREST}, got {n!r}")
+            game_args["nearest"] = n
+        return self._ok(await self.game.stock(game_args))
 
     async def _spm(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -5281,6 +5298,22 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {} if seconds is None else {"seconds": seconds}
         return dumps(await server.dispatch("spm", args))
 
+    async def stock(
+        items: Annotated[list[str], Field(description="Item names, 1 to 5, e.g. [\"stone\", "
+                                          "\"iron-plate\"].")],
+        nearest: Annotated[int | None, Field(description="How many of the nearest buildings to "
+                                             "list per item, 1 to 10; default 3.")] = None,
+    ) -> str:
+        """Where items are already stored: your chests, vehicles and finished-output slots
+        (furnace results, assembler outputs) on this surface that hold each item. Per item:
+        total, buildings, nearest [{unit_number, name, x, y, count, distance, inventory}],
+        nearest to the character first. Check it before mining, smelting or crafting something
+        by hand: take it from storage when it is there. No game time passes."""
+        args: dict[str, Any] = {"items": items}
+        if nearest is not None:
+            args["nearest"] = nearest
+        return dumps(await server.dispatch("stock", args))
+
     async def area_status(
         x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
         y1: Annotated[float, Field(description="Its top edge.")],
@@ -6161,7 +6194,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    return [observe_self, surfaces, scan, research, entity, data, production, spm, area_status, power,
+    return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
             plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,

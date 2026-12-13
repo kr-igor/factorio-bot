@@ -235,6 +235,8 @@ planets) with a capped number of lookups; it may describe another version.
 **Materials and fuel.**
 - Raw materials come from the ground and your hands: wood from trees (fuel until you have coal),
   stone from rocks, ore by hand (about 2 s each) or by drill. Check your starting inventory first.
+- Before mining, smelting or crafting anything by hand, `stock` it: take it from storage when
+  some is there.
 - Coal holds 4 MJ: a burner drill burns one in about 27 s, a stone furnace in about 44 s.
   Burner drills and stone furnaces need no research.
 

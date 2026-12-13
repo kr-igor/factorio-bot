@@ -22,7 +22,7 @@ from test_ingame_place import at, inventory, stock
 ORE = (24, 24)    # a 2x2 iron-ore spot on seed 424242 (ore tiles 23.5..24.5): test_ingame_place
 MINING_SPEED = 0.5  # the character's hand-mining speed
 AP_COMMANDS = {"ap_act", "ap_cancel", "ap_continue", "ap_data", "ap_dump", "ap_end",
-               "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_spm", "ap_research", "ap_scan",
+               "ap_entity", "ap_observe_self", "ap_poll", "ap_production", "ap_spm", "ap_stock", "ap_research", "ap_scan",
                "ap_setup", "ap_start", "ap_status", "ap_yield", "ap_area_status", "ap_power", "ap_trains", "ap_enemies",
                               "ap_rocket_silos", "ap_platforms", "ap_landing_pad", "ap_surfaces",
                "ap_pollution", "ap_tiles", "ap_finished", "ap_save", "ap_speed", "ap_map",

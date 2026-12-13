@@ -24,6 +24,7 @@ ENTITY = "entity"
 DATA = "data"
 PRODUCTION = "production"
 SPM = "spm"  # full science sets consumed per minute (ap_spm)
+STOCK = "stock"  # where items are stored: chests and finished outputs, nearest first
 AREA_STATUS = "area_status"
 POWER = "power"
 POLLUTION = "pollution"
@@ -51,7 +52,7 @@ BELT_LINE = "belt_line"  # the belt line through one belt, as facts
 CIRCUIT = "circuit"  # a building's circuit settings, wires and signals
 NETWORK = "network"  # logistic networks, robots, what waits for them and what blocks it
 COMMANDS = (POLL, START, END, SETUP, OBSERVE_SELF, SCAN, ACT, STATUS, YIELD, CONTINUE, CANCEL,
-            RESEARCH, ENTITY, DATA, PRODUCTION, SPM, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
+            RESEARCH, ENTITY, DATA, PRODUCTION, SPM, STOCK, AREA_STATUS, POWER, POLLUTION, TILES, FINISHED,
             SUPPLY, BOTTLENECKS, TRAINS, ENEMIES, ROCKET_SILOS, PLATFORMS, LANDING_PAD,
             SAVE, SPEED, DUMP, MAP, GOAL, MODEL, MODELS, USAGE, WORLD_CONTEXT, CAN_PLACE, ORE_TILES, NETWORK,
             CIRCUIT, BELT_LINE,

@@ -5,6 +5,8 @@ gave you a task, a condition for done, and a budget of tool calls. {pacing}
 Do exactly the task. Do not redesign it, do not change what it names, do not start other work.
 Use `do` batches for runs of steps you already know; read a result before the next step that
 depends on it. The same rules as a human player apply (below): reach, items, game time.
+Before mining, smelting or crafting an item the task needs, `stock` it: when some is stored, take
+it from there (that is how to read "mine 120 stone" when a chest holds stone).
 
 Stop and reply when one of these holds:
 - the done condition is met;

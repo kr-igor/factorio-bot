@@ -40,7 +40,7 @@ MAX_DISPLAY_WHY = 200  # characters of an action's why sent for the panel
 # game may run between commands (pause_while_thinking off), so an attack while Claude thinks
 # reaches the next result even when that is an observation.
 OBSERVATIONS = frozenset((protocol.OBSERVE_SELF, protocol.SCAN, protocol.RESEARCH, protocol.ENTITY,
-                          protocol.PRODUCTION, protocol.AREA_STATUS, protocol.POWER,
+                          protocol.PRODUCTION, protocol.STOCK, protocol.AREA_STATUS, protocol.POWER,
                           protocol.POLLUTION, protocol.TILES, protocol.FINISHED, protocol.MAP,
                           protocol.SUPPLY, protocol.BOTTLENECKS, protocol.TRAINS, protocol.ENEMIES,
                           protocol.ROCKET_SILOS, protocol.PLATFORMS, protocol.LANDING_PAD,
@@ -239,6 +239,16 @@ class GameClient:
         reply = await self._call(protocol.SPM, args or {})
         if reply.get("packs") == []:
             reply["packs"] = {}
+        return reply
+
+    async def stock(self, args: dict) -> dict:
+        """{items, nearest?}: per item, where the force stores it (total, buildings, nearest)."""
+        reply = await self._call(protocol.STOCK, args)
+        items = reply.get("items")
+        if isinstance(items, dict):
+            for v in items.values():
+                if isinstance(v, dict):
+                    _lists(v, "nearest")
         return reply
 
     async def area_status(self, area: dict) -> dict:

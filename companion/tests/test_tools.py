@@ -22,7 +22,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "mine", "craft", "cr
              "landing_pad_requests", "platform_build", "rocket_silos", "platforms",
              "landing_pad", "surfaces",
              "set_research", "wait", "trains", "rail_line",
-             "entity", "data", "production", "spm",
+             "entity", "data", "production", "spm", "stock",
              "area_status", "power", "pollution", "finished", "map", "can_place",
              "supply", "bottlenecks", "efficiency", "network", "circuit", "wire", "set_circuit",
              "set_combinator",
@@ -1302,7 +1302,7 @@ async def test_notes_round_trip(tools, run):
 VALID = {
     "observe_self": {}, "scan": {"radius": 10}, "research": {},
     "entity": {"unit_number": 103}, "data": {"recipe": "iron-gear-wheel"},
-    "production": {"items": ["iron-plate"]}, "spm": {},
+    "production": {"items": ["iron-plate"]}, "spm": {}, "stock": {"items": ["stone"]},
     "area_status": {"x1": 0, "y1": 0, "x2": 32, "y2": 32}, "power": {}, "pollution": {},
     "trains": {}, "enemies": {"radius": 40}, "rocket_silos": {}, "platforms": {}, "landing_pad": {}, "surfaces": {}, "supply": {}, "bottlenecks": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
     "efficiency": {"x1": 0, "y1": 0, "x2": 32, "y2": 32},
@@ -1904,3 +1904,15 @@ async def test_a_plain_wait_runs_at_most_a_game_minute_and_says_so(tools, fake_g
     assert r["asked_ticks"] == 18000 and "build meanwhile" in r["note"]
     r = await tools.call("wait", {"ticks": 600, "why": "short"})
     assert fake_game.acts[-1] == ("wait", {"ticks": 600}) and "note" not in r
+
+
+async def test_stock_lists_storage_and_checks_its_args(tools, fake_game):
+    fake_game.stock_reply = {"stone": {"total": 62, "buildings": 2, "nearest": [
+        {"unit_number": 81, "name": "wooden-chest", "x": 5, "y": 0, "count": 12,
+         "distance": 5, "inventory": "chest"}]}}
+    r = await tools.call("stock", {"items": ["stone", "coal"], "nearest": 2})
+    assert r["items"]["stone"]["total"] == 62
+    assert r["items"]["coal"] == {"total": 0, "buildings": 0, "nearest": []}
+    for bad in ({}, {"items": []}, {"items": ["a"] * 6}, {"items": ["Stone!"]},
+                {"items": ["stone"], "nearest": 11}):
+        assert (await tools.call("stock", bad))["reason"] == "bad_args", bad

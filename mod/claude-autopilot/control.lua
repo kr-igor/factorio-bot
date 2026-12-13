@@ -23,6 +23,7 @@ combat.set_push(events.push)
 local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
 local spm = require("scripts.spm")
+local stock = require("scripts.stock")
 local belts = require("scripts.belts")
 local belt_line = require("scripts.belt_line")
 
@@ -438,6 +439,29 @@ bridge.register("ap_research", function(args)
   local out, why = observe.research(force, name)
   if out == nil then bridge.fail("bad_args", why) end
   return out
+end)
+
+-- {items = {name, ...} (1..5), nearest? 1..10 (default 3)}: where the items are stored
+-- (scripts/stock.lua): the force's chests, vehicles and finished-output slots holding each one on
+-- the character's surface, total and the nearest few. Reads only.
+bridge.register("ap_stock", function(args)
+  local items = args.items
+  if type(items) ~= "table" or #items < 1 or #items > stock.MAX_ITEMS then
+    bridge.fail("bad_args", "items must be a list of 1 to " .. stock.MAX_ITEMS .. " item names")
+  end
+  for _, n in ipairs(items) do
+    local ok, p = pcall(function() return prototypes.item[n] end)
+    if type(n) ~= "string" or not ok or p == nil then
+      bridge.fail("bad_args", "unknown item " .. tostring(n))
+    end
+  end
+  local nearest = args.nearest
+  if nearest == nil then nearest = stock.DEFAULT_NEAREST end
+  if type(nearest) ~= "number" or nearest < 1 or nearest > stock.MAX_NEAREST or nearest % 1 ~= 0 then
+    bridge.fail("bad_args", "nearest must be an integer from 1 to " .. stock.MAX_NEAREST)
+  end
+  local character = observed_character()
+  return stock.find(character.force, character.surface, character.position, items, nearest)
 end)
 
 -- {seconds? 60..600, default 300}: science per minute (scripts/spm.lua): full sets consumed by labs

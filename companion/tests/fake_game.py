@@ -1101,6 +1101,18 @@ class FakeGame:
             raise _BadArgs("seconds must be between 60 and 600")
         return {**self.spm_reply, "tick": self.tick}
 
+    stock_reply: dict = {}  # {item: {total, buildings, nearest}}; a test sets it
+
+    def _cmd_stock(self, args: dict) -> dict:
+        """ap_stock: `stock_reply` per item asked (none stored: total 0, nearest {} as the mod's
+        empty table)."""
+        self._require_run()
+        items = args.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= 5:
+            raise _BadArgs("items must be a list of 1 to 5 item names")
+        empty = {"total": 0, "buildings": 0, "nearest": {}}
+        return {"items": {n: self.stock_reply.get(n, empty) for n in items}, "tick": self.tick}
+
     def _cmd_production(self, args: dict) -> dict:
         """ap_production: per-minute flows from `production` ({name: (produced, consumed) in
         the window}); per minute = count / window minutes."""
