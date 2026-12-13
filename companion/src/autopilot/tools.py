@@ -93,6 +93,15 @@ OBSERVATION_TOOLS = ("belt_line", "observe_self", "scan", "research", "entity", 
                      "area_status", "power", "pollution", "finished", "map", "can_place",
                      "supply", "bottlenecks", "efficiency", "network", "circuit", "trains", "enemies", "rocket_silos",
                      "platforms", "landing_pad", "surfaces")
+ROBOTS_CHECK_EVERY = 20  # planner calls between two robots checks (on its observe_self)
+ROBOT_TECHS = ("construction-robotics", "personal-roboport-equipment")
+_ROBOTS = ("Construction robots are researched and you wear no roboport: robots build ghosts "
+           "(place_ghost, build_plan with as_ghosts) and remove deconstruct_mark'ed buildings, "
+           "with no walking or hand-building, inside the construction area of ")
+ROBOTS_NOTE = _ROBOTS + "a roboport you place that holds construction robots."
+ROBOTS_NOTE_PERSONAL = _ROBOTS + ("a placed roboport holding construction robots, or of "
+                                  "personal-roboport-equipment in your powered armour grid "
+                                  "(grid_insert) with the robots in your inventory.")
 # Every this many action calls while no goal is set, a result carries `goal_unset`.
 GOAL_NUDGE_EVERY = 10
 # Every this many actions since this session last set its goal, a result carries `goal_stale`
@@ -994,6 +1003,10 @@ class FactorioServer(MCPServer):
             woke = await self._wake_specialist(time.monotonic() - t0)
             if woke is not None:
                 result["specialist"] = woke
+        if self.role == "planner" and name == "observe_self" and result.get("status") == "ok":
+            robots = await self._robots_note(result)
+            if robots:
+                result["robots"] = robots
         repeated = self._repeats.note(name, result)
         if repeated:
             result["repeated"] = repeated
@@ -1027,6 +1040,33 @@ class FactorioServer(MCPServer):
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
         return result
+
+    async def _robots_note(self, me: dict) -> str | None:
+        """Once per session, on the planner's observe_self (once ROBOTS_CHECK_EVERY calls have
+        passed since the start or the last check): when construction robots are researched and the character wears no roboport
+        (no personal_network), the one sentence ROBOTS_NOTE / ROBOTS_NOTE_PERSONAL."""
+        if me.get("personal_network"):
+            self._robots_noted = True  # a roboport is worn: no note in this session
+        if getattr(self, "_robots_noted", False):
+            return None
+        n = getattr(self, "_retro_calls", 0)
+        if n - getattr(self, "_robots_checked", 0) < ROBOTS_CHECK_EVERY:
+            return None  # (the first check after ROBOTS_CHECK_EVERY calls, not at the start)
+        self._robots_checked = n
+        try:
+            done = set()
+            for t in ROBOT_TECHS:  # the personal roboport only after construction robots
+                if ((await self.game.research(t)).get("technology") or {}).get("researched"):
+                    done.add(t)
+                else:
+                    break
+        except (GameError, RconUnavailable, AttributeError) as e:
+            log.debug("robots check failed: %s", e)
+            return None
+        if "construction-robotics" not in done:
+            return None
+        self._robots_noted = True
+        return ROBOTS_NOTE_PERSONAL if "personal-roboport-equipment" in done else ROBOTS_NOTE
 
     def thinking_report(self) -> int | None:
         """The seconds Claude has been thinking (since the last action ended, or the session

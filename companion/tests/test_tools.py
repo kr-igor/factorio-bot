@@ -1790,6 +1790,32 @@ async def test_an_action_that_ends_in_death_says_what_happened_and_what_to_do(to
     assert "note" not in r and "dead" not in r
 
 
+async def test_robots_note_once_when_researched_and_no_roboport_worn(tools, fake_game):
+    from autopilot import tools as tools_mod
+    fake_game.researched.update({"construction-robotics", "personal-roboport-equipment"})
+    r = await tools.call("observe_self")
+    assert "robots" not in r  # checked only after ROBOTS_CHECK_EVERY calls
+    for _ in range(tools_mod.ROBOTS_CHECK_EVERY):
+        await tools.call("goal", {"text": "x"})
+    r = await tools.call("observe_self")
+    assert r["robots"] == tools_mod.ROBOTS_NOTE_PERSONAL
+    for _ in range(tools_mod.ROBOTS_CHECK_EVERY):
+        await tools.call("goal", {"text": "x"})
+    assert "robots" not in await tools.call("observe_self")  # once
+
+
+async def test_robots_note_not_when_a_roboport_is_worn(tools, fake_game):
+    from autopilot import tools as tools_mod
+    fake_game.researched.add("construction-robotics")
+    for _ in range(tools_mod.ROBOTS_CHECK_EVERY):
+        await tools.call("goal", {"text": "x"})
+    fake_game.personal_network = {"construction": {"total": 10}}
+    assert "robots" not in await tools.call("observe_self")
+    fake_game.personal_network = None
+    fake_game.researched.add("x")
+    assert "robots" not in await tools.call("observe_self")  # noted as worn: never again
+
+
 async def test_observe_self_while_dead(tools, fake_game):
     fake_game.dead = {"ticks_to_respawn": 120, "respawn_position": {"x": 0, "y": 0},
                       "corpses": []}

@@ -140,6 +140,7 @@ class FakeGame:
         self.game_events_dropped = 0
         self.research_queue: list[str] = []
         self.researched: set[str] = set()
+        self.personal_network: dict | None = None  # observe_self's, when the armour has one
         self.available_techs: list[dict] = [
             {"name": "electronics", "trigger": "craft-item 10 copper-plate"},
             {"name": "steam-power", "trigger": "craft-item 50 iron-plate"}]
@@ -591,7 +592,9 @@ class FakeGame:
                 "inventory": {k: v for k, v in self.inventory.items() if v},
                 "cursor": None, "crafting_queue": [],
                 "equipment": {"armor": None, "guns": []},
-                "reach": {"build": 10, "mine": 2.7, "resource": 2.7}, "tick": self.tick}
+                "reach": {"build": 10, "mine": 2.7, "resource": 2.7}, "tick": self.tick,
+                **({"personal_network": self.personal_network} if self.personal_network
+                   else {})}
 
     def _cmd_scan(self, args: dict) -> dict:
         """The mod's scan shape: resources as patches (simplified here: all tiles of one name are

@@ -135,6 +135,42 @@ def _tool_calls(timeline_path: Path | None, last: int) -> list[dict]:
     return list(out)
 
 
+WALK_TILES_PER_TICK = 0.15  # the character's running speed without exoskeletons (9 tiles/s)
+
+
+def _number(v) -> float:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
+def character_minutes(calls: list[dict]) -> dict:
+    """Where the character's game time went in these calls: `hand_craft_minutes`, the time its
+    crafting queue was busy with what craft calls ordered (a craft that waited: its report.ticks;
+    one that queued: until its eta_ticks, minus the part the queue was already busy with), and
+    `walk_minutes`, walk_to's report.ticks plus the tiles other actions walked (report.walked:
+    build_plan, mine_area, service, ...) at the speed walk_to measured (else 9 tiles/s)."""
+    craft = 0.0
+    queue_end: float | None = None
+    walk_ticks = walk_dist = other_tiles = 0.0
+    for e in calls:
+        r = e.get("result") if isinstance(e.get("result"), dict) else {}
+        rep = r.get("report") if isinstance(r.get("report"), dict) else {}
+        tool, t0 = e.get("tool"), e.get("tick_before")
+        if tool == "craft" and r.get("status") == "finished" and isinstance(t0, int):
+            span = _number(rep.get("eta_ticks")) or _number(rep.get("ticks"))
+            if span > 0:
+                end = t0 + span
+                craft += max(0.0, end - max(t0, queue_end if queue_end is not None else t0))
+                queue_end = max(queue_end or 0.0, end)
+        elif tool == "walk_to":
+            walk_ticks += _number(rep.get("ticks"))
+            walk_dist += _number(rep.get("distance_walked"))
+        else:
+            other_tiles += _number(rep.get("walked"))
+    speed = walk_dist / walk_ticks if walk_ticks > 0 and walk_dist > 0 else WALK_TILES_PER_TICK
+    return {"hand_craft_minutes": round(craft / 3600, 1),
+            "walk_minutes": round((walk_ticks + other_tiles / speed) / 3600, 1)}
+
+
 def retrospective(timeline_path: Path | None, last: int = RETRO_EVERY) -> dict | None:
     calls = _tool_calls(timeline_path, last)
     if not calls:
@@ -149,10 +185,12 @@ def retrospective(timeline_path: Path | None, last: int = RETRO_EVERY) -> dict |
            "by_tool": dict(tools.most_common(6)),
            "top_failures": [f"{k[0]} {k[1]} x{n}{': ' + k[2] if k[2] else ''}"
                             for k, n in fails.most_common(3)],
-           "ask": ("Look back over these calls: what took the most calls or game time, what "
+           "ask": ("Look back over these calls: what took the most calls or game time (the "
+                   "character's: hand_craft_minutes, walk_minutes), what "
                    "failed, and what would do it better next time (a tool, a batch, a script, "
                    "automating it)? Record each real finding with `lesson` (at most 2) and work "
                    "that way from now on.")}
     if len(ticks) >= 2:
         out["game_minutes"] = round((max(ticks) - min(ticks)) / 3600, 1)
+    out.update(character_minutes(calls))  # where the character's time went
     return out
