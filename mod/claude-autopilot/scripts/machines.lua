@@ -24,6 +24,7 @@
 local observe = require("scripts.observe")
 local sweep = require("scripts.sweep")
 local underused = require("scripts.underused")
+local outdated = require("scripts.outdated")
 
 local machines = {}
 
@@ -179,7 +180,8 @@ function machines.tick(d, force, surface, push)
     st.lasts[sweep.index(surface)] = tick
     cur = sweep.cursor(d, st, surface, tick)
     cur.scratch = {no = sweep.stamp(st), nets = {}, uacc = underused.new_acc(),
-                   acc = {groups = {}, order = {}, total = 0, oldest = 0}}
+                   acc = {groups = {}, order = {}, total = 0, oldest = 0},
+                   oacc = outdated.new_acc()}
   else
     cur = st.cursors[sweep.index(surface)]
   end
@@ -195,6 +197,7 @@ function machines.tick(d, force, surface, push)
         local id = try(function() return e.electric_network_id end)
         if id ~= nil and sc.nets[id] == nil then sc.nets[id] = e end
       elseif n ~= nil then
+        outdated.visit(sc.oacc, e)
         local reason = observe.status_name(try(function() return e.status end))
         if UNDER_TYPES[e.type] then
           underused.visit(st.under, sc.uacc, e, reason, tick, sc.no, sweep.index(surface))
@@ -220,6 +223,7 @@ function machines.tick(d, force, surface, push)
   sweep.prune(st.under.units, sc.no, sweep.index(surface))
   report_machines(st, tick, push, sc.acc)
   underused.report(st.under, tick, push, sc.uacc, ticks)
+  outdated.report(st, tick, push, sc.oacc, force)
   report_power(st, tick, push, sc.nets)
 end
 

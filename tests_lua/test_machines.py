@@ -171,3 +171,38 @@ def test_one_idle_machine_is_not_enough(rt):
     start(rt)
     gear(rt, 9101, 40)
     assert under(rt, 13) == []
+
+
+# ---- outdated_machines ----
+
+def _tiers(rt, enabled=True):
+    rt.lua.execute(f"""
+      local am2 = {{name = "assembling-machine-2", items_to_place_this = {{{{name = "assembling-machine-2"}}}}}}
+      prototypes.entity["assembling-machine-1"] = prototypes.entity["assembling-machine-1"] or {{}}
+      prototypes.entity["assembling-machine-1"].next_upgrade = am2
+      world.force.recipes["assembling-machine-2"] = {{name = "assembling-machine-2", enabled = {str(enabled).lower()}}}
+    """)
+
+
+def test_outdated_machines_when_the_better_tier_is_craftable(rt):
+    start(rt)
+    _tiers(rt)
+    for i in range(4):
+        gear(rt, 9201 + i, 40 + 4 * i, "working")
+    ev = down(rt, 1, "outdated_machines")
+    assert len(ev) == 1
+    g = ev[0]["groups"][0]
+    assert (g["from"], g["to"], g["count"]) == ("assembling-machine-1", "assembling-machine-2", 4)
+    assert g["places"] and g["places"][0]["count"] == 4
+    assert down(rt, 10, "outdated_machines") == []  # no repeat inside 30 minutes
+
+
+def test_no_outdated_news_before_the_tier_is_researched_or_for_few(rt):
+    start(rt)
+    _tiers(rt, enabled=False)
+    for i in range(4):
+        gear(rt, 9201 + i, 40 + 4 * i, "working")
+    assert down(rt, 2, "outdated_machines") == []
+    _tiers(rt)
+    rt.lua.execute("for _, e in ipairs(world.entities) do if e.unit_number == 9201 then e.valid = false end end")
+    assert down(rt, 2, "outdated_machines") == []  # 3: under MIN_COUNT

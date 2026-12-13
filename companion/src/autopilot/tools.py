@@ -82,6 +82,7 @@ DO_READS = ("observe_self", "scan", "entity", "circuit", "area_status", "product
 DO_TOOLS = DO_ACTIONS + DO_READS
 # Actions that walk into reach by themselves when the target is too far (_call_reaching)
 AUTO_REACH = ("insert", "take", "pickup", "place", "configure")
+REACH_STANCE = 3  # tiles from the target where that walk may end (reach is ~10; a building's centre is not walkable)
 MAX_DO_STEPS = 20
 DO_READ_BYTES = 1500  # a read step's result kept whole in a batch result up to this size
 DO_STOP_ON = ("failure", "never")
@@ -1083,7 +1084,9 @@ class FactorioServer(MCPServer):
         pos = await self._target_position(args)
         if pos is None:
             return result
-        walk = await self._walk_to({"x": pos[0], "y": pos[1]})
+        walk = shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.WALK_TO, {"x": pos[0], "y": pos[1], "tolerance": REACH_STANCE},
+            **self._wait_kwargs())))
         if walk.get("status") != "finished":
             return {**result, "walk_into_reach": {"status": walk.get("status"),
                                                   "reason": walk.get("reason")}}

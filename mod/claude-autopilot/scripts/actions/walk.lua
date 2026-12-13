@@ -20,8 +20,16 @@
 -- slows it). When the path found runs over belts for more than MAX_ON_BELT tiles in a row, a
 -- second path is asked with belts as obstacles; it is taken when it is at most DETOUR_FACTOR x
 -- the first's length + DETOUR_EXTRA tiles (note `belts_avoided`), else the first path is walked
--- (note `belts_walked`, with the tiles on belts). A character wearing belt-immunity equipment
--- is not checked.
+-- (note `belts_walked`, with the tiles on belts). A path walked along belts is then moved off
+-- them where it can be (live run 2026-12-13: 63 walks rode belts, up to 88 tiles, mostly where
+-- belt lines closed the base so no belt-free path existed): each stretch of more than
+-- MAX_ON_BELT tiles on belts is shifted sideways, 1 to MAX_SHIFT tiles, onto ground where every
+-- probe is off belts and the character's box collides with nothing; the shifted stretch is
+-- joined to the path by short crossings (note `belts_shifted` {stretches, on_belt}: the tiles
+-- still on belts). A goal on a belt is moved to the nearest free ground within the tolerance, so
+-- the walk does not end standing on a belt (note `goal_off_belt`; beyond the tolerance, up to
+-- MAX_SHIFT tiles, when no free ground is nearer). A character wearing
+-- belt-immunity equipment is not checked.
 -- Report: {position, distance_walked, ticks}.
 --
 -- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
@@ -103,6 +111,8 @@ local MAX_ON_BELT = 3      -- tiles in a row on belts that count as walking alon
 local DETOUR_FACTOR = 1.5
 local DETOUR_EXTRA = 10    -- tiles
 local SAMPLE = 0.5         -- tiles between belt probes along the path
+local MAX_SHIFT = 3        -- tiles a stretch along belts may be moved sideways
+local SHIFTS = {1, -1, 1.5, -1.5, 2, -2, 2.5, -2.5, 3, -3}
 
 -- The belt collision layer exists in this game version (a mask naming an unknown layer errors).
 local function belt_layer_known()
@@ -168,6 +178,135 @@ local function measure(surface, from, pts)
   return len, best
 end
 
+-- Whether the character's box at `p` overlaps an entity or tile it collides with (belts never:
+-- the character's mask has no belt layer).
+local function blocked_at(c, p)
+  local ok, v = pcall(function()
+    local proto = c.prototype
+    local b = proto.collision_box
+    local area = {{p.x + b.left_top.x, p.y + b.left_top.y}, {p.x + b.right_bottom.x, p.y + b.right_bottom.y}}
+    local layers = {}
+    for name in pairs(proto.collision_mask.layers) do layers[#layers + 1] = name end
+    for _, e in pairs(c.surface.find_entities_filtered{area = area, collision_mask = layers}) do
+      if e ~= c then return true end
+    end
+    return #c.surface.find_tiles_filtered{area = area, collision_mask = layers, limit = 1} > 0
+  end)
+  return not ok or v == true
+end
+
+-- The path as points SAMPLE apart (from the start), each with whether it is on a belt.
+local function samples(surface, from, pts)
+  local out = {{x = from.x, y = from.y, on = on_belt(surface, from)}}
+  local prev = from
+  for _, q in ipairs(pts) do
+    local dx, dy = q.x - prev.x, q.y - prev.y
+    local steps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / SAMPLE))
+    for i = 1, steps do
+      local p = {x = prev.x + dx * i / steps, y = prev.y + dy * i / steps}
+      p.on = on_belt(surface, p)
+      out[#out + 1] = p
+    end
+    prev = q
+  end
+  return out
+end
+
+-- The points a..b (inclusive) of `d` moved `off` tiles to the side of the path's local
+-- direction, or nil when one of them is on a belt or blocked, or a crossing to them is blocked.
+local function shifted(c, d, a, b, off)
+  local out = {}
+  for k = a, b do
+    local p, q = d[math.max(1, k - 1)], d[math.min(#d, k + 1)]
+    local ux, uy = q.x - p.x, q.y - p.y
+    local n = math.sqrt(ux * ux + uy * uy)
+    if n < 1e-9 then return nil end
+    local s = {x = d[k].x - uy / n * off, y = d[k].y + ux / n * off}
+    if on_belt(c.surface, s) or blocked_at(c, s) then return nil end
+    out[#out + 1] = s
+  end
+  -- the crossings from the path to the shifted stretch and back
+  for _, pair in ipairs({{d[math.max(1, a - 1)], out[1]}, {out[#out], d[math.min(#d, b + 1)]}}) do
+    local p, q = pair[1], pair[2]
+    local dx, dy = q.x - p.x, q.y - p.y
+    local steps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / SAMPLE))
+    for i = 1, steps - 1 do
+      if blocked_at(c, {x = p.x + dx * i / steps, y = p.y + dy * i / steps}) then return nil end
+    end
+  end
+  return out
+end
+
+-- Drop points on a straight line between their neighbours.
+local function simplify(pts)
+  if #pts <= 2 then return pts end
+  local out = {pts[1]}
+  for k = 2, #pts - 1 do
+    local p, q, r = out[#out], pts[k], pts[k + 1]
+    local cross = (q.x - p.x) * (r.y - q.y) - (q.y - p.y) * (r.x - q.x)
+    if math.abs(cross) > 1e-6 then out[#out + 1] = q end
+  end
+  out[#out + 1] = pts[#pts]
+  return out
+end
+
+-- `pts` with each stretch of more than MAX_ON_BELT tiles on belts moved sideways where it can be;
+-- also the stretches moved and the tiles still on belts.
+local function off_belts(c, from, pts)
+  local d = samples(c.surface, from, pts)
+  local out, moved, on_left = {}, 0, 0
+  local k = 2
+  while k <= #d do
+    if d[k].on then
+      local b = k
+      while b + 1 <= #d and d[b + 1].on do b = b + 1 end
+      local tiles = (b - k + 1) * SAMPLE
+      local s = nil
+      if tiles > MAX_ON_BELT and b < #d then  -- (a goal on a belt stays: the walk ends there)
+        for _, off in ipairs(SHIFTS) do
+          s = shifted(c, d, k, b, off)
+          if s then break end
+        end
+      end
+      if s then
+        moved = moved + 1
+        for _, p in ipairs(s) do out[#out + 1] = {x = p.x, y = p.y} end
+      else
+        on_left = on_left + tiles
+        for j = k, b do out[#out + 1] = {x = d[j].x, y = d[j].y} end
+      end
+      k = b + 1
+    else
+      out[#out + 1] = {x = d[k].x, y = d[k].y}
+      k = k + 1
+    end
+  end
+  return simplify(out), moved, on_left
+end
+
+-- The direct path walked along belts: moved off them where it can be.
+local function walk_belts(ctx, pts, on)
+  local moved, left
+  pts, moved, left = off_belts(ctx.character, ctx.character.position, pts)
+  ctx.note("belts_walked", {tiles = round(on)})
+  if moved > 0 then ctx.note("belts_shifted", {stretches = moved, on_belt = round(left)}) end
+  return pts
+end
+
+-- The nearest point within `tol` of `goal` that is off belts and free, searched on rings
+-- 0.5 tiles apart; nil when there is none.
+local function stand_off_belt(c, goal, tol)
+  for r = 0.5, tol, 0.5 do
+    local n = math.max(8, math.floor(2 * math.pi * r / 0.5))
+    for i = 0, n - 1 do
+      local a = 2 * math.pi * i / n
+      local p = {x = goal.x + r * math.cos(a), y = goal.y + r * math.sin(a)}
+      if not on_belt(c.surface, p) and not blocked_at(c, p) then return p, r end
+    end
+  end
+  return nil
+end
+
 local function request(ctx, start)
   local c, slot = ctx.character, ctx.slot
   local proto = c.prototype
@@ -216,6 +355,16 @@ function walk.start(ctx, args)
   end
   slot.avoid_belts = false
   slot.belt_check = belt_layer_known() and not belt_immune(ctx.character)
+  if slot.belt_check and on_belt(ctx.character.surface, slot.goal) then
+    -- never end standing on a belt (it carries the character off): the nearest free ground,
+    -- within the tolerance if there is any, else up to MAX_SHIFT tiles
+    local p, r = stand_off_belt(ctx.character, slot.goal, math.max(tol, MAX_SHIFT))
+    if p then
+      ctx.note("goal_off_belt", {x = round(p.x), y = round(p.y)})
+      slot.goal = {x = p.x, y = p.y}
+      slot.tolerance = math.max(MIN_TOLERANCE, math.min(tol - r, 0.5))
+    end
+  end
   request(ctx)
 end
 
@@ -260,9 +409,8 @@ function walk.on_event(ctx, name, ev)
     return nil
   end
   if ev.path == nil and slot.avoid_belts and slot.direct then
-    -- No way off the belts: walk the first path.
-    ctx.note("belts_walked", {tiles = round(slot.direct.on_belt)})
-    slot.path, slot.wp, slot.best = slot.direct.pts, 1, nil
+    -- No way off the belts: walk the first path, moved off them where it can be.
+    slot.path, slot.wp, slot.best = walk_belts(ctx, slot.direct.pts, slot.direct.on_belt), 1, nil
     slot.direct, slot.avoid_belts = nil, false
     ctx.note("path_found", {waypoints = #slot.path})
     return nil
@@ -305,8 +453,7 @@ function walk.on_event(ctx, name, ev)
       if len <= direct.len * DETOUR_FACTOR + DETOUR_EXTRA then
         ctx.note("belts_avoided", {on_belt = round(direct.on_belt), extra = round(len - direct.len)})
       else
-        ctx.note("belts_walked", {tiles = round(direct.on_belt)})
-        pts = direct.pts
+        pts = walk_belts(ctx, direct.pts, direct.on_belt)
       end
     end
     slot.belt_check = false

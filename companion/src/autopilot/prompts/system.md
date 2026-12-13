@@ -104,6 +104,9 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
   time over 5 to 10 minutes: count, `working_pct`, the main idle state (`output_full`: more is
   made than taken away; `no_ingredients`: inputs arrive slower than used, with the
   `missing_item`) and places; repeated every 10 minutes.
+- `outdated_machines`: 4+ machines of a name whose better tier you can craft (`from`, `to`,
+  places); every 30 minutes. A better tier is more output per machine and tile: make it in an
+  assembler and `upgrade` them.
 - `power_short`: a network that got less power than it asked for for a minute.
 - `defences_low`: turrets empty or under a quarter full for two checks, by place.
 - `construction_stalled`: ghosts waiting 3 minutes or more with the same reason (`no_coverage`:

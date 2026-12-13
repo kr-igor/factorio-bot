@@ -735,7 +735,7 @@ async def test_pickup_by_position(tools, fake_game):
     r = await tools.call("pickup", {"x": 3, "y": -4, "name": "wooden-chest", "why": "w"})
     assert (r["status"], r["reason"]) == ("blocked", "out_of_reach")  # still, after the walk
     assert fake_game.acts == [("pickup", {"x": 3, "y": -4, "name": "wooden-chest"}),
-                              ("walk_to", {"x": 3, "y": -4}),
+                              ("walk_to", {"x": 3, "y": -4, "tolerance": 3}),
                               ("pickup", {"x": 3, "y": -4, "name": "wooden-chest"})]
 
 

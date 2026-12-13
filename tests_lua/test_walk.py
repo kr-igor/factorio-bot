@@ -255,20 +255,46 @@ def test_a_long_detour_walks_the_belt_instead(rt):
     walk(rt, 10, 0)
     rt.path_found([(10, 0)])
     rt.path_found([(0, 30), (10, 30), (10, 0)])  # 70 tiles: too long
-    assert "belts_walked" in _events(rt)
-    rt.run_ticks(200)
-    assert max(abs(y) for _, y in rt.positions()) < 0.01
+    assert "belts_walked" in _events(rt) and "belts_shifted" in _events(rt)
+    rt.run_ticks(300)
+    assert max(abs(y) for _, y in rt.positions()) < 1.5  # beside the belt, not the detour
 
 
-def test_no_way_off_the_belt_walks_it(rt):
+def test_no_belt_free_path_walks_beside_the_belt(rt):
     _belt_layer(rt)
     _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
     walk(rt, 10, 0)
     rt.path_found([(10, 0)])
-    rt.path_failed()
-    assert rt.status("c1")["status"] == "running" and "belts_walked" in _events(rt)
-    rt.run_ticks(200)
+    rt.path_failed()  # belts close the way: no path with belts as obstacles
+    ev = _events(rt)
+    assert rt.status("c1")["status"] == "running" and "belts_walked" in ev
+    assert "belts_shifted" in ev
+    rt.run_ticks(300)
     assert rt.status("c1")["status"] == "finished"
+    # beside the belt, not on it, for the stretch along it
+    assert min(abs(y) for x, y in rt.positions() if 3 < x < 8) > 0.6
+
+
+def test_no_free_ground_beside_the_belt_walks_it(rt):
+    _belt_layer(rt)
+    _belts(rt, [x / 2 for x in range(2, 20)], y=0.0)
+    rt.lua.execute("world.blocked = {{0.5, -4, 9.5, -0.6}, {0.5, 0.6, 9.5, 4}}")
+    walk(rt, 10, 0)
+    rt.path_found([(10, 0)])
+    rt.path_failed()
+    assert "belts_walked" in _events(rt) and "belts_shifted" not in _events(rt)
+    rt.run_ticks(300)
+    assert rt.status("c1")["status"] == "finished"
+
+
+def test_a_goal_on_a_belt_ends_beside_it(rt):
+    _belt_layer(rt)
+    for y in (-0.5, 0.0, 0.5):  # (the fake's area query matches centres: fill the belt's box)
+        _belts(rt, [x / 2 for x in range(14, 26)], y=y)  # a belt under the goal, x 7..12.5
+    walk(rt, 10, 0)
+    assert "goal_off_belt" in _events(rt)
+    goal = rt.path_requests()[0].params.goal
+    assert abs(goal.y) > 0.6 and abs(goal.x - 10) < 1.5
 
 
 def test_belt_immunity_equipment_skips_the_check(rt):

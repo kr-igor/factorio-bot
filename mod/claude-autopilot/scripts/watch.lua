@@ -32,6 +32,7 @@
 --                          low_input_fluid for 2 minutes or more, grouped by reason and name
 --                          (machines.lua): {count, oldest_minutes, groups = [{reason, name, count,
 --                          oldest_minutes, places, example}]}; reminded every 5 minutes.
+--   outdated_machines     machines of a name whose better tier the force can craft now (outdated.lua)
 --   machines_underused    groups of assembling machines, furnaces, drills and labs working under 60% of
 --                          the samples of the last 5-10 minutes (underused.lua, fed by machines.lua's
 --                          sweep): {working_pct, window_minutes, groups = [{name, recipe?|resource?,

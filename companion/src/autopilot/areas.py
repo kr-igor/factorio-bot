@@ -33,7 +33,7 @@ AREAS = ("power", "research", "defence", "supply")
 # Game events (mod: events.lua, machines.lua, defences.lua, supply.lua) that wake an area.
 # Every game event that asks for action has an area (watch.lua lists the events). The rest are
 # news for the planner only: built, defended, alert (the player's), enemies_charted,
-# resources_charted, machines_underused (tuning), platform_trouble and rocket_ready (space: no
+# resources_charted, machines_underused (tuning), outdated_machines (the planner's upgrade), platform_trouble and rocket_ready (space: no
 # specialist yet).
 TRIGGERS: dict[str, tuple[str, ...]] = {
     "power": ("power_short", "power_low"),
@@ -44,7 +44,8 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
                "train_stuck"),
 }
 NEWS_ONLY = ("built", "defended", "alert", "enemies_charted", "resources_charted",
-             "machines_underused", "platform_trouble", "rocket_ready")
+             "machines_underused", "platform_trouble", "rocket_ready",
+             "outdated_machines")
 
 # Tools a specialist has beyond the executor's (delegate.EXECUTOR_TOOLS), per area; every
 # specialist also has `area_notes`.

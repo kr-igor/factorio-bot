@@ -1161,6 +1161,16 @@ function world.find_in(surface, f)
     -- for "something overlaps the box"
     if f.collision_mask ~= nil then
       if world.start_collides then out[1] = { valid = true } end
+      -- world.blocked = list of {x1, y1, x2, y2}: ground the character's box collides with
+      local a = f.area and (f.area[1] or f.area.left_top)
+      local z = f.area and (f.area[2] or f.area.right_bottom)
+      for _, bx in ipairs(world.blocked or {}) do
+        if a and (a.x or a[1]) < bx[3] and (z.x or z[1]) > bx[1] and (a.y or a[2]) < bx[4]
+           and (z.y or z[2]) > bx[2] then
+          out[#out + 1] = { valid = true }
+          break
+        end
+      end
       return out
     end
     local types = nil
