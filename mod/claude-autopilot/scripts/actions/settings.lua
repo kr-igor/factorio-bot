@@ -466,5 +466,96 @@ end, function(ctx, e, plan, args)
   return finish(e, {moved = moved, slots = slot_list(mi)})
 end)
 
+-- settings.fill(c, e, name, want, replace): the clicks that fill machine `e`'s module slots with
+-- module `name` from the character's main inventory until it holds `want` of it (want counts
+-- what it holds already), for the area insert (actions/module_area.lua) and build_plan's
+-- module_items. The same writes as insert_modules (item 22): take_items, the module
+-- inventory's insert (the game's own check decides), what does not go in back with
+-- give_items. replace = true first takes out lower-tier modules of the same category (a
+-- productivity-module for a productivity-module-2) into the main inventory, only as many as
+-- needed and only when they fit there (honesty.fits); when the new module then does not go
+-- in, they are put back. Never leaves an item out of both inventories.
+-- Returns {moved = n, removed? = {module = n}} or {moved = 0, reason, detail}: reason
+-- no_slots, out_of_reach, already (holds want), no_item, module_not_allowed, slots_full,
+-- inventory_full (replace: no room for the old ones).
+local module_slots = require("scripts.module_slots")
+
+function settings.fill(c, e, name, want, replace)
+  local mi = module_inventory(e)
+  if mi == nil then return {moved = 0, reason = "no_slots", detail = e.name .. " has no module slots"} end
+  if not honesty.reach_entity(c, e) then
+    return {moved = 0, reason = "out_of_reach", detail = e.name .. " is out of reach"}
+  end
+  local holds = contents_of(mi)[name] or 0
+  local need = math.min(want, #mi) - holds
+  if need <= 0 then return {moved = 0, reason = "already", detail = "holds " .. holds} end
+  local have = honesty.item_count(c, name)
+  if have == 0 then return {moved = 0, reason = "no_item", detail = "you hold no " .. name} end
+  local free = get(function() return mi.count_empty_stacks() end) or 0
+  if free > 0 then
+    if not mi.can_insert{name = name} then
+      return {moved = 0, reason = "module_not_allowed", detail = why_not(e, name)}
+    end
+  else
+    local recipe = get(function() return e.get_recipe() end)
+    local ok, why = module_slots.allowed(e.prototype, recipe and recipe.prototype or nil, name)
+    if not ok then return {moved = 0, reason = "module_not_allowed", detail = why} end
+  end
+  local removed, back = nil, {}
+  if free < need and replace then
+    local new = module_slots.info(name)
+    local olds = {}
+    for i = 1, #mi do
+      local s = mi[i]
+      if s.valid_for_read and s.name ~= name then
+        local o = module_slots.info(s.name)
+        if o and new and o.category == new.category and o.tier < new.tier then
+          olds[#olds + 1] = {name = s.name, tier = o.tier, quality = name_of(s.quality) or "normal"}
+        end
+      end
+    end
+    table.sort(olds, function(a, b) return a.tier < b.tier end)
+    local take = {}
+    for i = 1, math.min(#olds, need - free, have - free) do
+      take[#take + 1] = {name = olds[i].name, count = 1, quality = olds[i].quality}
+    end
+    if #take > 0 then
+      if not honesty.fits(c, take) then
+        return {moved = 0, reason = "inventory_full", detail = "no room in your inventory for "
+                .. "the modules it replaces"}
+      end
+      for _, t in ipairs(take) do
+        local n = mi.remove{name = t.name, count = 1, quality = t.quality}  -- audit: 22
+        if n > 0 then
+          back[#back + 1] = t
+          removed = removed or {}
+          removed[t.name] = (removed[t.name] or 0) + 1
+        end
+      end
+      honesty.give_items(c, back)  -- audit: 22
+      free = get(function() return mi.count_empty_stacks() end) or 0
+    end
+  end
+  if free == 0 then
+    return {moved = 0, reason = "slots_full", detail = e.name .. "'s module slots are taken"}
+  end
+  local n = math.min(need, free, have)
+  local took = honesty.take_items(c, name, n)  -- audit: 22
+  local put = took > 0 and mi.insert{name = name, count = took} or 0  -- audit: 22
+  if put < took then
+    honesty.give_items(c, {{name = name, count = took - put}})  -- audit: 22
+  end
+  if put == 0 then
+    for _, t in ipairs(back) do  -- the old ones go back where they were
+      local got = honesty.take_items(c, t.name, 1)  -- audit: 22
+      if got > 0 and mi.insert{name = t.name, count = 1, quality = t.quality} == 0 then  -- audit: 22
+        honesty.give_items(c, {t})  -- audit: 22
+      end
+    end
+    return {moved = 0, reason = "module_not_allowed", detail = why_not(e, name)}
+  end
+  return {moved = put, removed = removed}
+end
+
 settings.actions = actions
 return settings

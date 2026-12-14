@@ -34,6 +34,15 @@
 -- configured: the character walks within reach of it as for a build, and configure sets the
 -- recipe (no item needed).
 --
+-- Modules: `module_items` {module = n} (checked up front: module items, at most the machine's
+-- module slots) are put in right after the entity is placed and its recipe set, from the main
+-- inventory through settings.fill (item 22: reach, the game's own check). They never stop the
+-- build and are not part of the item check: report.module_items {machines, moved = {module =
+-- n}, short? = {module = n not held}, failed? = [{index | line + tile, unit_number, module,
+-- reason}]}. An entry already built (skip_built) that lacks some of its modules is configured
+-- like a missing recipe when the character holds some of them (else counted in short).
+-- as_ghosts: the modules are the ghost's item requests (build_plan_ghosts.lua).
+--
 -- Underground belts: `type` "input" | "output" says which end of a pair an entry is; `direction`
 -- is the way items travel for both ends (measured 2.1.25). An underground belt without a type gets
 -- one here, as the companion's validator pairs them: per name, direction and line, in the order
@@ -93,6 +102,8 @@ local place = require("scripts.actions.place")
 local place_line = require("scripts.actions.place_line")
 local configure = require("scripts.actions.configure")
 local build_plan_ghosts = require("scripts.actions.build_plan_ghosts")
+local settings = require("scripts.actions.settings")
+local module_slots = require("scripts.module_slots")
 
 local build_plan = {interrupt_on = {"damaged"}}
 
@@ -226,8 +237,17 @@ local function parse_entity(i, e)
                   proto.type .. ")"
     end
   end
+  local mods = nil
+  if e.module_items ~= nil then
+    local why = module_slots.check_request(proto, e.module_items)
+    if why then return nil, where .. "module_items: " .. why end
+    for name, n in pairs(e.module_items) do
+      mods = mods or {}
+      mods[name] = n
+    end
+  end
   return {index = i, name = e.name, item = item, x = e.x, y = e.y, direction = e.direction,
-          type = e.type, recipe = e.recipe}
+          type = e.type, recipe = e.recipe, module_items = mods}
 end
 
 local VECTORS = {north = {0, -1}, east = {1, 0}, south = {0, 1}, west = {-1, 0}}
@@ -613,6 +633,41 @@ local function apply_recipe(ctx, e, b)
   slot.recipes_failed[#slot.recipes_failed + 1] = entry
 end
 
+-- Fill building `w`'s module slots with entry e's module_items from the inventory, through
+-- settings.fill (item 22: reach, the game's own check, take_items and insert). Recorded in
+-- slot.modules {machines, moved, short, failed}; never stops the build.
+local function apply_modules(ctx, e, w)
+  local slot, c = ctx.slot, ctx.character
+  local m = slot.modules
+  if w == nil or not w.valid then return end
+  local names = {}
+  for name, _ in pairs(e.module_items) do names[#names + 1] = name end
+  table.sort(names)
+  local any = false
+  for _, name in ipairs(names) do
+    local want = e.module_items[name]
+    local r = settings.fill(c, w, name, want, false)
+    if r.moved > 0 then
+      any = true
+      m.moved[name] = (m.moved[name] or 0) + r.moved
+    end
+    local lack = want - (module_slots.contents(module_slots.inventory(w))[name] or 0)
+    if lack > 0 then
+      if honesty.item_count(c, name) == 0 then
+        m.short[name] = (m.short[name] or 0) + lack
+      elseif r.reason ~= "already" then
+        m.failed_total = m.failed_total + 1
+        if #m.failed < 10 then
+          m.failed[#m.failed + 1] = {index = e.index, line = e.line, tile = e.tile,
+                                     unit_number = w.unit_number, module = name,
+                                     reason = r.reason or "slots_full", detail = r.detail}
+        end
+      end
+    end
+  end
+  if any then m.machines = m.machines + 1 end
+end
+
 -- Build the next entry, or start walking to it, or finish.
 step = function(ctx)
   local slot = ctx.slot
@@ -633,7 +688,8 @@ step = function(ctx)
     return start_walk(ctx, 1)
   end
   if e.existing ~= nil then
-    apply_recipe(ctx, e, e.existing)
+    if e.fix_recipe then apply_recipe(ctx, e, e.existing) end
+    if e.fix_modules then apply_modules(ctx, e, e.existing) end
     slot.next = i + 1
     if slot.next > #slot.order then return finished(ctx) end
     return nil
@@ -660,6 +716,9 @@ step = function(ctx)
                                  position = b.position, direction = b.direction,
                                  unit_number = b.unit_number, type = b.type}
   if e.recipe ~= nil then apply_recipe(ctx, e, b) end
+  if e.module_items ~= nil then
+    apply_modules(ctx, e, targets.by_unit_number(ctx.character, b.unit_number))
+  end
   slot.next = i + 1
   if slot.next > #slot.order then return finished(ctx) end
   return nil -- one entity per tick: the next tick builds the next
@@ -677,18 +736,34 @@ function build_plan.start(ctx, args)
   slot.next, slot.built, slot.walks, slot.walked = 1, {}, {}, 0
   slot.path = {player = 0, fallback = 0}
   slot.skipped, slot.recipes_set, slot.recipes_failed = {}, {}, {}
-  -- already built as planned: skipped (or only configured, for a recipe it lacks)
+  slot.modules = {machines = 0, moved = {}, short = {}, failed = {}, failed_total = 0}
+  -- already built as planned: skipped (or only configured, for a recipe or modules it lacks;
+  -- modules only when the character holds some of those it lacks)
   local to_place, to_configure = {}, {}
   for _, e in ipairs(plan.entries) do
     local w = plan.skip_built and existing(ctx, e) or nil
+    if e.module_items ~= nil then slot.any_modules = true end
     if w == nil then
       to_place[#to_place + 1] = e
-    elseif e.recipe ~= nil and recipe_of(w) ~= e.recipe then
-      e.existing = w
-      to_configure[#to_configure + 1] = e
     else
-      slot.skipped[#slot.skipped + 1] = {index = e.index, line = e.line, tile = e.tile,
-                                         name = e.name, unit_number = w.unit_number}
+      e.fix_recipe = e.recipe ~= nil and recipe_of(w) ~= e.recipe
+      local lack = e.module_items and module_slots.lacking(w, e.module_items) or nil
+      if lack ~= nil then
+        for name, n in pairs(lack) do
+          if honesty.item_count(ctx.character, name) > 0 then
+            e.fix_modules = true
+          else
+            slot.modules.short[name] = (slot.modules.short[name] or 0) + n
+          end
+        end
+      end
+      if e.fix_recipe or e.fix_modules then
+        e.existing = w
+        to_configure[#to_configure + 1] = e
+      else
+        slot.skipped[#slot.skipped + 1] = {index = e.index, line = e.line, tile = e.tile,
+                                           name = e.name, unit_number = w.unit_number}
+      end
     end
   end
   -- items, given out in plan order
@@ -769,6 +844,13 @@ function build_plan.report(ctx)
   if slot.skipped and #slot.skipped > 0 then r.skipped = slot.skipped end
   if slot.recipes_set and #slot.recipes_set > 0 then r.recipes_set = slot.recipes_set end
   if slot.recipes_failed and #slot.recipes_failed > 0 then r.recipes_failed = slot.recipes_failed end
+  local m = slot.modules
+  if slot.any_modules and m then
+    r.module_items = {machines = m.machines, moved = m.moved,
+                      short = next(m.short) ~= nil and m.short or nil,
+                      failed = #m.failed > 0 and m.failed or nil,
+                      failed_total = m.failed_total > #m.failed and m.failed_total or nil}
+  end
   if slot.failed then r.detail = slot.failed.detail end
   return r
 end

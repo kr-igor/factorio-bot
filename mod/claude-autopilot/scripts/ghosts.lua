@@ -16,6 +16,7 @@
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
+local module_slots = require("scripts.module_slots")
 
 local ghosts = {}
 
@@ -130,7 +131,57 @@ function ghosts.place(ctx, spec)
       out.recipe_failed = ok and "the game did not take the recipe on the ghost" or tostring(err)
     end
   end
+  if spec.module_items ~= nil then
+    local recipe = out.ghost.recipe and try(function() return prototypes.recipe[out.ghost.recipe] end)
+    local want, failed = {}, nil
+    for name, n in pairs(spec.module_items) do
+      local ok, why = module_slots.allowed(proto, recipe, name)
+      if ok then want[name] = n else failed = failed or {}; failed[#failed + 1] = {module = name, detail = why} end
+    end
+    if next(want) ~= nil then
+      local plan = module_slots.insert_plan(proto.type, want)
+      local ok, err = pcall(function() g.insert_plan = plan end)  -- audit: G
+      if ok then out.modules = want
+      else failed = failed or {}; failed[#failed + 1] = {detail = tostring(err)} end
+    end
+    out.modules_failed = failed
+  end
   return out
+end
+
+-- Module requests for a built machine of the force (what pasting a blueprint with modules over
+-- it does): an item request proxy targeting it, asking for the modules of `want` ({module = n},
+-- counting what it holds) it lacks, into its free module slots; construction robots deliver
+-- them. Returns {modules = {module = n}} or {reason, detail} (already_requested: a request
+-- proxy already targets it; slots_full; module_not_allowed) or {} when nothing is lacking.
+function ghosts.request_modules(ctx, e, want)
+  local lack = module_slots.lacking(e, want)
+  if lack == nil then return {} end
+  if try(function() return e.item_request_proxy end) ~= nil then
+    return {reason = "already_requested", detail = "a module request already targets it"}
+  end
+  local inv = module_slots.inventory(e)
+  local stacks = {}
+  for i = 1, #inv do
+    if not inv[i].valid_for_read then stacks[#stacks + 1] = i - 1 end
+  end
+  local r = try(function() return e.get_recipe() end)
+  local ask, n = {}, 0
+  for name, k in pairs(lack) do
+    local ok, why = module_slots.allowed(e.prototype, r and r.prototype or nil, name)
+    if not ok then return {reason = "module_not_allowed", detail = why} end
+    ask[name] = k
+    n = n + k
+  end
+  if n > #stacks then
+    return {reason = "slots_full", detail = e.name .. " has " .. #stacks .. " free module slots"}
+  end
+  local plan = module_slots.insert_plan(e.type, ask, stacks)
+  local p = e.surface.create_entity{name = "item-request-proxy", position = e.position,  -- audit: G
+                                    force = e.force, target = e, modules = plan,
+                                    player = player_of(ctx)}
+  if p == nil then return {reason = "cannot_place", detail = "the request could not be made"} end
+  return {modules = ask}
 end
 
 -- Place one tile ghost (a platform's foundation, as the cursor's tile ghost). spec {name, x, y,

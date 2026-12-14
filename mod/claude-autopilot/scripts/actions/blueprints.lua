@@ -14,6 +14,9 @@
 --   blueprint_list {}   the book's blueprints: {labels = [{label, entities, description?}]}.
 --   blueprint_place {label, x, y}   the blueprint's entities as ghosts with its origin at x, y,
 --       through build_plan_ghosts (ghosts.place: charted ground, the game's ghost check; item G).
+--       An entry's module_items are kept as the blueprint entity's `items` (its insert plan: the
+--       module requests a player's blueprint of a machine with modules carries) and come back
+--       as the ghosts' item requests.
 --       Report as build_plan as_ghosts. bad_args: no book, no such blueprint.
 --
 -- Positions survive whatever the game does to a blueprint's coordinates: the first entity
@@ -23,6 +26,7 @@
 local build_plan = require("scripts.actions.build_plan")
 local build_plan_ghosts = require("scripts.actions.build_plan_ghosts")
 local targets = require("scripts.target")
+local module_slots = require("scripts.module_slots")
 
 local M = {}
 
@@ -141,6 +145,10 @@ M.store = instant(function(ctx, args)
     local be = {name = e.name, position = {x = e.x - o.x, y = e.y - o.y},
                 direction = defines.direction[e.direction or "north"], recipe = e.recipe,
                 type = e.type}
+    if e.module_items ~= nil then
+      local proto = prototypes.entity[e.name]
+      be.items = proto and module_slots.insert_plan(proto.type, e.module_items) or nil
+    end
     ents[#ents + 1] = be
   end
   local book, made = ensure_book(ctx)
@@ -243,7 +251,7 @@ local function entries_at(bp, x, y)
     local items = proto and build_plan.placing_items(proto) or {}
     local e = {index = i, name = be.name, item = items[1], x = x + be.position.x + dx,
                y = y + be.position.y + dy, direction = direction_name(be.direction or 0),
-               type = be.type, recipe = be.recipe}
+               type = be.type, recipe = be.recipe, module_items = module_slots.from_plan(be.items)}
     if items[1] ~= nil and build_plan.snap_entry(e) then out[#out + 1] = e end
   end
   return out
