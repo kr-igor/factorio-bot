@@ -35,6 +35,15 @@ def test_down_machines_unsampled_mining_and_labs():
     assert overview.ok_entry(labs, GD, []) == "labs x10"
 
 
+def test_a_mining_module_running_out_says_so_and_is_not_fine():
+    drills = group(label="iron-ore", machines={"electric-mining-drill": 6}, count=6, pct=100,
+                   ore_minutes=25)
+    assert overview.module_line(drills, GD, []) == ("iron-ore mining x6 @44,-18: 100% working; "
+                                                    "ore ~25 min left")
+    assert not overview.fine(drills)
+    assert overview.fine({**drills, "ore_minutes": None})
+
+
 def test_the_smallest_plan_holding_the_machines_names_the_module():
     g = group(x=10, y=10)
     recs = [

@@ -119,9 +119,10 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
 - `train_stuck` (`no_path`, out of fuel, or not moving for 3 minutes), `platform_trouble`
   (`hull_damaged`, `out_of_fuel`, `no_thrusters`, `schedule_stuck`, `ghosts_unbuilt`),
   `rocket_ready` (a finished rocket, auto-launch off).
-- `belt_contaminated` (also `area_status` `contaminated`): a belt line carrying an item that
-  nothing downstream takes where it is in the way: `item`, its `lane`, `line_at`, `enters_at` (`via`; `entry_unknown` when not
-  found), and what its consumers do take.
+- `belt_contaminated` (also `area_status` `contaminated`): a belt line carrying an item nothing
+  downstream takes: `item`, `lane`, `line_at`, `enters_at` (`via`).
+- `resources_low`: drills whose ore runs out within 30, then 10 minutes, and the nearest
+  untouched `patches` of that ore.
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this
 game; they carry the same weight as the rules above.
@@ -207,8 +208,9 @@ Don't repeat the same call; change something first.
 
 ## The world
 
-- Starting ore patches are finite; how far they carry you is yours to find out (`scan` amounts
-  against `calc_rates`). Drills on empty ground stop, and moving them is yours to plan. The map
+- Ore patches run dry. On `resources_low`, build the replacement outpost on one of its
+  `patches`, connected by belt or train before the old one stops; then move or remove the old
+  drills. The map
   has no edge: land is generated as it is charted, and patches farther from spawn are larger and
   richer. A resource is missing only from land your force has charted (`map`).
 - Far patches are worked as outposts: ore or plates reach the factory by long belts or by

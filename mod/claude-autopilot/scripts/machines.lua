@@ -25,6 +25,7 @@ local observe = require("scripts.observe")
 local sweep = require("scripts.sweep")
 local underused = require("scripts.underused")
 local outdated = require("scripts.outdated")
+local depletion = require("scripts.depletion")
 
 local machines = {}
 
@@ -173,6 +174,7 @@ function machines.tick(d, force, surface, push)
     d.machines = st
   end
   st.under = st.under or underused.new_state()
+  st.ore = st.ore or depletion.new_state()
   local cur
   if not sweep.active(st, surface) then
     local last = st.lasts[sweep.index(surface)]
@@ -202,6 +204,9 @@ function machines.tick(d, force, surface, push)
         if UNDER_TYPES[e.type] then
           underused.visit(st.under, sc.uacc, e, reason, tick, sc.no, sweep.index(surface))
         end
+        if e.type == "mining-drill" then
+          depletion.visit(st.ore, e, reason, tick, sc.no, sweep.index(surface), surface)
+        end
         local u = st.units[n]
         if reason == nil or not machines.REASONS[reason] then
           st.units[n] = nil
@@ -224,6 +229,7 @@ function machines.tick(d, force, surface, push)
   report_machines(st, tick, push, sc.acc)
   underused.report(st.under, tick, push, sc.uacc, ticks)
   outdated.report(st, tick, push, sc.oacc, force)
+  depletion.report(st.ore, tick, push, sc.no, sweep.index(surface), surface, ticks)
   report_power(st, tick, push, sc.nets)
 end
 

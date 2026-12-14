@@ -12,7 +12,8 @@
 --    most 3), down = {reason = count}, module_fill? = {machines (with module slots), full (every
 --    slot holds a module), empty (none does)}: only when the force can make modules (a module
 --    recipe is enabled) or one of the group's machines holds any, so early-game groups carry
---    nothing}
+--    nothing}, ore_minutes? (a mining module: game minutes of ore left at the measured rate,
+--    when under ORE_MINUTES: depletion.lua)
 -- worst first (machines x idle share, then size), at most MAX_GROUPS (groups_total counts all);
 -- with sweep_s (the last sweep's duration) and tick. `swept` is false before any sweep.
 
@@ -23,6 +24,7 @@ local overview = {}
 overview.LINK = 10
 overview.MAX_GROUPS = 40
 overview.MAX_MISSING = 3
+overview.ORE_MINUTES = 60   -- a mining module shows ore_minutes under this (depletion.lua's figures)
 
 local function add(t, k, v) t[k] = (t[k] or 0) + v end
 
@@ -46,7 +48,7 @@ local function find(parent, i)
   return i
 end
 
--- Units of one label chained into modules: lists of units.
+-- Units of one label chained into modules: lists of units (depletion.lua groups drills by it too).
 local function cluster(list)
   local link = overview.LINK
   local parent, cells = {}, {}
@@ -87,6 +89,8 @@ local function cluster(list)
   for _, r in ipairs(order) do out[#out + 1] = groups[r] end
   return out
 end
+
+overview.cluster = cluster
 
 local function summary(label, units, modules_known)
   local g = {label = label, machines = {}, count = #units, sampled = 0}
@@ -142,6 +146,17 @@ local function summary(label, units, modules_known)
   end
   if next(down) ~= nil then g.down = down end
   if mf.machines > 0 and (modules_known or mf.empty < mf.machines) then g.module_fill = mf end
+  -- ore left under a mining module at its measured rate (depletion.lua's reads), when it is short
+  local ore, rate = 0, 0
+  for _, u in ipairs(units) do
+    if u.ore ~= nil then
+      ore = ore + (u.ore.amt or 0)
+      rate = rate + (u.ore.rate or 0)
+    end
+  end
+  if rate > 0 and ore / rate / 3600 < overview.ORE_MINUTES then
+    g.ore_minutes = math.floor(ore / rate / 3600)
+  end
   g._lost = g.count * (1 - (g.working_pct or 100) / 100)
   return g
 end
@@ -172,12 +187,14 @@ function overview.read(surface, force)
       sweep_ticks = math.max(sweep_ticks or 0, st.sweep_ticks)
     end
     local down_units = st.units or {}
+    local ore_units = (st.ore or {}).units or {}
     for n, u in pairs((st.under or {}).units or {}) do
       if (u.s == nil or u.s == idx) and u.label and u.pos then
         local dn = down_units[n]
         local row = {name = u.name, pos = u.pos, t0 = u.t0, t1 = u.t1, w0 = u.w0, w1 = u.w1,
                      i0 = u.i0, i1 = u.i1, m0 = u.m0, m1 = u.m1, ms = u.ms, mf = u.mf,
-                     down = dn and (dn.s == nil or dn.s == idx) and dn.reason or nil, n = n}
+                     down = dn and (dn.s == nil or dn.s == idx) and dn.reason or nil, n = n,
+                     ore = ore_units[n]}
         if by_label[u.label] == nil then
           by_label[u.label] = {}
           labels[#labels + 1] = u.label
