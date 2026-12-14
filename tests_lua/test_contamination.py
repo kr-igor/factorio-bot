@@ -366,3 +366,28 @@ def test_no_suspects_without_a_feeding_inserter(crt):
     put_coal_on_line(crt, belts)
     (e,) = contaminated(crt)
     assert e["entry_unknown"] is True and "suspects" not in e
+
+
+def test_a_belt_removed_while_its_line_is_read_does_not_stop_the_game(crt):
+    """A pass reads a line over several ticks: a belt mined in between is skipped, not used."""
+    contam = crt.lua.globals().require("scripts.contamination")
+    contam.NODES_PER_TICK = 1
+    start(crt)
+    belts, _ = iron_line(crt)
+    c1, c2 = coal_sideload(crt, belts)
+    put_coal_on_line(crt, belts)
+    for _ in range(PASSES):
+        settle(crt, 1)
+        mid = lua(crt, "local d = storage.watch; local p = d and d.contam and d.contam.pass;"
+                       " return p ~= nil and p.a ~= nil and p.a.count >= 3")
+        if mid:
+            break
+    assert mid
+    lua(crt, """
+      for _, e in ipairs({...}) do      -- as the game does: any read of a removed entity raises
+        for k in pairs(e) do e[k] = nil end
+        e.valid = false
+        setmetatable(e, {__index = function(_, k)
+          error("LuaEntity API call when LuaEntity was invalid.") end})
+      end""", belts[5], c1)
+    settle(crt, PASSES)          # no error raised; the next passes read the line as it is now

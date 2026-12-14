@@ -519,6 +519,21 @@ local function index_step(pass, force, surface)
   if done then pass.phase = "lines" end
 end
 
+-- A line is read over several ticks: a belt or inserter of it removed in between makes the
+-- reading stale (any read of a removed entity raises). The line is then not judged this pass.
+local function line_intact(a, pass)
+  for _, n in pairs(a.nodes) do
+    if not n.e.valid then return false end
+    for _, list in ipairs({n.outs, n.ins}) do
+      for _, o in ipairs(list) do if not o.valid then return false end end
+    end
+    for _, ins in ipairs(pass.drop[n.id] or {}) do
+      if not ins.e.valid then return false end
+    end
+  end
+  return true
+end
+
 local function lines_step(pass)
   local a = pass.a
   if a == nil then
@@ -550,7 +565,9 @@ local function lines_step(pass)
   end
   if a.head > #a.queue or a.count >= contamination.MAX_NODES then
     for id in pairs(a.nodes) do pass.covered[id] = true end
-    for _, f in ipairs(evaluate(a, pass)) do pass.found[#pass.found + 1] = f end
+    if line_intact(a, pass) then
+      for _, f in ipairs(evaluate(a, pass)) do pass.found[#pass.found + 1] = f end
+    end
     pass.a = nil
   end
   return false
