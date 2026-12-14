@@ -48,7 +48,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, overview, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, modules as modules_mod, tiers, attacks, drops, lessons, mistakes, overview, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -206,6 +206,9 @@ MAX_STORED_ENTRIES = plans.MAX_STORED_ENTRIES  # a stored plan's (build_plan sen
 BUILT_LISTED = 30  # build_plan by name: built entries listed per call
 MAX_WORLD_BLOCKS = 100  # build_plan / plan_bill by name: ap_tiles blocks read around a plan
 MAX_AREA_SIDE = 256  # area_status: tiles per side (the mod's cap)
+# A supply module's session (modules.py): these reads, given no area, read the module's box
+AREA_KEYS = ("x1", "y1", "x2", "y2")
+MODULE_AREA_TOOLS = ("area_status", "bottlenecks", "supply", "efficiency")
 MAX_POLLUTION_RADIUS = 2048
 SUPPLY_ITEMS = 10  # supply: items asked for (the mod's cap)
 STOCK_ITEMS, STOCK_NEAREST = 5, 10  # stock: items asked for, nearest buildings listed (mod caps)
@@ -749,12 +752,15 @@ class FactorioServer(MCPServer):
                  gate: Callable[[], Awaitable[str | None]] | None = None,
                  context_notice: Callable[[], str | None] | None = None,
                  role: str = "planner", delegation: delegate.Delegation | None = None,
-                 area: str | None = None):
+                 area: str | None = None, module: modules_mod.Module | None = None):
         self.game = game
         # "planner", "executor" (delegate.py: a restricted tool list) or "specialist" (areas.py:
         # the executor's tools, its area's extra tools and area_notes; `area` names the area)
         self.role = role
         self.area = area
+        # a supply module's session (modules.py): its notes are the module's, and area reads
+        # with no area default to its box (_module_defaults)
+        self.module = module if role == "specialist" else None
         # planner: the Delegation behind `delegate` (None: no split, no such tool); executor:
         # the same object, whose hooks count the executor's calls
         self.delegation = delegation
@@ -832,13 +838,16 @@ class FactorioServer(MCPServer):
                         self._handlers.pop(k, None)
             if settings.specialists:
                 self._handlers["specialist"] = self._specialist
+                if "supply" in settings.specialists:
+                    self._handlers["modules"] = self._modules
                 if settings.specialist_auto:
-                    self.watch = areas.AreaWatch(tuple(settings.specialists),
-                                                 cooldown_s=settings.specialist_cooldown_s)
+                    self.watch = areas.AreaWatch(
+                        tuple(settings.specialists), cooldown_s=settings.specialist_cooldown_s,
+                        modules=self._module_list if "supply" in settings.specialists else None)
                     delegation.watch = self.watch
                     watch = self.watch
-                    delegation.on_end = (lambda area, status, report:
-                                         watch.ended(area, status, report) if area else None)
+                    delegation.on_end = (lambda slot, status, report:
+                                         watch.ended(slot, status, report) if slot else None)
             if settings.specialists:
                 delegation.verify = self._verify
             if settings.planner_look:
@@ -868,7 +877,7 @@ class FactorioServer(MCPServer):
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
                     role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes",
-                                                         "look")
+                                                         "look", "modules")
                     or fn.__name__ in delegate.HANDS_TOOLS):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
@@ -877,6 +886,11 @@ class FactorioServer(MCPServer):
             tool = Tool.from_function(fn, description=inspect.cleandoc(fn.__doc__ or ""),
                                       structured_output=False)
             tool.parameters = slim_schema(tool.parameters)
+            if self.module is not None and fn.__name__ in MODULE_AREA_TOOLS:
+                req = [k for k in tool.parameters.get("required") or [] if k not in AREA_KEYS]
+                tool.parameters["required"] = req  # a module session's area is its box
+                if not req:
+                    del tool.parameters["required"]
             tools.append(tool)
         for t in tools:  # compact results (compact.py): detail on every tool, limit on scan
             if t.name in compact.COMPACT_TOOLS:
@@ -947,6 +961,9 @@ class FactorioServer(MCPServer):
                 _check_why(args)
                 self.game.display_why = why.strip()
                 self.thinking_since, self._thinking_sent = None, None
+            defaulted = None
+            if self.module is not None:
+                args, defaulted = self._module_defaults(name, args)
             detail, limit = _compact_options(name, args)
             if detail is not None or limit is not None:
                 args = {k: v for k, v in args.items() if k not in ("detail", "limit")}
@@ -960,6 +977,8 @@ class FactorioServer(MCPServer):
                         name, {**args, **({"since": arguments["since"]} if since_given else {})},
                         result)
                 result = compact.apply(name, result, bool(detail), limit)
+                if defaulted:
+                    result["read"] = defaulted
                 if name == "stock" and result.get("status") == "ok":
                     result = compact.stock(result)
             finally:
@@ -1185,11 +1204,10 @@ class FactorioServer(MCPServer):
                     raise ArgError("bad_args", f"types must be entity type names like "
                                    f"\"mining-drill\" (lowercase, dashes), got {t!r}")
         extra = _surface_arg(args)
-        if extra:
-            if _given(args, "x") != _given(args, "y"):
-                raise ArgError("bad_args", "x and y go together")
-            if _given(args, "x"):
-                extra.update(x=_number(args, "x"), y=_number(args, "y"))
+        if _given(args, "x") != _given(args, "y"):
+            raise ArgError("bad_args", "x and y go together")
+        if _given(args, "x"):  # remote view (charted ground), on this surface or another
+            extra.update(x=_number(args, "x"), y=_number(args, "y"))
         result = self._ok(await self.game.scan(radius, types, extra))
         return result if types is not None else shaping.group_scan(result)
 
@@ -2376,8 +2394,9 @@ class FactorioServer(MCPServer):
             power = await self.game.power(surface=surface.get("surface"))
         with contextlib.suppress(GameError, RconUnavailable):
             research = await self.game.research()
-        return overview.build(reply, gd, overview.plan_boxes(records), power, research,
-                              self.watch)
+        regions = overview.region_boxes(self._module_list())  # the planner's named modules
+        return overview.build(reply, gd, regions + overview.plan_boxes(records), power,
+                              research, self.watch)
 
     async def _supply(self, args: dict) -> dict:
         game_args: dict = {}
@@ -2723,13 +2742,14 @@ class FactorioServer(MCPServer):
             area = "defence"
         if area not in on:
             raise ArgError("bad_args", f"area must be one of: {', '.join(on)}, got {area!r}")
-        if self.watch is not None:
-            self.watch.handed_over(area)
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() \
                 or len(task) > delegate.MAX_TASK_CHARS:
             raise ArgError("bad_args", f"task must be a string of 1 to {delegate.MAX_TASK_CHARS} "
                            "characters")
+        module = self._task_module(area, args.get("module"), task)
+        if self.watch is not None:
+            self.watch.handed_over(modules_mod.slot(area, module.name if module else None))
         done_when = args.get("done_when")
         if done_when is None:
             done_when = areas.ALERT_DONE[area]
@@ -2744,7 +2764,79 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
                            f"{delegate.MAX_CALLS}, got {calls!r}")
         calls = max(calls, d.min_calls, self.app_settings.specialist_calls)  # a floor: build jobs
-        return await self._run_specialist(area, task, done_when, calls)
+        return await self._run_specialist(area, task, done_when, calls, module=module)
+
+    def _task_module(self, area: str, name: Any, task: str) -> modules_mod.Module | None:
+        """The supply module a `specialist` task goes to: the one named, else the one holding
+        every position the task names; None: the whole map."""
+        if name is None or name == "":
+            if area != "supply" or "modules" not in self._handlers:
+                return None
+            return modules_mod.module_for_text(self._module_list(), task)
+        if area != "supply" or "modules" not in self._handlers:
+            raise ArgError("bad_args", "module is for supply tasks only")
+        found = modules_mod.find(self._module_list(), name)
+        if found is None:
+            known = ", ".join(m.name for m in self._module_list()) or "none yet (see `modules`)"
+            raise ArgError("bad_args", f"no module named {name!r}; modules: {known}")
+        return found
+
+    def _module_list(self) -> list[modules_mod.Module]:
+        """The game's modules (modules.json), re-read when the file changed."""
+        path = self.run_record.modules_path
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return []
+        cached = getattr(self, "_modules_cache", None)
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, modules_mod.load(path))
+            self._modules_cache = cached
+        return cached[1]
+
+    async def _modules(self, args: dict) -> dict:
+        """List, add or replace, or delete the game's modules (modules.py)."""
+        mods = list(self._module_list())
+        name = args.get("name")
+        if name is None:
+            if any(args.get(k) is not None for k in ("box", "makes", "takes", "delete")):
+                raise ArgError("bad_args", "name the module")
+            return {"status": "ok", "modules": [m.to_dict() for m in mods]}
+        path = self.run_record.modules_path
+        if args.get("delete"):
+            if modules_mod.find(mods, name) is None:
+                raise ArgError("bad_args", f"no module named {name!r}")
+            modules_mod.save(path, [m for m in mods if m.name != name])
+            self.run_record.timeline.record("modules", op="delete", name=name)
+            return {"status": "ok", "deleted": name, "modules": len(mods) - 1}
+        try:
+            m = modules_mod.make(name, args.get("box"), args.get("makes"), args.get("takes"))
+            mods, replaced = modules_mod.put(mods, m)
+        except modules_mod.ModuleError as e:
+            raise ArgError("bad_args", str(e)) from None
+        modules_mod.save(path, mods)
+        self.run_record.timeline.record("modules", op="set", **m.to_dict())
+        out = {"status": "ok", "module": m.to_dict(), "replaced": replaced}
+        over = modules_mod.overlaps(mods, m)
+        if over:
+            out["overlaps"] = over  # allowed: a position goes to the smallest box holding it
+        return out
+
+    def _module_defaults(self, name: str, args: dict) -> tuple[dict, str | None]:
+        """A module session's read with no area or position reads the module's box (MODULE_AREA_TOOLS:
+        the box; trace: from its centre; scan: its centre, a radius covering it). Explicit
+        coordinates are kept. Returns (args, what was read by default or None)."""
+        m = self.module
+        assert m is not None
+        if name in MODULE_AREA_TOOLS and not any(_given(args, k) for k in AREA_KEYS):
+            return {**args, **m.box}, f"module {m.name}'s box"
+        if name in ("trace", "scan") and not (_given(args, "x") or _given(args, "y")):
+            cx, cy = m.centre
+            out = {**args, "x": cx, "y": cy}
+            if name == "scan" and not _given(args, "radius"):
+                out["radius"] = max(1, min(MAX_SCAN_RADIUS, m.radius))
+            return out, f"around module {m.name}'s centre"
+        return args, None
 
     async def _look(self, args: dict) -> dict:
         """A factual question answered by a short read-only session (delegate.LOOK_TOOLS)."""
@@ -2771,15 +2863,17 @@ class FactorioServer(MCPServer):
             self.thinking_since = self._clock()
 
     async def _run_specialist(self, area: str, task: str, done_when: str, calls: int,
-                              wait_s: float | None = None) -> dict:
+                              wait_s: float | None = None,
+                              module: modules_mod.Module | None = None) -> dict:
         d = self.delegation
         assert d is not None
         brief = areas.brief_text(area, task, done_when, calls,
-                                 self.run_record.area_notes_read(area))
+                                 self.run_record.area_notes_read(
+                                     area, module.name if module else None), module=module)
         self.thinking_since, self._thinking_sent = None, None
         try:
             return await d.start(task, done_when, calls, None, area=area, brief=brief,
-                                 wait_s=wait_s)
+                                 wait_s=wait_s, module=module)
         finally:
             self.thinking_since = self._clock()
 
@@ -2789,10 +2883,16 @@ class FactorioServer(MCPServer):
         w = self.watch
         assert w is not None
         while True:
-            area = w.due()
-            if area is None:
+            slot = w.due()
+            if slot is None:
                 return None
-            event = w.take(area)
+            area, module_name = modules_mod.unslot(slot)
+            module = modules_mod.find(self._module_list(), module_name) if module_name else None
+            event = w.take(slot)
+            if module_name and module is None and event is not None:  # deleted since: whole map
+                w.current.pop(slot, None)
+                w.current[area] = event
+                slot, module_name = area, None
             if area == "research":  # only while nothing is being researched
                 try:
                     r = await self.game.research(None)
@@ -2805,27 +2905,30 @@ class FactorioServer(MCPServer):
             if area in ("supply", "research") and "power" in w.areas:
                 weak = await self._weak_networks(areas.POWER_FIRST_BELOW)
                 if weak:  # power first: keep the alert for later, wake nothing now
-                    w.pending.setdefault(area, event)
-                    w.current.pop(area, None)
+                    w.pending.setdefault(slot, event)
+                    w.current.pop(slot, None)
                     return None
             task = areas.alert_text(event)
             if area == "supply" and event.get("event") in areas.TRIAGE_EVENTS:
                 trace = await self._triage_trace(event)
                 need = areas.production_need(trace)
                 if need is not None:  # new production: the planner's, no specialist
-                    w.production_needed(area, event, need)
+                    w.production_needed(slot, event, need)
                     self.run_record.timeline.record("specialist_triage", area=area, alert=event,
-                                                    needs_production=need)
+                                                    needs_production=need,
+                                                    **({"module": module_name} if module_name else {}))
                     continue
                 if trace is not None:
                     task += areas.trace_text(trace)
-            self.run_record.timeline.record("specialist_alert", area=area, alert=event)
+            self.run_record.timeline.record("specialist_alert", area=area, alert=event,
+                                            **({"module": module_name} if module_name else {}))
             calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
             calls = min(calls, areas.ALERT_CALLS.get(area, calls))
             left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
             return await self._run_specialist(area, task,
                                               areas.alert_done(area, event), calls,
-                                              wait_s=max(0.0, min(left, self.delegation.yield_s)))
+                                              wait_s=max(0.0, min(left, self.delegation.yield_s)),
+                                              module=module)
 
     async def _triage_trace(self, event: dict) -> dict | None:
         """ap_trace of a supply alert's item, near where the alert says (else the character);
@@ -2887,8 +2990,10 @@ class FactorioServer(MCPServer):
                            f"{areas.AREA_NOTES_MAX_BYTES} bytes, got {size}; nothing was "
                            "written: keep what the next session of your area needs")
         assert self.area is not None
-        self.run_record.area_notes_write(self.area, text)
-        return {"status": "ok", "area": self.area, "bytes": size}
+        module = self.module.name if self.module is not None else None
+        self.run_record.area_notes_write(self.area, text, module)
+        return {"status": "ok", "area": self.area, **({"module": module} if module else {}),
+                "bytes": size}
 
     async def _continue_command(self, args: dict) -> dict:
         if self.delegation is not None and self.role == "planner" and self.delegation.busy:
@@ -6281,6 +6386,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         max_calls: Annotated[int | None, Field(
             description="Leave it out: the run's specialist budget (200 by default) is "
                         "also its least.")] = None,
+        module: Annotated[str | None, Field(
+            description="supply: its module (see `modules`); default: the one holding the "
+                        "task's positions.")] = None,
     ) -> str:
         """Hand a problem or goal in one area to that area's specialist and wait for its
         report. It owns the area (power: generation and fuel; research: the queue and lab
@@ -6290,7 +6398,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         as `specialist` in that result. Your character is its until it replies. Result:
         {area, status: done | blocked | budget, calls, report, built, failures}; yielded:
         continue_command waits, cancel stops it."""
-        args = {"area": area, "task": task, "done_when": done_when, "max_calls": max_calls}
+        args = {"area": area, "task": task, "done_when": done_when, "max_calls": max_calls,
+                "module": module}
         return dumps(await server.dispatch("specialist", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -6307,6 +6416,26 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"question": question, "max_calls": max_calls}
         return dumps(await server.dispatch("look", {k: v for k, v in args.items()
                                                     if v is not None}))
+
+    async def modules(
+        name: Annotated[str | None, Field(
+            description="The module, e.g. \"iron-smelting\" (a-z, 0-9, - and _). Leave out to "
+                        "list them.")] = None,
+        box: Annotated[list[float] | None, Field(
+            description="[x1, y1, x2, y2]: its left, top, right and bottom edges, at most 256 "
+                        "tiles per side; with name: add it or replace it.")] = None,
+        makes: Annotated[list[str] | None, Field(description="Items it makes.")] = None,
+        takes: Annotated[list[str] | None, Field(description="Items it takes in.")] = None,
+        delete: Annotated[bool | None, Field(description="true: remove the module named.")]
+        = None,
+    ) -> str:
+        """Name the parts of your base (a smelting block, a science line) with a box. Supply
+        alerts and supply `specialist` tasks inside a module go to a session for that module
+        alone, with its own notes; elsewhere to the whole-map one. A position in two boxes goes
+        to the smaller. No arguments: the list."""
+        args = {"name": name, "box": box, "makes": makes, "takes": takes, "delete": delete}
+        return dumps(await server.dispatch("modules", {k: v for k, v in args.items()
+                                                       if v is not None}))
 
     async def area_notes(
         text: Annotated[str | None, Field(description="All of your area's notes (replaces "
@@ -6749,7 +6878,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, area_notes,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, modules, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 
@@ -6888,7 +7017,8 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
                  context_notice: Callable[[], str | None] | None = None,
                  role: str = "planner",
                  delegation: delegate.Delegation | None = None,
-                 area: str | None = None) -> FactorioServer:
+                 area: str | None = None,
+                 module: modules_mod.Module | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call. `role`
     "executor" is a delegated session (delegate.py)."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
@@ -6899,4 +7029,4 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
     return FactorioServer(game, run, settings, guard=guard, gate=gate,
                           context_notice=context_notice, role=role, delegation=delegation,
-                          area=area)
+                          area=area, module=module)

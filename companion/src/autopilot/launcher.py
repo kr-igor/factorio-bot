@@ -130,6 +130,11 @@ SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low
                     "specialist could not fix comes to you as `area_alerts` instead: yours to "
                     "decide. A shortage only new production fixes comes as `needs_production` "
                     "{item, verdict, detail}: build it. ")
+# Added with SPECIALISTS_PARAGRAPH when supply is one of the areas (modules.py).
+MODULES_PARAGRAPH = ("Register each part of the base you build (a smelting block, a science "
+                     "line) with `modules`: a name, a box, what it makes and takes. Supply work "
+                     "inside a module goes to a supply session for that module alone, with its "
+                     "own notes; pass `module` to `specialist` or name positions in the task. ")
 
 
 def render_system_prompt(objective: str, pause_while_thinking: bool = False,
@@ -146,7 +151,8 @@ def render_system_prompt(objective: str, pause_while_thinking: bool = False,
             f" {LEAN_PARAGRAPH}" if lean else "") + "\n"
     if specialists:
         para = SPECIALISTS_PARAGRAPH.replace("{areas}", ", ".join(specialists)).replace(
-            "{auto}", SPECIALISTS_AUTO if specialist_auto else "")
+            "{auto}", (SPECIALISTS_AUTO if specialist_auto else "")
+            + (MODULES_PARAGRAPH if "supply" in specialists else ""))
         text += f"\n\n**Specialists.** {para}\n"
     if look:
         text += f"\n\n{LOOK_PARAGRAPH}\n"

@@ -795,7 +795,9 @@ class Daemon:
         agent = f"specialist:{d.area}" if d.area else "look" if d.look else "executor"
         tag = f"specialist-{d.area}" if d.area else "look" if d.look else "executor"  # files
         ex_run = copy.copy(run)
-        ex_run.timeline = run.timeline.tagged(agent=agent)
+        module = d.module if d.area else None  # a supply module's session (modules.py)
+        ex_run.timeline = run.timeline.tagged(agent=agent, **(
+            {"module": module.name} if module is not None else {}))
         model, kind = es.player_model()
         session = delegate.ExecutorSession(process=None, stop=None,  # type: ignore[arg-type]
                                            model=model, player=kind)
@@ -821,7 +823,7 @@ class Daemon:
         server = build_server(game, ex_run, es, guard=a.guard, gate=gate, context_notice=notice,
                               role="specialist" if d.area else "look" if d.look else "executor",
                               delegation=d,
-                              area=d.area)
+                              area=d.area, module=module)
         http = McpHttpServer(server)
 
         tracker = a.usage.fork(agent, model) if a.usage is not None else None
@@ -866,7 +868,7 @@ class Daemon:
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
                                        run.adjustments_path,
                                        d.area or ("look" if d.look else "executor"),
-                                       _places_in_play(run))
+                                       _places_in_play(run), module=module)
                 + mistakes.prompt_section(run.timeline.path), first_text=brief,
                 tool_search=es.sub_tool_search)
             env = launcher.claude_env(es)

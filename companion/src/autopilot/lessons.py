@@ -411,12 +411,14 @@ def _newest(lines: list[str]) -> list[str]:
 
 
 def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
-                   session: str | None = None, places: frozenset[str] | None = None) -> str:
+                   session: str | None = None, places: frozenset[str] | None = None,
+                   module=None) -> str:
     """The rules and the lessons for a session's first or resume prompt: each newest kept within
     PROMPT_MAX_BYTES; nothing for an empty one. This game's lessons and the global ones (from
     earlier games). `session` (planner, executor or an area): only lessons of its topics
     (SESSION_TOPICS) and the general ones; `places`: only lessons of those places and the ones
-    naming none. The player's rules always."""
+    naming none; `module` (modules.Module, a supply module's session): of the lessons naming map
+    positions, only the ones in or near its box. The player's rules always."""
     out = ""
     rules = _newest(repo_items(repo_path))
     if rules:
@@ -430,7 +432,7 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
         out += ("\n\nRules from the player for this game (as binding as your system prompt's):\n"
                 + "\n".join(rules))
     wanted = SESSION_TOPICS.get(session) if session else None
-    kept, other, elsewhere = [], 0, 0
+    kept, other, elsewhere, off_box = [], 0, 0, 0
     for e in mine:
         if e.get("source") == "player" and e.get("kind") == "rule":
             continue
@@ -438,6 +440,11 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
         if places is not None and where and not where & places:
             elsewhere += 1
             continue
+        if module is not None:
+            from autopilot import modules as modules_mod
+            if modules_mod.near(module, e["text"]) is False:
+                off_box += 1
+                continue
         topics = topics_of(e["text"])
         if wanted is None or e.get("source") == "player" or not topics or topics & wanted:
             kept.append(_entry_line(e))
@@ -452,4 +459,6 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
                 "they concern.)")
     if elsewhere:
         out += f"\n({elsewhere} lessons for planets or platforms not in play yet are kept.)"
+    if off_box:
+        out += f"\n({off_box} lessons about other parts of the map are kept.)"
     return out

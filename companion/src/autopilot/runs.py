@@ -125,24 +125,33 @@ class Run:
         lid = self.lineage_id
         return None if lid is None else self.dir.parent / LINEAGES_DIR / lid
 
-    def area_notes_path(self, area: str) -> Path:
-        """An area specialist's notes (areas.py): `areas/<area>.md` beside the notebook."""
+    def area_notes_path(self, area: str, module: str | None = None) -> Path:
+        """An area specialist's notes (areas.py): `areas/<area>.md` beside the notebook; a
+        module's (modules.py): `areas/<area>/<module>.md`."""
+        if module:
+            return self.notes_path.parent / "areas" / area / f"{module}.md"
         return self.notes_path.parent / "areas" / f"{area}.md"
 
-    def area_notes_read(self, area: str) -> str:
+    def area_notes_read(self, area: str, module: str | None = None) -> str:
         try:
-            return self.area_notes_path(area).read_text(encoding="utf-8")
+            return self.area_notes_path(area, module).read_text(encoding="utf-8")
         except FileNotFoundError:
             return ""
 
-    def area_notes_write(self, area: str, text: str) -> None:
-        """Replace an area's notes (atomically) and record them on the timeline."""
-        path = self.area_notes_path(area)
+    def area_notes_write(self, area: str, text: str, module: str | None = None) -> None:
+        """Replace an area's (or module's) notes (atomically) and record them on the timeline."""
+        path = self.area_notes_path(area, module)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
-        self.timeline.record("area_notes", area=area, text=text)
+        self.timeline.record("area_notes", area=area, text=text,
+                             **({"module": module} if module else {}))
+
+    @property
+    def modules_path(self) -> Path:
+        """The game's modules (modules.py): `modules.json` beside the notebook."""
+        return self.notes_path.parent / "modules.json"
 
     @property
     def notes_path(self) -> Path:

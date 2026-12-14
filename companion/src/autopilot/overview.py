@@ -9,7 +9,8 @@ items and down reasons. Here each module becomes one short line:
   first, at most MODULE_LINES: "<plan> <label> x<count> @x,y: 64% working, ~3.1 of 4.8/s;
   no_ingredients 30% (copper-cable); no_power 2". `<plan>` is the stored plan the module stands
   in (the smallest plan whose machines of that label and name cover the module's box), when
-  one does; the rates are the main product at base crafting speed (no modules or beacons),
+  one does; a module the planner named with `modules` (modules.py, `region_boxes`) whose box
+  holds the group's centre names it first; the rates are the main product at base crafting speed (no modules or beacons),
   now (x the working share) and at full speed.
 - `fine`: the fine modules, one short entry each with their full-speed rate (no percentages, so a
   repeat of an unchanged list is elided: tools.UNCHANGED_KEYS).
@@ -93,11 +94,26 @@ def plan_boxes(records: list[dict]) -> list[dict]:
     return out
 
 
+def region_boxes(modules: list) -> list[dict]:
+    """The planner's named modules (modules.Module) as plan_of entries: matched by box only."""
+    return [{"name": m.name, "area": m.area, "region": True, "keys": set(),
+             "box": (m.x1, m.y1, m.x2, m.y2)} for m in modules]
+
+
 def plan_of(group: dict, plans: list[dict], kind: str) -> str | None:
-    """The smallest stored plan that covers the module's box and holds its machines (with its
-    recipe, for a recipe module)."""
+    """The smallest named module (region_boxes) holding the group's centre, else the smallest
+    stored plan that covers the group's box and holds its machines (with its recipe, for a
+    recipe module)."""
+    cx = (group.get("x1", 0) + group.get("x2", 0)) / 2
+    cy = (group.get("y1", 0) + group.get("y2", 0)) / 2
+    regions = [p for p in plans if p.get("region") and p["box"][0] <= cx <= p["box"][2]
+               and p["box"][1] <= cy <= p["box"][3]]
+    if regions:
+        return min(regions, key=lambda p: p["area"])["name"]
     best = None
     for p in plans:
+        if p.get("region"):
+            continue
         x1, y1, x2, y2 = p["box"]
         if not (group.get("x1", 0) >= x1 - PLAN_MARGIN and group.get("y1", 0) >= y1 - PLAN_MARGIN
                 and group.get("x2", 0) <= x2 + PLAN_MARGIN

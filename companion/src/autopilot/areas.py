@@ -17,6 +17,12 @@ Two ways in:
   the planner's result carries `specialist` (its report, or `yielded`; continue_command waits).
   A research alert counts only while no research is running.
 
+Supply is partitioned by place (modules.py): the planner names parts of the base with `modules`
+(a box each); a supply alert or task inside one starts a session for that module alone, with
+its box in the brief, its own notes (`areas/supply/<module>.md`), the lessons of its place, reads
+defaulting to its box, and its own alert slot and cool-down. Outside every module: the whole-map
+supply specialist, as before.
+
 Settings.specialists names the areas that are on (AUTOPILOT_SPECIALISTS, "all" or a list); none:
 no `specialist` tool, no alerts, the prompt unchanged.
 """
@@ -27,6 +33,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+from autopilot.modules import slot, split, unslot
 
 AREAS = ("power", "research", "defence", "supply")
 
@@ -200,11 +208,22 @@ ALERT_DONE = {
 }
 
 
-def brief_text(area: str, task: str, done_when: str, max_calls: int, notes: str) -> str:
-    parts = [f"Area: {area}", f"Task: {task.strip()}", f"Done when: {done_when.strip()}",
-             f"Your area notes (from your earlier sessions; check them against the game):\n"
-             f"{notes.strip() or '(none yet)'}",
-             f"Call budget: {max_calls} tool calls (a `do` batch is one call)."]
+MODULE_BRIEF = ("Work inside this box: area_status, bottlenecks, supply, trace and scan read it "
+                "when you give no area or position. What lies outside it is another module's or "
+                "the planner's: report what you need from there.")
+
+
+def brief_text(area: str, task: str, done_when: str, max_calls: int, notes: str,
+               module: Any = None) -> str:
+    """A specialist's first message; `module` (modules.Module): a supply module's session."""
+    parts = [f"Area: {area}"]
+    if module is not None:
+        parts += [module.brief(), MODULE_BRIEF]
+    whose = "module" if module is not None else "area"
+    parts += [f"Task: {task.strip()}", f"Done when: {done_when.strip()}",
+              f"Your {whose} notes (from your earlier sessions; check them against the game):\n"
+              f"{notes.strip() or '(none yet)'}",
+              f"Call budget: {max_calls} tool calls (a `do` batch is one call)."]
     return "\n".join(parts)
 
 
@@ -217,8 +236,9 @@ NOTE_REPORT_CHARS = 300
 NEEDS_STATUS = "needs_production"  # quiet's status for an alert triage gave the planner
 
 
-def alert_key(area: str, event: dict) -> tuple:
-    return (area, event.get("event"), event.get("item") or event.get("technology"))
+def alert_key(slot: str, event: dict) -> tuple:
+    """An alert's identity for `quiet`: its slot (the area, or `supply/<module>`), event, item."""
+    return (slot, event.get("event"), event.get("item") or event.get("technology"))
 
 
 # Triage before a supply_short wakes the supply specialist (tools.py `_wake_specialist`): the
@@ -262,13 +282,17 @@ def trace_text(trace: dict) -> str:
 
 @dataclass
 class AreaWatch:
-    """The planner's view of pending alerts: the latest triggering event per area, and when
-    each area's last specialist session ended (wall clock). An alert whose specialist could not
-    fix it (`quiet`) goes to the planner (`for_planner`) instead of waking it again."""
+    """The planner's view of pending alerts: the latest triggering event per slot, and when
+    each slot's last specialist session ended (wall clock). A slot is an area, or a supply
+    module (`supply/<module>`, modules.py): a supply alert goes to the module its position lies
+    in (`modules`: the game's modules, read when events come), so each module has its own
+    pending alert and cool-down. An alert whose specialist could not fix it (`quiet`) goes to
+    the planner (`for_planner`) instead of waking it again."""
     areas: tuple[str, ...]
     cooldown_s: float = 180.0
     clock: Callable[[], float] = time.monotonic
     quiet_s: float = QUIET_S
+    modules: Callable[[], list] | None = None
     pending: dict[str, dict] = field(default_factory=dict)
     last_end: dict[str, float] = field(default_factory=dict)
     woken: int = 0
@@ -277,39 +301,52 @@ class AreaWatch:
     for_planner: dict[tuple, dict] = field(default_factory=dict)
     needs: list[dict] = field(default_factory=list)  # needs_production for the planner
 
+    def _parts(self, area: str, e: dict) -> list[tuple[str, dict]]:
+        if area != "supply" or self.modules is None:
+            return [(area, e)]
+        try:
+            mods = self.modules()
+        except Exception:  # noqa: BLE001 - an unreadable store: the whole map, as before
+            mods = []
+        return [(slot(area, m), part) for m, part in split(mods, e)]
+
     def add(self, events: Any) -> None:
         now = self.clock()
-        for e in (events.get("events") if isinstance(events, dict) else None) or []:
-            area = area_of(e, self.areas)
+        for ev in (events.get("events") if isinstance(events, dict) else None) or []:
+            area = area_of(ev, self.areas)
             if area is None:
                 continue
-            key = alert_key(area, e)
-            q = self.quiet.get(key)
-            if q is not None and now < q[0] and q[1] == NEEDS_STATUS:
-                continue  # the planner was told (needs_production)
-            if q is not None and now < q[0]:
-                self.for_planner[key] = {
-                    "area": area, "alert": _brief_event(e),
-                    "note": f"the {area} specialist reported {q[1].upper()} on this alert "
-                            f"{round((now - (q[0] - self.quiet_s)) / 60)} min ago and is not woken "
-                            f"for it again for {round((q[0] - now) / 60)} min: decide yourself, "
-                            f"or hand it over with `specialist`. Its report: {q[2]}"}
-                continue
-            self.pending[area] = e
+            for s, e in self._parts(area, ev):
+                key = alert_key(s, e)
+                q = self.quiet.get(key)
+                if q is not None and now < q[0] and q[1] == NEEDS_STATUS:
+                    continue  # the planner was told (needs_production)
+                if q is not None and now < q[0]:
+                    module = unslot(s)[1]
+                    who = f"{area} specialist" + (f" of module {module}" if module else "")
+                    self.for_planner[key] = {
+                        "area": area, **({"module": module} if module else {}),
+                        "alert": _brief_event(e),
+                        "note": f"the {who} reported {q[1].upper()} on this alert "
+                                f"{round((now - (q[0] - self.quiet_s)) / 60)} min ago and is not "
+                                f"woken for it again for {round((q[0] - now) / 60)} min: decide "
+                                f"yourself, or hand it over with `specialist`. Its report: {q[2]}"}
+                    continue
+                self.pending[s] = e
 
     def take_for_planner(self) -> list[dict]:
         out = list(self.for_planner.values())
         self.for_planner.clear()
         return out
 
-    def production_needed(self, area: str, event: dict, need: dict) -> None:
+    def production_needed(self, s: str, event: dict, need: dict) -> None:
         """Triage found the alert needs new production: the planner gets `need` once, and the
         alert stays quiet for quiet_s (its specialist is not woken for it)."""
-        self.current.pop(area, None)
+        self.current.pop(s, None)
         self.needs.append(need)
         why = str((need.get("detail") or {}).get("why") or "")
-        self.quiet[alert_key(area, event)] = (self.clock() + self.quiet_s, NEEDS_STATUS,
-                                              why[:NOTE_REPORT_CHARS])
+        self.quiet[alert_key(s, event)] = (self.clock() + self.quiet_s, NEEDS_STATUS,
+                                           why[:NOTE_REPORT_CHARS])
 
     def take_needs(self) -> dict | list[dict] | None:
         """The needs_production news for the planner's result: one {item, verdict, detail}, a
@@ -319,33 +356,39 @@ class AreaWatch:
             return None
         return out[0] if len(out) == 1 else out
 
-    def handed_over(self, area: str) -> None:
-        """The planner called `specialist` for the area: its quiet alerts may wake it again."""
-        for key in [k for k in self.quiet if k[0] == area]:
+    def handed_over(self, s: str) -> None:
+        """The planner called `specialist` for an area (all its slots) or a module (its slot):
+        their quiet alerts may wake it again."""
+        area, module = unslot(s)
+        for key in [k for k in self.quiet
+                    if k[0] == s or (module is None and unslot(k[0])[0] == area)]:
             del self.quiet[key]
 
     def due(self) -> str | None:
-        """The first area with a pending alert past its cool-down, or None."""
+        """The first slot with a pending alert past its cool-down (areas in order, an area's
+        whole-map slot before its modules), or None."""
         now = self.clock()
         for area in self.areas:
-            if area in self.pending and now - self.last_end.get(area, -1e18) >= self.cooldown_s:
-                return area
+            for s in sorted((s for s in self.pending if unslot(s)[0] == area),
+                            key=lambda s: unslot(s)[1] is not None):
+                if now - self.last_end.get(s, -1e18) >= self.cooldown_s:
+                    return s
         return None
 
-    def take(self, area: str) -> dict | None:
-        event = self.pending.pop(area, None)
+    def take(self, s: str) -> dict | None:
+        event = self.pending.pop(s, None)
         if event is not None:
-            self.current[area] = event
+            self.current[s] = event
         return event
 
-    def ended(self, area: str, status: str | None = None, report: str = "") -> None:
+    def ended(self, s: str, status: str | None = None, report: str = "") -> None:
         now = self.clock()
-        self.last_end[area] = now
-        self.pending.pop(area, None)  # what came in while it worked was its to see
-        event = self.current.pop(area, None)
+        self.last_end[s] = now
+        self.pending.pop(s, None)  # what came in while it worked was its to see
+        event = self.current.pop(s, None)
         if event is not None and status in ("blocked", "budget", "unverified"):
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
-            self.quiet[alert_key(area, event)] = (now + self.quiet_s, status, head)
+            self.quiet[alert_key(s, event)] = (now + self.quiet_s, status, head)
 
 
 def _brief_event(e: dict) -> dict:

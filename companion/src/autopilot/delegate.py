@@ -22,8 +22,9 @@ failures [{tool, reason, detail, times? (the same failure in a row)}], game_even
 
 The same object runs area specialists (areas.py): `start(..., area=..., brief=...)` sets `area`
 for that session (the daemon's starter reads it: the specialist's prompt, tools and notes), its
-timeline entries and result carry `area`, and `on_end(area, status, report)` is called when it ends. One session
-at a time either way: there is one character.
+timeline entries and result carry `area`, and `on_end(slot, status, report)` is called when it ends
+(the slot: the area, or `supply/<module>` for a supply module's session, `module`: modules.py).
+One session at a time either way, modules included: there is one character.
 
 And `look` sessions (`start(..., look=True)`): the planner asks a factual question about the
 factory and a short read-only session answers it (role "look": LOOK_TOOLS only, which observe
@@ -40,7 +41,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from autopilot import mistakes
+from autopilot import mistakes, modules as modules_mod
 from autopilot.game import error_result
 
 log = logging.getLogger(__name__)
@@ -205,6 +206,7 @@ class Delegation:
         self.n = 0
         self.area: str | None = None  # the running session's area; None: an executor
         self.look = False  # the running session is a look (read-only, answers a question)
+        self.module: Any = None  # a supply module's session: its modules.Module
         self.on_end: Callable[[str | None, str, str], None] | None = None
         # A specialist's DONE checked against the game (tools.py `_verify`): a disagreement, or None
         self.verify: Callable[[str], Awaitable[str | None]] | None = None
@@ -221,10 +223,12 @@ class Delegation:
 
     async def start(self, task: str, done_when: str, max_calls: int, notes: str | None, *,
                     area: str | None = None, brief: str | None = None,
-                    wait_s: float | None = None, look: bool = False) -> dict:
+                    wait_s: float | None = None, look: bool = False,
+                    module: Any = None) -> dict:
         self.n += 1
         self.area = area
         self.look = look
+        self.module = module if area else None
         self.max_calls, self.calls = max_calls, 0
         self.built, self.failures, self.events, self.recent = [], [], Counter(), []
         self.halt_reason = None
@@ -241,7 +245,7 @@ class Delegation:
             self.timeline.record("delegation", stage="end", n=self.n, status="failed",
                                  error=f"{type(e).__name__}: {e}", **self._kind())
             if self.on_end is not None:
-                self.on_end(area, "failed", "")
+                self.on_end(self.slot, "failed", "")
             return error_result("executor_failed", f"{type(e).__name__}: {e}")
         self._task = asyncio.create_task(self._supervise())
         return await self.wait_more(wait_s)
@@ -256,8 +260,7 @@ class Delegation:
         if timeout > 0:
             await asyncio.wait({task}, timeout=timeout)
         if not task.done():
-            out = {"area": self.area} if self.area else {}
-            return {**out, "status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
+            return {**(self._kind() if self.area else {}), "status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
                     "game_minutes": self._minutes(), "last": self.recent[-3:],
                     "next": f"continue_command keeps waiting for the {self.who}; cancel stops it"}
         self._task = None
@@ -278,12 +281,22 @@ class Delegation:
     def who(self) -> str:
         if self.look:
             return "look"
+        if self.module is not None:
+            return f"{self.area} specialist of module {self.module.name}"
         return f"{self.area} specialist" if self.area else "executor"
 
+    @property
+    def slot(self) -> str | None:
+        """The running session's alert slot (areas.AreaWatch); None: an executor or a look."""
+        if not self.area:
+            return None
+        return modules_mod.slot(self.area, self.module.name if self.module is not None else None)
+
     def _kind(self) -> dict:
-        """The timeline's marks of the running session: its area, or look."""
+        """The timeline's marks of the running session: its area (and module), or look."""
         if self.area:
-            return {"area": self.area}
+            return {"area": self.area,
+                    **({"module": self.module.name} if self.module is not None else {})}
         return {"look": True} if self.look else {}
 
     # ------------------------------------------------------------ the executor's hooks
@@ -383,7 +396,7 @@ class Delegation:
         elif status == "blocked" and info.code != 0 and not report:
             self.failures.append({"tool": "-", "reason": "executor_exit",
                                   "detail": f"the executor exited with code {info.code}"})
-        result = {**({"area": self.area} if self.area else {}),
+        result = {**(self._kind() if self.area else {}),
                   "status": status, "calls": self.calls, "game_minutes": self._minutes(),
                   "report": report or "(no report)", "built": self.built,
                   "failures": self.failures[-FAILURES_KEEP:]}
@@ -409,5 +422,5 @@ class Delegation:
                 with contextlib.suppress(Exception):
                     self.on_lesson(text, f"{self.area or 'executor'} report", first)
         if self.on_end is not None:
-            self.on_end(self.area, watch_status, report or "")
+            self.on_end(self.slot, watch_status, report or "")
         return result
