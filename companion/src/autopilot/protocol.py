@@ -82,6 +82,7 @@ GRID_INSERT, GRID_REMOVE = "grid_insert", "grid_remove"
 ROCKET_SILO, PLATFORM_CREATE = "rocket_silo", "platform_create"
 PLATFORM_SCHEDULE, PLATFORM_REQUESTS = "platform_schedule", "platform_requests"
 LANDING_PAD_REQUESTS, PLATFORM_BUILD = "landing_pad_requests", "platform_build"
+RIDE_ROCKET, DROP_TO_PLANET = "ride_rocket", "drop_to_planet"  # the space_travel tool
 CONFIGURE, SET_RESEARCH = "configure", "set_research"
 PLACE_LINE = "place_line"
 BUILD_PLAN = "build_plan"

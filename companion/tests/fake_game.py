@@ -63,7 +63,7 @@ KINDS = ("walk_to", "ride", "pave", "mine", "craft", "place", "pickup", "insert"
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
          "attack_base", "use_item", "grid_insert", "grid_remove", "rocket_silo",
          "platform_create", "platform_schedule", "platform_requests", "landing_pad_requests",
-         "platform_build", "blueprint_store", "blueprint_remove", "blueprint_list",
+         "platform_build", "ride_rocket", "drop_to_planet", "blueprint_store", "blueprint_remove", "blueprint_list",
          "blueprint_place")
 
 

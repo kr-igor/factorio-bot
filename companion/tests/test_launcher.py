@@ -90,7 +90,7 @@ def test_system_prompt_is_package_data_with_objective():
                  "calc_rates", "calc_research", "where", "plan_transform", "plan_tile",
                  "plan_footprint", "plan_check", "plan_rates", "route", "plan_save",
                  "plan_bill", "plan_list", "plan_show", "plan_delete", "plan_name", "tiled", "power_low", "uncharted", "no_path",
-                 "16 KB", "cap_reached", "checkpoint", "picks up from", "the way items travel",
+                 "space_travel", "cap_reached", "checkpoint", "picks up from", "the way items travel",
                  "electric-mining-drill", "steam-power", "electronics",
                  "automation-science-pack", "scalable", "Pipes go underground",
                  # the map and death (Checkpoint D)

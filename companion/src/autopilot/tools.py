@@ -71,7 +71,7 @@ ACTION_TOOLS = ("do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "
                 "set_train_stop", "set_schedule",
                 "shoot", "attack_base", "use_item", "grid_insert", "grid_remove",
                 "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
-                "landing_pad_requests", "platform_build",
+                "landing_pad_requests", "platform_build", "space_travel",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
 DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "belt_clear", "place",
               "place_line",
@@ -873,7 +873,7 @@ class FactorioServer(MCPServer):
             "platform_schedule": self._platform_schedule,
             "platform_requests": self._platform_requests,
             "landing_pad_requests": self._landing_pad_requests,
-            "platform_build": self._platform_build,
+            "platform_build": self._platform_build, "space_travel": self._space_travel,
             "configure": self._configure, "set_research": self._set_research,
             "research": self._research, "wait": self._wait,
             "entity": self._entity, "data": self._data, "production": self._production, "spm": self._spm,
@@ -2297,6 +2297,25 @@ class FactorioServer(MCPServer):
     async def _platform_build(self, args: dict) -> dict:
         return await self._space_run(protocol.PLATFORM_BUILD,
                                      self._space_check(space_args.build, args))
+
+    async def _space_travel(self, args: dict) -> dict:
+        silo, drop = args.get("silo"), args.get("drop")
+        if drop is not None and not isinstance(drop, bool):
+            raise ArgError("bad_args", f"drop must be true or false, got {drop!r}")
+        if (silo is None) == (not drop):
+            raise ArgError("bad_args", "give silo (a rocket silo's unit_number: ride up) or "
+                           "drop: true (from a hub down to the planet), not both")
+        if drop:
+            if _given(args, "platform"):
+                raise ArgError("bad_args", "platform goes with silo (drop leaves the platform "
+                               "you are in)")
+            return await self._space_run(protocol.DROP_TO_PLANET, {})
+        if not _is_int(silo) or silo < 1:
+            raise ArgError("bad_args", f"silo must be a rocket silo's unit_number, got {silo!r}")
+        game_args: dict[str, Any] = {"unit_number": silo}
+        if _given(args, "platform"):
+            game_args["platform"] = self._space_check(space_args.platform_ref, args["platform"])
+        return await self._space_run(protocol.RIDE_ROCKET, game_args)
 
     async def _take(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -5510,8 +5529,7 @@ ListStart = Annotated[int | None, Field(description="First row (1-based).")]
 ListPrefix = Annotated[str | None, Field(description="Name prefix.")]
 ListNear = Annotated[dict[str, float] | None, Field(description="{x, y, r}.")]
 ListSurface = Annotated[str | None, Field(description="Surface name.")]
-Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
-                                       "Required, not blank.")]
+Why = Annotated[str, Field(description="Why you take this action, in a short sentence.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
 Plan = Annotated[dict[str, Any] | None, Field(
     description="Your plan as build_plan takes it: {\"entities\": [{name, x, y, direction?, "
@@ -5534,8 +5552,8 @@ Since = Annotated[str | None, Field(description="A snapshot id from an earlier c
                                               "same other arguments: only what changed.")]
 Shift = Annotated[int | None, Field(description="Whole tiles (default 0).")]
 Surface = Annotated[str | int | None, Field(
-    description="Another surface of yours, seen in remote view: a surface name, a platform name "
-                "or a platform index (see surfaces). Default: the surface you are on.")]
+    description="Another surface of yours (remote view): its name, or a platform's name or "
+                "index (see surfaces).")]
 
 
 SurfaceAll = Annotated[str | int | None, Field(
@@ -6350,6 +6368,22 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         args = {"platform": platform, "entities": entities, "tiles": tiles, "why": why}
         return dumps(await server.dispatch("platform_build", {k: v for k, v in args.items()
                                                               if v is not None}))
+
+    async def space_travel(
+        why: Why,
+        silo: Annotated[int | None, Field(
+            description="Ride up: the rocket silo's unit_number. Its rocket must be ready "
+                        "(rocket_silos) and you within 3 tiles of its edge.")] = None,
+        platform: Annotated[str | int | None, Field(
+            description="With silo: the platform (name or index) to ride to, one with a hub "
+                        "stopped over this planet; default the only one.")] = None,
+        drop: Annotated[bool | None, Field(
+            description="From a platform's hub: drop to the planet it is stopped over.")] = None,
+    ) -> str:
+        """Ride a rocket up into a space platform's hub, or drop from the hub to the planet below. Ride up (silo): as entering a ready rocket by its silo and launching it to a platform stopped over this planet (needs the first planet-discovery technology); about 35 s of game time, then you sit in the platform's hub with your inventory. In the hub you cannot walk, mine or build by hand: take / insert with the hub (its unit_number in platforms), craft, equip, platform_build ghosts (the hub builds them), platform_schedule to fly the platform, wait; other actions answer in_hub. observe_self shows space {where: hub, platform}. Drop (drop: true): the hub's drop-to-planet button once the platform is stopped over a planet: a cargo pod takes you down (about 20 s) to the planet's cargo landing pad if it has one, else to the ground; you keep only what you carry, so take a starter kit first (drills, furnaces, power, poles, belts, inserters, chests, fuel, plates). There, every tool works on that planet's surface (observe_self.surface); alerts name it. finished: report {surface, position, platform, from (ride), landing_pad? (drop)}. blocked: out_of_reach (walk within 3 tiles of the silo), not_ready (no rocket ready), no_platform (none with a hub stopped over this planet), locked (travel not researched), launch_refused, not_in_hub, travelling (the platform is between stops: wait), not_a_planet, drop_refused, timeout."""
+        args = {"silo": silo, "platform": platform, "drop": drop, "why": why}
+        return dumps(await server.dispatch("space_travel", {k: v for k, v in args.items()
+                                                            if v is not None}))
 
     async def insert_modules(
         module: Annotated[str, Field(description="A module you hold, e.g. speed-module.")],
@@ -7682,7 +7716,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             wire, set_circuit, set_combinator, circuit,
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
-            platform_requests, landing_pad_requests, platform_build,
+            platform_requests, landing_pad_requests, platform_build, space_travel,
             configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, modules, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 

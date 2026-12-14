@@ -19,7 +19,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "ride", "pave", "min
              "insert_modules", "remove_modules", "set_train_stop", "set_schedule", "configure",
              "shoot", "attack_base", "use_item", "grid_insert", "grid_remove", "enemies",
              "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
-             "landing_pad_requests", "platform_build", "rocket_silos", "platforms",
+             "landing_pad_requests", "platform_build", "space_travel", "rocket_silos", "platforms",
              "landing_pad", "surfaces",
              "set_research", "wait", "trains", "rail_line",
              "entity", "data", "production", "spm", "stock", "trace",
@@ -1363,7 +1363,9 @@ VALID = {
     "landing_pad_requests": {"unit_number": 103, "requests": [{"item": "coal", "count": 5}]},
     "platform_build": {"platform": "Alpha", "tiles": [{"x1": 5, "y1": 0, "x2": 7, "y2": 2}],
                        "entities": [{"name": "steel-chest", "x": 1, "y": 1}]},
+    "space_travel": {"silo": 103},
 }
+KIND_OF = {"space_travel": "ride_rocket"}  # a tool whose game kind has another name
 KIND_TOOLS = [t for t in ACTION_TOOLS if t not in ("continue_command", "cancel", "do")]
 
 
@@ -1376,14 +1378,15 @@ async def test_every_action_happy_and_blocked(tools, fake_game, run, name):
     r = await tools.call(name, {**VALID[name], "why": f"happy {name}"})
     assert r["status"] == "finished", r
     assert set(r) >= {"status", "report", "tick"}
-    fake_game.set_outcome(name, "blocked", "no_item", 0, {"detail": "none held"})
+    kind = KIND_OF.get(name, name)
+    fake_game.set_outcome(kind, "blocked", "no_item", 0, {"detail": "none held"})
     r = await tools.call(name, {**VALID[name], "why": f"blocked {name}"})
     assert r["status"] == "blocked" and r["reason"] == "no_item"
     assert r["report"] == {"detail": "none held"}
     calls = _tool_calls(run)
     assert [(c["tool"], c["why"]) for c in calls] == [(name, f"happy {name}"),
                                                       (name, f"blocked {name}")]
-    assert [k for k, _ in fake_game.acts] == [name, name]
+    assert [k for k, _ in fake_game.acts] == [kind, kind]
 
 
 @pytest.mark.parametrize("name", OBSERVATION_TOOLS)

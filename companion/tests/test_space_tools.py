@@ -129,3 +129,43 @@ def test_arg_helpers_reject_unknown_keys():
     with pytest.raises(ValueError):
         space_args.wait_condition("w", {"type": "full", "seconds": 1})
     assert space_args.platform_ref("Alpha") == "Alpha" and space_args.platform_ref(3) == 3
+
+
+# ------------------------------------------------------------------ space_travel
+
+@pytest.mark.parametrize("args", [
+    {"why": "w"},                                        # neither
+    {"silo": 5, "drop": True, "why": "w"},               # both
+    {"silo": 0, "why": "w"},
+    {"silo": "5", "why": "w"},
+    {"drop": "yes", "why": "w"},
+    {"drop": False, "why": "w"},                         # drop false and no silo: nothing
+    {"drop": True, "platform": "A", "why": "w"},          # platform only with silo
+    {"silo": 5, "platform": 0, "why": "w"},
+    {"silo": 5},                                          # no why
+])
+async def test_space_travel_bad_args_never_reach_the_game(tools, fake_game, args):
+    received = len(fake_game.received)
+    r = await tools.call("space_travel", args)
+    assert r.get("status") == "error", r
+    assert len(fake_game.received) == received
+
+
+async def test_space_travel_rides_up_and_drops(tools, fake_game):
+    assert "space_travel" in ACTION_TOOLS
+    listed = {t.name: t for t in await tools.list_tools()}
+    assert set(listed["space_travel"].input_schema["properties"]) == {"silo", "platform", "drop",
+                                                                      "why"}
+    help_ = await tools.call("tool_help", {"name": "space_travel"})
+    assert help_["tier"] == "other" and "in_hub" in help_["description"]
+    fake_game.set_outcome("ride_rocket", "finished", None, ticks=2000)
+    fake_game.set_outcome("drop_to_planet", "finished", None, ticks=1200)
+    r = await tools.call("space_travel", {"silo": 5, "platform": "Alpha", "why": "w"})
+    assert r["status"] == "finished", r
+    r = await tools.call("space_travel", {"silo": 6, "why": "w"})
+    assert r["status"] == "finished", r
+    r = await tools.call("space_travel", {"drop": True, "why": "w"})
+    assert r["status"] == "finished", r
+    assert fake_game.acts[-3:] == [("ride_rocket", {"unit_number": 5, "platform": "Alpha"}),
+                                   ("ride_rocket", {"unit_number": 6}),
+                                   ("drop_to_planet", {})]
