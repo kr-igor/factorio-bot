@@ -4006,9 +4006,8 @@ class FactorioServer(MCPServer):
             store = self._store()
             rec = store.load(name)
             if (rec.get("surface") or modules_mod.HOME) != here:
-                rec = {k: v for k, v in rec.items() if k not in ("name", "surface")}
-                store.save(name, {**rec, **({"surface": here} if here != modules_mod.HOME
-                                            else {})})
+                rec = {k: v for k, v in rec.items() if k != "name"}
+                store.save(name, {**rec, "surface": here})  # (plan_list filters on it too)
 
     async def _build_stored(self, name: Any) -> dict:
         """build_plan {plan_name}: the next chunk of the stored plan (plans.next_chunk) as one

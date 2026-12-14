@@ -448,7 +448,7 @@ async def test_a_plan_built_off_nauvis_keeps_its_surface(tools):
     srv._stamp_surface("smelt", {"surface": "vulcanus"})
     assert store.load("smelt")["surface"] == "vulcanus"
     srv._stamp_surface("smelt", {})
-    assert "surface" not in store.load("smelt")
+    assert store.load("smelt")["surface"] == "nauvis"
 
 
 # ------------------------------------------------------------------ batching and back-off

@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from autopilot.planning.listing import surface_of
+
 OK_PCT = 85
 MODULE_LINES = 10
 OK_ENTRIES = 16
@@ -74,11 +76,11 @@ def kind_of(group: dict, gd: Any) -> str:
 def plan_boxes(records: list[dict], surface: str | None = None) -> list[dict]:
     """Per stored plan: {name, area, keys {(entity name, recipe or None)}, box}; plans with no
     entities are skipped. A plan's box spans its entities' centres. `surface`: only the plans
-    built there (a record's `surface`, stamped when build_plan builds it; none: Nauvis)."""
+    built there (a record's `surface`: saved as "nauvis", stamped again when build_plan builds
+    it elsewhere; none: Nauvis)."""
     out = []
     for rec in records:
-        if surface is not None and isinstance(rec, dict) \
-                and (rec.get("surface") or "nauvis") != surface:
+        if surface is not None and isinstance(rec, dict) and surface_of(rec) != surface:
             continue
         plan = rec.get("plan") if isinstance(rec, dict) else None
         ents = plan.get("entities") if isinstance(plan, dict) else None
