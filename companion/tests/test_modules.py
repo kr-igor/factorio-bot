@@ -449,3 +449,76 @@ async def test_a_plan_built_off_nauvis_keeps_its_surface(tools):
     assert store.load("smelt")["surface"] == "vulcanus"
     srv._stamp_surface("smelt", {})
     assert "surface" not in store.load("smelt")
+
+
+# ------------------------------------------------------------------ batching and back-off
+
+def test_due_slots_of_an_area_batch_and_end_together():
+    now = [1000.0]
+    w = areas.AreaWatch(("supply",), cooldown_s=60, clock=lambda: now[0],
+                        modules=lambda: [IRON, GEARS])
+    a = {"event": "supply_short", "item": "iron-ore", "at": {"x": 5, "y": 5}}
+    b = {"event": "supply_short", "item": "iron-plate", "at": {"x": 110, "y": 5}}
+    w.add({"events": [a, b]})
+    first = w.due()
+    assert w.due_more("supply", first, 3) == [s for s in ("supply/gears", "supply/iron")
+                                              if s != first]
+    other = w.due_more("supply", first, 3)[0]
+    w.take(first), w.take(other)
+    w.batch("supply", [first, other])
+    w.ended("supply", "blocked", "BLOCKED both need new lines")
+    assert not w.current and {first, other} <= set(w.last_end)
+    assert all(k[0] in (first, other) for k in w.quiet) and len(w.quiet) == 2
+    assert w.wake_counts()["wakes_last_hour"] == {first: 1, other: 1}
+
+
+def test_a_key_that_keeps_coming_back_backs_off():
+    now = [0.0]
+    w = areas.AreaWatch(("power",), cooldown_s=180, clock=lambda: now[0])
+    key = areas.alert_key("power", POWER_EV)
+    gaps = []
+    for _ in range(5):
+        w.add({"events": [POWER_EV]})
+        t0 = now[0]
+        while w.due() is None:
+            now[0] += 10
+        gaps.append(now[0] - t0)
+        w.take("power")
+        w.ended("power", "done")
+    assert gaps[0] == 0 and gaps[1] == 180 and gaps[2] == 360 and gaps[3] == 720
+    assert gaps[4] == areas.BACKOFF_MAX_S
+    now[0] += areas.BACKOFF_RESET_S + 1                 # quiet for long: forgotten
+    assert w.backoff(key, now[0]) == 0
+
+
+POWER_EV = {"event": "power_low", "network": 1}
+
+
+def test_the_batched_task_lists_each_alert_with_its_module():
+    a = {"event": "supply_short", "item": "iron-ore"}
+    text = areas.batch_text([(IRON, a, ""), (None, {"event": "machines_down"}, "x" * 5000)])
+    assert text.startswith("2 supply alerts at once")
+    assert "1. Module: iron" in text and "2. Outside every module." in text
+    assert len(text) < 2500
+
+
+async def test_alerts_of_two_modules_wake_one_session(daemon, fake_game, fake_claude, spec):
+    downs = [{"event": "machines_down", "count": 4, "oldest_minutes": 3,
+              "groups": [{"reason": "no_fuel", "name": "stone-furnace", "count": 4,
+                          "example": {"x": x, "y": 5}}]} for x in (5, 110)]
+    fake_game.game_events.extend(downs)
+    fake_claude.set(steps=[
+        {"call": "modules", "args": {"name": "iron", "box": [0, 0, 40, 30]}},
+        {"call": "modules", "args": {"name": "gears", "box": [100, 0, 140, 40]}},
+        {"call": "observe_self"}, {"call": "observe_self"}], result=DONE)
+    fake_claude.set_executor(steps=[{"call": "area_status"}], result="DONE refuelled both")
+    run = await play(daemon, fake_game, spec)
+    launches = fake_claude.launches("specialist:supply")
+    assert len(launches) == 1
+    brief = launches[0]["argv"][launches[0]["argv"].index("-p") + 1]
+    # (the events came with the first call, before module gears was named: the whole map's)
+    assert "2 supply alerts at once" in brief and "Module: iron" in brief \
+        and "Outside every module" in brief
+    [alert] = kinds(run, "specialist_alert")
+    assert sorted(alert["batch"]) == ["supply", "supply/iron"]
+    assert alert["wakes_last_hour"] == {"supply": 1, "supply/iron": 1}

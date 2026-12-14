@@ -3077,15 +3077,55 @@ class FactorioServer(MCPServer):
                     continue
                 if trace is not None:
                     task += areas.trace_text(trace)
+            batch = await self._batch_more(area, slot, module, event, task) \
+                if area == "supply" else None
+            if batch is not None:  # several modules' alerts: one whole-map session for them
+                task, slots = batch
+                w.batch(area, slots)
+                module, module_name = None, None
             self.run_record.timeline.record("specialist_alert", area=area, alert=event,
-                                            **({"module": module_name} if module_name else {}))
+                                            **({"module": module_name} if module_name else {}),
+                                            **({"batch": batch[1]} if batch else {}),
+                                            **w.wake_counts())
             calls = max(self.app_settings.specialist_calls, self.delegation.min_calls)
             calls = min(calls, areas.ALERT_CALLS.get(area, calls))
             left = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S - spent_s - 10
-            return await self._run_specialist(area, task,
-                                              areas.alert_done(area, event), calls,
+            done = areas.BATCH_DONE if batch else areas.alert_done(area, event)
+            return await self._run_specialist(area, task, done, calls,
                                               wait_s=max(0.0, min(left, self.delegation.yield_s)),
                                               module=module)
+
+    async def _batch_more(self, area: str, slot: str, module: Any, event: dict,
+                          task: str) -> tuple[str, list[str]] | None:
+        """Other slots of the area due at once (areas.BATCH_MAX in all): their alerts triaged
+        like the first; (the batched task, its slots), or None when no other is due."""
+        w = self.watch
+        assert w is not None
+        alerts = [(module, event, task[len(areas.alert_text(event)):])]
+        slots = [slot]
+        for s in w.due_more(area, slot, areas.BATCH_MAX - 1):
+            e = w.take(s)
+            if e is None:
+                continue
+            m_name = modules_mod.unslot(s)[1]
+            m = modules_mod.find(self._module_list(), m_name) if m_name else None
+            extra = ""
+            if e.get("event") in areas.TRIAGE_EVENTS:
+                trace = await self._triage_trace(e)
+                need = areas.production_need(trace)
+                if need is not None:
+                    w.production_needed(s, e, need)
+                    self.run_record.timeline.record(
+                        "specialist_triage", area=area, alert=e, needs_production=need,
+                        **({"module": m_name} if m_name else {}))
+                    continue
+                if trace is not None:
+                    extra = areas.trace_text(trace)
+            alerts.append((m, e, extra))
+            slots.append(s)
+        if len(alerts) == 1:
+            return None
+        return areas.batch_text(alerts), slots
 
     async def _triage_trace(self, event: dict) -> dict | None:
         """ap_trace of a supply alert's item, near where the alert says (else the character);

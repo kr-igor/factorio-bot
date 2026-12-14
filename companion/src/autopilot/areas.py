@@ -280,6 +280,30 @@ def trace_text(trace: dict) -> str:
     return f"\nThe game's `trace` of the item (taken just now; start from its verdict): {body}"
 
 
+# Several supply slots due at once (modules' alerts piling up while one session runs at a
+# time): one session takes up to BATCH_MAX of them, its task listing each alert and its module.
+BATCH_MAX = 4
+# An alert key that comes back after its session: its own cool-down doubles each time, from the
+# area's up to BACKOFF_MAX_S; forgotten after BACKOFF_RESET_S without a wake.
+BACKOFF_MAX_S = 900.0
+BACKOFF_RESET_S = 3600.0
+WAKE_WINDOW_S = 3600.0  # wakes per slot counted over this (the timeline's backlog figures)
+BATCH_TRACE_CHARS = 1500  # of each alert's trace in a batched task
+BATCH_DONE = "each alert listed is fixed, or you report why not"
+
+
+def batch_text(alerts: list[tuple[Any, dict, str]]) -> str:
+    """A batched supply session's task: each alert (its module's box first when it has one)."""
+    lines = [f"{len(alerts)} supply alerts at once: fix each, most machines first, and report "
+             "on each. Your reads have no default box: give the module's area."]
+    for i, (module, event, extra) in enumerate(alerts, 1):
+        where = module.brief() + " " if module is not None else "Outside every module. "
+        if len(extra) > BATCH_TRACE_CHARS:
+            extra = extra[:BATCH_TRACE_CHARS] + "..."
+        lines.append(f"{i}. {where}{alert_text(event)}{extra}")
+    return "\n".join(lines)
+
+
 @dataclass
 class AreaWatch:
     """The planner's view of pending alerts: the latest triggering event per slot, and when
@@ -300,6 +324,9 @@ class AreaWatch:
     quiet: dict[tuple, tuple[float, str, str]] = field(default_factory=dict)  # until, status, report
     for_planner: dict[tuple, dict] = field(default_factory=dict)
     needs: list[dict] = field(default_factory=list)  # needs_production for the planner
+    batches: dict[str, list[str]] = field(default_factory=dict)  # run slot: the slots it holds
+    key_wakes: dict[tuple, tuple[int, float]] = field(default_factory=dict)  # key: (n, last end)
+    wakes: dict[str, list[float]] = field(default_factory=dict)  # slot: its wake times
 
     def _parts(self, area: str, e: dict) -> list[tuple[str, dict]]:
         if area != "supply" or self.modules is None:
@@ -364,28 +391,72 @@ class AreaWatch:
                     if k[0] == s or (module is None and unslot(k[0])[0] == area)]:
             del self.quiet[key]
 
+    def backoff(self, key: tuple, now: float) -> float:
+        """The cool-down of an alert key: the area's, doubled for each session it already had
+        (the same key coming back), up to BACKOFF_MAX_S."""
+        n, last = self.key_wakes.get(key, (0, -1e18))
+        if n == 0 or now - last > BACKOFF_RESET_S:
+            return 0.0
+        return min(BACKOFF_MAX_S, self.cooldown_s * 2 ** (n - 1))
+
+    def _ready(self, s: str, now: float) -> bool:
+        if now - self.last_end.get(s, -1e18) < self.cooldown_s:
+            return False
+        key = alert_key(s, self.pending[s])
+        return now - self.key_wakes.get(key, (0, -1e18))[1] >= self.backoff(key, now)
+
     def due(self) -> str | None:
-        """The first slot with a pending alert past its cool-down (areas in order, an area's
-        whole-map slot before its modules), or None."""
+        """The first slot with a pending alert past its cool-down and its key's back-off (areas
+        in order, an area's whole-map slot before its modules), or None."""
         now = self.clock()
         for area in self.areas:
             for s in sorted((s for s in self.pending if unslot(s)[0] == area),
                             key=lambda s: unslot(s)[1] is not None):
-                if now - self.last_end.get(s, -1e18) >= self.cooldown_s:
+                if self._ready(s, now):
                     return s
         return None
+
+    def due_more(self, area: str, besides: str, limit: int) -> list[str]:
+        """Other slots of `area` that are due too (at most `limit`), for one batched session."""
+        now = self.clock()
+        out = [s for s in sorted(self.pending) if s != besides and unslot(s)[0] == area
+               and self._ready(s, now)]
+        return out[:limit]
 
     def take(self, s: str) -> dict | None:
         event = self.pending.pop(s, None)
         if event is not None:
             self.current[s] = event
+            now = self.clock()
+            times = [t for t in self.wakes.get(s, []) if now - t < WAKE_WINDOW_S] + [now]
+            self.wakes[s] = times
         return event
 
+    def wake_counts(self) -> dict:
+        """For the timeline: wakes per slot over the last WAKE_WINDOW_S and the slots pending."""
+        now = self.clock()
+        return {"wakes_last_hour": {s: n for s, n in (
+                    (s, len([t for t in ts if now - t < WAKE_WINDOW_S]))
+                    for s, ts in self.wakes.items()) if n},
+                "pending": sorted(self.pending)}
+
+    def batch(self, run_slot: str, slots: list[str]) -> None:
+        """One session (its slot `run_slot`) works the alerts of `slots`: its end ends them all."""
+        self.batches[run_slot] = list(dict.fromkeys(slots))
+
     def ended(self, s: str, status: str | None = None, report: str = "") -> None:
+        for one in self.batches.pop(s, None) or [s]:
+            self._ended(one, status, report)
+
+    def _ended(self, s: str, status: str | None, report: str) -> None:
         now = self.clock()
         self.last_end[s] = now
         self.pending.pop(s, None)  # what came in while it worked was its to see
         event = self.current.pop(s, None)
+        if event is not None:
+            key = alert_key(s, event)
+            n, last = self.key_wakes.get(key, (0, -1e18))
+            self.key_wakes[key] = (1 if now - last > BACKOFF_RESET_S else n + 1, now)
         if event is not None and status in ("blocked", "budget", "unverified"):
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
             self.quiet[alert_key(s, event)] = (now + self.quiet_s, status, head)
