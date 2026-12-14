@@ -216,8 +216,18 @@
 --     One belt holding items per TICKS_PER_BELT game ticks (a tile walked at the character's
 --     running speed). Nothing goes on the ground or is lost: belt + character sums are equal
 --     before and after (tests). Belts out of reach are only counted.
+-- 28. actions/blueprints.lua (blueprint_store, blueprint_remove): the component library a player
+--     keeps in a blueprint book. Blueprint and blueprint-book items are free spawnables in 2.x
+--     (the shortcut bar hands them out; they hold no items and place nothing), so
+--     `inventory.insert{name = "blueprint-book" | "blueprint", count = 1}` into the character's
+--     main inventory (only when a slot is free) or into the book adds nothing a player could not
+--     have. Then what a player's blueprint editing does: `label`, `set_blueprint_entities`,
+--     `blueprint_description`, `preview_icons` of that blueprint, and `clear()` of a blueprint
+--     the player throws away. No entity, item or tile of the world changes; blueprint_place
+--     places through build_plan_ghosts (item G).
 --  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
---     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
+--     actions/build_plan_ghosts.lua, build_plan's as_ghosts and actions/blueprints.lua's
+--     blueprint_place): the build and deconstruction
 --     orders a player gives with the cursor and the planner, from anywhere the force's map is
 --     charted (remote view: no reach, no item needed; ghosts are orders, robots do the work).
 --     `surface.create_entity{name = "entity-ghost", inner_name, position, direction, force,

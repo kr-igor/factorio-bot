@@ -79,8 +79,9 @@ async def test_save_run_show_list_delete(tools, world_game, run):
                           "check_ok": True, "tick": r["runs"][0]["tick"]}]
 
     r = await tools.call("script_list")
-    assert r["scripts_total"] == 1 and "more" not in r
-    assert r["scripts"][0]["name"] == "row" and r["scripts"][0]["params"] == ["n", "y"]
+    assert r["count"] == 1 and "more" not in r and r["families"] == {"row": 1}
+    assert r["top"][0]["name"] == "row" and r["top"][0]["origin"] == "y"
+    assert r["one_offs"] == 1
 
     r = await tools.call("script_delete", {"name": "row"})
     assert r == {"status": "ok", "name": "row", "deleted": True}
@@ -109,7 +110,7 @@ async def test_trial_code_runs_without_being_stored(tools, world_game, run):
     assert r["status"] == "ok", r
     assert r["trial"] is True and "script" not in r and r["summary"]["entities"] == 2
     assert r["summary"]["bbox"]["y1"] == 4
-    assert (await tools.call("script_list"))["scripts_total"] == 0
+    assert (await tools.call("script_list"))["count"] == 0
     assert _kinds(run, "script_saved") == []
 
 
@@ -175,7 +176,7 @@ async def test_save_as_then_build_plan_builds_it(tools, world_game, run):
     shown = await tools.call("plan_show", {"name": "row-4"})
     assert shown["source"] == src and len(shown["plan"]["entities"]) == 4
     listed = await tools.call("plan_list")
-    assert listed["plans"][0]["name"] == "row-4" and listed["plans"][0]["script"] == "row"
+    assert listed["recent"][0]["name"] == "row-4" and listed["recent"][0]["script"] == "row"
     [saved] = _kinds(run, "plan_saved")
     assert saved["name"] == "row-4" and saved["entities"] == 4
     runs = (await tools.call("script_show", {"name": "row"}))["runs"]
@@ -288,7 +289,7 @@ async def test_save_refuses_what_the_gate_refuses_and_stores_nothing(tools, worl
     assert r["reason"] == "bad_args" and "4096 bytes" in r["detail"]
     r = await tools.call("script_save", {"name": "bad", "code": ROW, "doc": "d" * 301})
     assert r["reason"] == "bad_args" and "doc" in r["detail"]
-    assert (await tools.call("script_list"))["scripts_total"] == 0
+    assert (await tools.call("script_list"))["count"] == 0
     assert _kinds(run, "script_saved") == []
 
 
@@ -422,7 +423,10 @@ async def test_script_list_pages_with_a_total(tools, world_game, run):
     for i in range(25):
         store.save(f"s{i:02d}", ROW, doc="d" * 300)
     r = await tools.call("script_list")
-    assert r["scripts_total"] == 25 and len(r["scripts"]) <= 20 and _size(r) < RESULT_LIMIT
+    assert r["count"] == 25 and r["families"] == {"s": 25} and len(r["top"]) == 10
+    assert "start" in r["more"]
+    r = await tools.call("script_list", {"start": 1})
+    assert r["count"] == 25 and len(r["scripts"]) <= 20 and _size(r) < RESULT_LIMIT
     names = [s["name"] for s in r["scripts"]]
     while "more" in r:
         nxt = int(r["more"].rsplit(" ", 1)[1])
@@ -441,6 +445,9 @@ async def test_plan_list_pages_with_a_total_and_no_cap_on_plans(tools, world_gam
         {"name": "wooden-chest", "x": 0.5, "y": 0.5}]}})
     assert r["status"] == "ok", r                              # past the old cap of 200
     r = await tools.call("plan_list")
+    assert r["count"] == 231 and len(r["recent"]) == 10 and r["recent"][0]["name"] == "zz"
+    assert r["families"] == {"p": 230, "zz": 1} and _size(r) < 1500
+    r = await tools.call("plan_list", {"start": 1})
     assert r["count"] == 231 and len(r["plans"]) <= 50 and r["from"] == 1
     assert _size(r) < RESULT_LIMIT and "start" in r["more"]
     names = [p["name"] for p in r["plans"]]
@@ -509,12 +516,12 @@ async def test_save_says_block_or_one_off(tools, world_game, run):
     r = await tools.call("script_save", {"name": "fixed", "code": FIXED, "kind": "one-off"})
     assert "one_off" not in r and "block" not in r
 
-    listed = {s["name"]: s for s in (await tools.call("script_list"))["scripts"]}
+    listed = {s["name"]: s for s in (await tools.call("script_list", {"start": 1}))["scripts"]}
     assert listed["chests"] == {"name": "chests", "v": 2, "makes": ["iron-plate"],
-                                "in": ["iron-plate@0.5,1.5 7.5/s"],
-                                "out": ["iron-plate@2.5,1.5 7.5/s"], "size": "3x2",
-                                "origin": ["ox", "oy"], "placed": 0,
-                                "params": ["ox", "oy", "n"]}
+                                "io": "in iron-plate@0.5,1.5 7.5/s; out iron-plate@2.5,1.5 7.5/s",
+                                "size": "3x2", "origin": "ox,oy", "placed": 0}
+    shown = await tools.call("script_show", {"name": "chests"})
+    assert shown["signature"]["in"] == ["iron-plate@0.5,1.5 7.5/s"]
     assert listed["fixed"]["kind"] == "one-off" and "one_off" not in listed["fixed"]
     assert "no x origin" in listed["row"]["one_off"]
 
@@ -527,7 +534,7 @@ async def test_save_says_block_or_one_off(tools, world_game, run):
 async def test_save_refuses_a_bad_interface_or_kind(tools, world_game, args, says):
     r = await tools.call("script_save", {"name": "b", "code": BLOCK, **args})
     assert r["status"] == "error" and r["reason"] == "bad_args" and says in r["detail"], r
-    assert (await tools.call("script_list"))["scripts_total"] == 0
+    assert (await tools.call("script_list"))["count"] == 0
 
 
 async def test_save_names_similar_scripts(tools, world_game):
@@ -545,23 +552,23 @@ async def test_building_a_scripts_plan_counts_a_placement(tools, world_game, run
     r = await tools.call("script_run", {"name": "chests", "save_as": "c1", "rates": True})
     assert r["status"] == "ok", r
     await tools.call("script_run", {"name": "chests", "params": {"ox": 10}, "save_as": "c2"})
-    assert (await tools.call("script_list"))["scripts"][0]["placed"] == 0  # saved, not built
+    assert (await tools.call("script_list", {"start": 1}))["scripts"][0]["placed"] == 0  # saved, not built
     g.inventory = {"wooden-chest": 6, "transport-belt": 6}
     for plan in ("c1", "c1", "c2"):                                        # c1 again: no new copy
         r = await tools.call("build_plan", {"plan_name": plan, "why": "copies"})
         assert r["status"] in ("finished", "blocked"), r
     rec = S.ScriptStore(run.scripts_dir).load("chests")
     assert [p["plan"] for p in rec["placed"]] == ["c1", "c2"]
-    assert (await tools.call("script_list"))["scripts"][0]["placed"] == 2
+    assert (await tools.call("script_list", {"start": 1}))["scripts"][0]["placed"] == 2
 
 
 async def test_script_list_probes_scripts_saved_before_probes(tools, world_game, run):
     store = S.ScriptStore(run.scripts_dir)
     store.save("old", FIXED)                                     # no probe on the record
     store.save("old_block", BLOCK, BLOCK_SCHEMA)
-    listed = {s["name"]: s for s in (await tools.call("script_list"))["scripts"]}
+    listed = {s["name"]: s for s in (await tools.call("script_list", {"start": 1}))["scripts"]}
     assert "no origin parameter" in listed["old"]["one_off"]
-    assert listed["old_block"]["origin"] == ["ox", "oy"] and listed["old_block"]["size"] == "3x2"
+    assert listed["old_block"]["origin"] == "ox,oy" and listed["old_block"]["size"] == "3x2"
     assert store.load("old")["probe"]["block"] is False
 
 
@@ -626,3 +633,92 @@ async def test_script_edit_is_all_or_nothing(tools, world_game, run, edits, says
     assert rec["code"] == BLOCK and rec["version"] == 1
     r = await tools.call("script_edit", {"name": "nope", "edits": [{"old": "a", "new": "b"}]})
     assert r["reason"] == "no_such_script"
+
+
+# ------------------------------------------------------------------ the Components blueprint book
+
+async def test_a_saved_block_goes_into_the_book_and_places_from_it(tools, world_game, run):
+    g = world_game
+    iface = {"out": [{"item": "iron-plate", "at": [2.5, 1.5], "rate": 7.5}]}
+    r = await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA, "interface": iface})
+    assert r["book"] == "chests v1", r
+    bp = g.book["chests v1"]
+    assert [(e["x"], e["y"]) for e in bp["entities"]] == [(0.5, 0.5), (1.5, 0.5), (2.5, 0.5)]
+    assert len(bp["lines"]) == 1 and bp["icon"] == "iron-plate"
+    assert "out iron-plate@2.5,1.5 7.5/s" in bp["description"] and "size 3x2" in bp["description"]
+    r = await tools.call("script_edit", {"name": "chests", "edits": [
+        {"old": '"wooden-chest"', "new": '"iron-chest"'}]})
+    assert r["book"] == "chests v2" and set(g.book) == {"chests v1", "chests v2"}
+    # a one-off is not a block: no blueprint
+    r = await tools.call("script_save", {"name": "fixed", "code": FIXED})
+    assert "book" not in r and set(g.book) == {"chests v1", "chests v2"}
+
+    r = await tools.call("place_block", {"name": "chests", "x": 100, "y": 50, "why": "copy"})
+    assert r["status"] == "finished", r
+    assert g.acts[-1] == ("blueprint_place", {"label": "chests v2", "x": 100, "y": 50})
+    ghosts = sorted(e["position"]["x"] for e in g.entities if e["type"] == "entity-ghost")
+    assert ghosts == [100.5, 101.5, 102.5]
+    r = await tools.call("place_block", {"name": "chests", "x": 0, "y": 0, "version": 1,
+                                         "why": "old one"})
+    assert g.acts[-1][1]["label"] == "chests v1"
+    listed = (await tools.call("script_list", {"start": 1}))["scripts"]
+    assert {s["name"]: s["placed"] for s in listed}["chests"] == 2
+
+    r = await tools.call("script_delete", {"name": "chests"})
+    assert sorted(r["book_removed"]) == ["chests v1", "chests v2"] and g.book == {}
+    r = await tools.call("place_block", {"name": "chests", "x": 0, "y": 0, "why": "gone"})
+    assert r["reason"] == "no_such_script"
+
+
+async def test_a_book_that_cannot_be_written_leaves_the_save(tools, world_game, run):
+    world_game.set_outcome("blueprint_store", "blocked", "inventory_full", 0)
+    r = await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA})
+    assert r["status"] == "ok" and "inventory_full" in r["book_error"], r
+    assert "book" not in S.ScriptStore(run.scripts_dir).load("chests")
+
+
+# ------------------------------------------------------------------ lists at scale
+
+async def test_lists_filter_by_prefix_near_and_surface(tools, world_game, run):
+    store = P.PlanStore(run.plans_dir)
+    for i, (x, y) in enumerate([(0, 0), (100, 0), (0, 100)]):
+        store.save(f"smelt-{i}", {"plan": {"entities": []}, "summary": {
+            "bbox": {"x1": x, "y1": y, "x2": x + 4, "y2": y + 6}}, "saved_tick": i})
+    store.save("mall", {"plan": {"entities": []}, "surface": "vulcanus",
+                        "summary": {"bbox": {"x1": 0, "y1": 0, "x2": 2, "y2": 2}}})
+    r = await tools.call("plan_list")
+    assert r["families"] == {"smelt": 3, "mall": 1} and r["recent"][0]["name"] == "smelt-2"
+    r = await tools.call("plan_list", {"prefix": "smelt"})
+    assert [p["name"] for p in r["plans"]] == ["smelt-0", "smelt-1", "smelt-2"]
+    assert r["plans"][1] == {"name": "smelt-1", "size": "4x6", "at": "100,0"}
+    r = await tools.call("plan_list", {"near": {"x": 104, "y": 3, "r": 5}})
+    assert [p["name"] for p in r["plans"]] == ["smelt-1"]
+    r = await tools.call("plan_list", {"surface": "vulcanus"})
+    assert r["plans"] == [{"name": "mall", "size": "2x2", "at": "0,0", "surface": "vulcanus"}]
+    r = await tools.call("plan_list", {"near": {"x": 1}})
+    assert r["reason"] == "bad_args"
+
+    await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                     "params_schema": BLOCK_SCHEMA})
+    await tools.call("place_block", {"name": "chests", "x": 50, "y": 50, "why": "copy"})
+    r = await tools.call("script_list", {"near": {"x": 52, "y": 50, "r": 4}})
+    assert [s["name"] for s in r["scripts"]] == ["chests"]
+    r = await tools.call("script_list", {"near": {"x": 0, "y": 0, "r": 4}})
+    assert r["scripts"] == [] and r["count"] == 0
+    assert S.ScriptStore(run.scripts_dir).load("chests")["surface"] == "nauvis"
+    assert P.PlanStore(run.plans_dir).load("smelt-0").get("surface") is None   # older record
+    r = await tools.call("plan_save", {"name": "new", "plan": {"entities": [
+        {"name": "wooden-chest", "x": 0.5, "y": 0.5}]}})
+    assert P.PlanStore(run.plans_dir).load("new")["surface"] == "nauvis"
+
+
+async def test_a_summary_stays_small_at_a_thousand_plans(tools, world_game, run):
+    store = P.PlanStore(run.plans_dir)
+    for i in range(1000):
+        store.save(f"f{i % 40}-{i}", {"plan": {"entities": []}, "saved_tick": i, "summary": {
+            "bbox": {"x1": i, "y1": 0, "x2": i + 3, "y2": 3}}})
+    r = await tools.call("plan_list")
+    assert r["count"] == 1000 and len(r["families"]) == 20 and r["families_more"] == 20
+    assert _size(r) < 1500, _size(r)

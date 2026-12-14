@@ -597,7 +597,7 @@ def script_copy_checks(first: list[dict], second: list[dict], x0: int, y0: int) 
     listed, saved, run_a, run_b, build_a, build_b, area = (c["result"] for c in by)
     machines = (area.get("machines") or {}).get("assembling-machine-1") or {}
     checks.update({
-        "fresh_map_script_list_empty": listed.get("scripts_total") == 0,
+        "fresh_map_script_list_empty": listed.get("count") == 0,
         "script_saved": saved.get("status") == "ok",
         "runs_ok_with_their_params": all(
             r.get("status") == "ok" and r.get("params") == params[k]
@@ -617,7 +617,7 @@ def script_copy_checks(first: list[dict], second: list[dict], x0: int, y0: int) 
     listed2 = [c.get("result") or {} for c in second if c.get("tool") == "script_list"]
     checks.update({
         "next_session_lists_the_script": bool(listed2)
-        and listed2[0].get("scripts_total") == 1,
+        and listed2[0].get("count") == 1,
         "next_session_same_plan_sha256": bool(again) and again[0].get("status") == "ok"
         and again[0].get("plan_sha256") == run_a.get("plan_sha256"),
     })

@@ -30,7 +30,7 @@ NOTE_ONE_OFF = ("a one-off, not a block: give it origin params (ox, oy) that mov
 _X = re.compile(r"^(o|b|s|a|c|base_?|start_?|origin_?|at_?)?x0?$", re.I)
 _Y = re.compile(r"^(o|b|s|a|c|base_?|start_?|origin_?|at_?)?y0?$", re.I)
 _XY = re.compile(r"^(origin|at|pos|o|base|start)$", re.I)
-_VERSION = re.compile(r"(_v?\d+)$")
+_VERSION = re.compile(r"(?:[_-]v?\d+|\d+)$")
 _SKIP_TOKENS = {"v", "block", "mod", "module", "new", "old", "a", "b", "test"}
 
 
@@ -196,7 +196,7 @@ def shape(gd: Any, plan: dict, origin: tuple[float, float] | None) -> dict:
                     or p["y"] - box["y1"] <= EDGE or box["y2"] - p["y"] <= EDGE)
 
         def rel(p: dict) -> str:
-            return f"{_n(p['x'] - ox)},{_n(p['y'] - oy)}"
+            return f"{fmt_num(p['x'] - ox)},{fmt_num(p['y'] - oy)}"
 
         ins = [rel(ln["from"]) for ln in plan.get("lines") or [] if edge(ln["from"])]
         outs = [rel(ln["to"]) for ln in plan.get("lines") or [] if edge(ln["to"])]
@@ -207,7 +207,7 @@ def shape(gd: Any, plan: dict, origin: tuple[float, float] | None) -> dict:
     return out
 
 
-def _n(v: float) -> str:
+def fmt_num(v: float) -> str:
     v = round(float(v), 2)
     return str(int(v)) if v == int(v) else str(v)
 
@@ -308,8 +308,8 @@ def check_interface(iface: Any) -> dict | None:
 
 
 def _port(p: dict) -> str:
-    s = f"{p['item']}@{_n(p['at'][0])},{_n(p['at'][1])}"
-    return s + (f" {_n(p['rate'])}/s" if p.get("rate") is not None else "")
+    s = f"{p['item']}@{fmt_num(p['at'][0])},{fmt_num(p['at'][1])}"
+    return s + (f" {fmt_num(p['rate'])}/s" if p.get("rate") is not None else "")
 
 
 # --- what script_list shows -------------------------------------------------------------------

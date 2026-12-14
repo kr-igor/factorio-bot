@@ -777,4 +777,8 @@ function build_plan.stop(ctx)
   if ctx.slot.walk then close_walk(ctx, "interrupted", nil) end
 end
 
+-- For actions/blueprints.lua: the same plan parsing, snapping and "already built" check.
+build_plan.parse, build_plan.snap_entry, build_plan.existing = parse, snap_entry, existing
+build_plan.placing_items = placing_items
+
 return build_plan

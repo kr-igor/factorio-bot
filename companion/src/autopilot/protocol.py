@@ -91,6 +91,9 @@ UPGRADE = "upgrade"
 BELT_CLEAR = "belt_clear"
 PLACE_GHOST, DECONSTRUCT_MARK = "place_ghost", "deconstruct_mark"
 CANCEL_MARK, CANCEL_GHOSTS = "cancel_mark", "cancel_ghosts"
+# The Components blueprint book (actions/blueprints.lua): one blueprint per block version.
+BLUEPRINT_STORE, BLUEPRINT_REMOVE = "blueprint_store", "blueprint_remove"
+BLUEPRINT_LIST, BLUEPRINT_PLACE = "blueprint_list", "blueprint_place"
 # Error codes the mod sends; bad_reply is the companion's own (reply was not protocol JSON).
 ERROR_CODES = ("rcon_only", "bad_args", "no_run", "busy", "unknown_command_id", "unknown_kind",
                "not_multiplayer", "save_failed", "dead", "no_character")

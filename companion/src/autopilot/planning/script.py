@@ -1008,7 +1008,10 @@ class ScriptStore:
                "code_sha256": sha256_text(code), "saved_tick": saved_tick,
                "runner_version": runner_version(),
                "version": (int(old.get("version") or 1) + 1) if old else 1,
+               "surface": (old or {}).get("surface") or "nauvis",
                "runs": list(old["runs"]) if old else []}
+        if old and isinstance(old.get("book"), list):  # blueprints of earlier versions
+            rec["book"] = old["book"]
         if old and isinstance(old.get("placed"), list):
             rec["placed"] = old["placed"]
         elif not old:
@@ -1030,7 +1033,7 @@ class ScriptStore:
         return rec
 
     def record_placement(self, name: str, plan_sha256: str, plan_name: str | None = None,
-                         tick: int | None = None) -> bool:
+                         tick: int | None = None, at: list | None = None) -> bool:
         """One more copy of `name` built: a plan of it (by its plan_sha256) that build_plan
         built; the same plan again is not counted twice (a build goes on in chunks). Keeps the
         last PLACED_KEPT. Returns whether it was new; KeyError when there is no such script."""
@@ -1038,7 +1041,7 @@ class ScriptStore:
         placed = rec.get("placed") if isinstance(rec.get("placed"), list) else []
         if any(isinstance(p, dict) and p.get("plan_sha256") == plan_sha256 for p in placed):
             return False
-        entry = {"plan_sha256": plan_sha256, "plan": plan_name, "tick": tick}
+        entry = {"plan_sha256": plan_sha256, "plan": plan_name, "tick": tick, "at": at}
         rec["placed"] = (placed + [{k: v for k, v in entry.items() if v is not None}]
                          )[-PLACED_KEPT:]
         self._write(rec)

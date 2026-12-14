@@ -244,8 +244,8 @@ async def test_plan_save_show_list_delete(tools, world_game, run):
     r = await tools.call("plan_save", {"name": "row", "plan": grid(3, 1)})
     assert r["status"] == "ok" and r["saved"] == "row" and r["replaced"] is False, r
     assert r["summary"]["entities"] == 3 and r["check"]["ok"] is True
-    r = await tools.call("plan_list")
-    assert [p["name"] for p in r["plans"]] == ["row"] and r["plans"][0]["ok"] is True
+    r = await tools.call("plan_list", {"start": 1})
+    assert [p["name"] for p in r["plans"]] == ["row"] and "ok" not in r["plans"][0]
     r = await tools.call("plan_show", {"name": "row"})
     assert r["plan"]["entities"] == grid(3, 1)["entities"] and "more" not in r
     r = await tools.call("plan_show", {"name": "row", "summary_only": True})

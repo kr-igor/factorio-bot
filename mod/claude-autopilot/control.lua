@@ -59,6 +59,7 @@ runner.register("place_ghost", ghost_actions.place_ghost)
 runner.register("deconstruct_mark", ghost_actions.deconstruct_mark)
 runner.register("cancel_mark", ghost_actions.cancel_mark)
 runner.register("cancel_ghosts", ghost_actions.cancel_ghosts)
+for kind, act in pairs(require("scripts.actions.blueprints").actions) do runner.register(kind, act) end
 runner.register("wait", require("scripts.actions.wait"))
 runner.register("mine_area", require("scripts.actions.mine_area"))
 runner.register("pickup_many", require("scripts.actions.pickup_many"))
