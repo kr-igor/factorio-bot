@@ -190,9 +190,14 @@ def first_prompt(objective: str) -> str:
             "check, not a verdict.")
 
 
+# The sentence of the handoff and resume prompts that `oriented` replaces by the state itself.
+READ_AND_OBSERVE = ("Read your notes (notes_read), observe (observe_self), and carry on with the "
+                    "objective.")
+ORIENTED = ("Your notebook and the game's state now are below, read for you (notes_read, "
+            "observe_self, spm, research, area_status): do not read them again; carry on with "
+            "the objective.")
 HANDOFF_PROMPT = ("This is a new session continuing the same run after a planned handoff: the previous "
-                  "session's context was full. Read your notes (notes_read), observe "
-                  "(observe_self), and carry on with the objective. " + NOTES_ARE_A_RECORD)
+                  "session's context was full. " + READ_AND_OBSERVE + " " + NOTES_ARE_A_RECORD)
 HANDOFF_WORD = "HANDOFF"
 HANDOFF_NOTICE = ("Your context is nearly full. Bring your notebook up to date now (notes_write: "
                   "state, components, open problems, next steps), then reply HANDOFF. A fresh "
@@ -201,8 +206,7 @@ HANDOFF_NOTICE = ("Your context is nearly full. Bring your notebook up to date n
 
 
 RESUME_PROMPT = ("You were interrupted and have been restarted; the game may have moved on since "
-                 "your last result. Read your notes (notes_read), observe (observe_self), and "
-                 "carry on with the objective. " + NOTES_ARE_A_RECORD)
+                 "your last result. " + READ_AND_OBSERVE + " " + NOTES_ARE_A_RECORD)
 CAP_NAMES = {"max_wall_s": "wall-time", "max_tool_calls": "tool-call",
              "max_game_ticks": "game-time"}
 
@@ -230,8 +234,15 @@ def resume_prompt(reason: str | None = None, cap: dict | None = None,
         else "The game"
     return (f"Your run stopped at its {what} cap (used {(cap or {}).get('used')} of "
             f"{(cap or {}).get('limit')}); the cap has been raised and you have been restarted. "
-            f"{saved} may have moved on since. Read your notes (notes_read), observe "
-            "(observe_self), and carry on with the objective. " + NOTES_ARE_A_RECORD)
+            f"{saved} may have moved on since. " + READ_AND_OBSERVE + " " + NOTES_ARE_A_RECORD)
+
+
+def oriented(prompt: str, status: str) -> str:
+    """A handoff or resume prompt carrying the state (tools.FactorioServer.orientation) instead
+    of asking for the reads; a prompt without READ_AND_OBSERVE is returned as it is."""
+    if READ_AND_OBSERVE not in prompt or not status.strip():
+        return prompt
+    return prompt.replace(READ_AND_OBSERVE, ORIENTED, 1) + "\n\n" + status.strip() + "\n"
 
 
 # ---- the give-up review (daemon.py): what the companion says when Claude replies "GIVING UP".

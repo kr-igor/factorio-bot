@@ -250,7 +250,11 @@ async def test_resume_reuses_session_and_run_dir(fake_game, fake_claude, dsettin
     assert kinds[0] == "run_resume" and entries[n_entries]["session_id"] == "sess-42"
     assert "tool_call" in kinds and kinds[-1] == "run_end"
     assert entries[-1]["reason"] == "claude_finished" and entries[-1]["session_id"] == "sess-42"
-    assert fake_claude.results()[-1]["results"][0]["notes"] == "plan"
+    # the resume prompt carried the notebook: a read of it says unchanged
+    assert fake_claude.results()[-1]["results"][0]["notes"] == "unchanged since you last saw it"
+    resumed = fake_claude.launches()[-1]["argv"]
+    assert "## notebook" in resumed[resumed.index("-p") + 1]
+    assert "plan" in resumed[resumed.index("-p") + 1]
     assert (run.dir / "transcript.jsonl").read_text().count("\n") > transcript_lines
 
 

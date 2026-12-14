@@ -251,7 +251,8 @@ async def test_yield_and_continue(daemon, fake_game, fake_claude, split):
     assert results[1]["status"] == "error" and results[1]["reason"] == "delegation_running"
     final = [x for x in results[2:] if x.get("status") == "done"]
     assert final and final[0]["report"] == "DONE late"
-    assert results[-1]["reason"] == "no_command"  # the delegation is over: the usual path
+    assert results[-1] == {"status": "ok", "running": False, "detail": results[-1]["detail"]}
+    assert "nothing is running" in results[-1]["detail"]  # the delegation is over: plainly said
 
 
 async def test_take_back_kills_the_executor(daemon, fake_game, fake_claude, split):

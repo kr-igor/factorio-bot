@@ -19,7 +19,8 @@ planner defaults to AUTOPILOT_PLAYER / AUTOPILOT_CLAUDE_MODEL / AUTOPILOT_EFFORT
 same thing; the PLANNER ones win); the executor defaults to the planner's model and effort, which
 is no split: no `delegate` tool, the prompt unchanged. A different executor model, player or
 effort turns the split on. AUTOPILOT_DELEGATE_YIELD_S (wall seconds a `delegate` call waits
-before it yields, default 100) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
+before it yields, default 100), AUTOPILOT_DELEGATE_CONTINUE_S (wall seconds continue_command
+waits for it, default 300, less when an alert comes) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
 report after its call budget is used, default 20).
 Area specialists (areas.py): AUTOPILOT_SPECIALISTS ("all" or a comma list of power, research,
 defence, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
@@ -338,6 +339,7 @@ class Settings:
     executor_model_id: str | None = None
     executor_effort: str | None = None
     delegate_yield_s: float = 100.0
+    delegate_continue_s: float = 300.0  # continue_command's wait for a running sub-session
     delegate_grace_s: float = 20.0
     delegate_min_calls: int = 25  # a planner's lower max_calls is raised to this
     # Area specialists (areas.py): the areas on (none: no `specialist`, no alerts); their model
@@ -537,6 +539,7 @@ class Settings:
             "player": _player(env.get("AUTOPILOT_PLAYER")),
             "model_base_url": env.get("AUTOPILOT_MODEL_BASE_URL") or None,
             "delegate_yield_s": _non_negative(env, "AUTOPILOT_DELEGATE_YIELD_S", 100.0),
+            "delegate_continue_s": _non_negative(env, "AUTOPILOT_DELEGATE_CONTINUE_S", 300.0),
             "delegate_grace_s": _non_negative(env, "AUTOPILOT_DELEGATE_GRACE_S", 20.0),
             "delegate_min_calls": int(_non_negative(env, "AUTOPILOT_DELEGATE_MIN_CALLS", 25)),
             "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
