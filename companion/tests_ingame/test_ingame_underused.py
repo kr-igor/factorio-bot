@@ -39,9 +39,11 @@ def test_idle_groups_raise_machines_underused_and_balanced_ones_do_not(h):
         put(h, "small-electric-pole", x0 + 3, y)
         put(h, "small-electric-pole", x0 + 7, y)
     put(h, "small-electric-pole", x0 + 11, y0 + 3)
-    lua(h, "local s=game.surfaces.nauvis local f=game.forces.player "
-           f"local e=s.create_entity{{name='electric-energy-interface',position={{{x0 + 13},{y0 + 3}}},force=f}} "
-           "e.power_production=1e9/60 e.power_usage=0 e.electric_buffer_size=1e10 e.energy=1e10")
+    # script power (dev_place: the interface is in h.placed, so it is removed afterwards)
+    r = h.rcon("dev_place", {"name": "electric-energy-interface", "positions": [{"x": x0 + 13, "y": y0 + 3}],
+                             "power_production": 1e9 / 60})
+    assert len(r["unit_numbers"]) == 1, r
+    h.placed.extend(r["unit_numbers"])
     for units in rows.values():
         for n in units:
             lua(h, by_unit(n, "e.set_recipe('iron-gear-wheel')"))

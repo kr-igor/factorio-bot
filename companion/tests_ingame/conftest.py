@@ -37,6 +37,9 @@ def harness():
     # goes (dev_teleport, walks). Set-up only (autopilot-devtools).
     r = h.rcon("dev_chart", {"radius": CHART_RADIUS, "follow": FOLLOW_CHUNKS})
     assert r.get("ok") is True, r
+    # The first console command of a game only gets the "achievements will be disabled" warning
+    # and is not run: spend it here, so a test's first /silent-command (set-up via rcon_raw) runs.
+    h.rcon_raw("/silent-command rcon.print('ok')")
     return h
 
 
