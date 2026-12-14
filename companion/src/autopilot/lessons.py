@@ -17,6 +17,12 @@ is read, so older lessons get them too. A session's prompt carries the lessons o
 (the specialist's area, the executor's hands, the planner's design) and the ones with no topic;
 a failed tool call carries the lessons that name the tool or its topic (for_tool), each once a
 session. So a game keeps many lessons while a session reads only the ones it can use.
+
+Scopes: a lesson of yours is about the tools or the game's mechanics, true in every game, so it
+is also kept in the global store (GLOBAL_FILE beside the games' lineage folders: every game of
+this runs directory reads it; trials have their own runs directory). The player's window notes
+stay with their game. A lesson naming a planet or space platforms (PLACES) is read only once that
+place is in play (named in the objective or the notebook); the rest hold everywhere.
 """
 from __future__ import annotations
 
@@ -54,6 +60,20 @@ TOPICS: dict[str, tuple[str, ...]] = {
                   "hand", "pick up", "pickup_many"),
     "logistics": ("chest", "robot", "roboport", "logistic", "buffer", "requester"),
 }
+# places: a lesson naming one holds there only (word stems, as TOPICS)
+PLACES: dict[str, tuple[str, ...]] = {
+    "vulcanus": ("vulcanus", "lava", "tungsten", "foundry", "demolisher", "big-mining-drill",
+                 "calcite", "sulfuric acid geyser"),
+    "fulgora": ("fulgora", "scrap", "lightning", "recycler", "holmium", "electromagnetic"),
+    "gleba": ("gleba", "spoil", "yumako", "jellynut", "agricultural", "biochamber", "pentapod",
+              "nutrient", "bioflux"),
+    "aquilo": ("aquilo", "ammonia", "lithium", "cryogenic", "heating tower", "fluorine",
+               "freez"),
+    "space": ("space platform", "platform", "asteroid", "thruster", "space science",
+              "space-science", "orbit"),
+}
+GLOBAL_FILE = "global-lessons.jsonl"
+
 # the topics each session reads (all others come with a failed call of their tools)
 SESSION_TOPICS: dict[str, frozenset[str]] = {
     "planner": frozenset({"production", "research", "trains", "logistics", "power", "combat"}),
@@ -151,7 +171,14 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
         ev["tick"] = tick
     entry = {"date": date.today().isoformat(), "source": source, "kind": "lesson",
              "text": text, "evidence": ev}
-    return _write(path, entry)
+    out = _write(path, entry)
+    shared = global_path(path)
+    if shared is not None:
+        try:
+            _write(shared, entry)  # true in every game: kept for the next ones too
+        except (LessonError, OSError):
+            pass  # already there, or full
+    return out
 
 
 def _write(path: Path, entry: dict) -> dict:
@@ -199,6 +226,30 @@ def _stem_re(stems) -> re.Pattern:
 
 
 _TOPIC_RES = {t: _stem_re(stems) for t, stems in TOPICS.items()}
+_PLACE_RES = {t: _stem_re(stems) for t, stems in PLACES.items()}
+
+
+def places_of(text: str) -> frozenset[str]:
+    """The places (PLACES) a text names; empty: a lesson that holds everywhere."""
+    low = (text or "").lower()
+    return frozenset(t for t, rx in _PLACE_RES.items() if rx.search(low))
+
+
+def global_path(adjustments_path: Path | None) -> Path | None:
+    """The global store for a game's adjustments file in <runs>/lineages/<id>/; None elsewhere."""
+    if adjustments_path is None:
+        return None
+    lineages = Path(adjustments_path).parent.parent
+    return lineages / GLOBAL_FILE if lineages.name == "lineages" else None
+
+
+def _all(adjustments_path: Path | None) -> list[dict]:
+    """This game's entries, then the global ones it does not have (oldest first in each)."""
+    mine = entries(adjustments_path)
+    seen = {_norm(e["text"]) for e in mine}
+    shared = [dict(e, scope="global") for e in entries(global_path(adjustments_path))
+              if _norm(e["text"]) not in seen]
+    return shared + mine
 
 
 def topics_of(text: str) -> frozenset[str]:
@@ -218,7 +269,7 @@ def for_tool(adjustments_path: Path | None, tool: str, skip: set[str] | None = N
     then the ones of its topic (TOOL_TOPICS); none in `skip` (texts already shown; the shown
     ones are added to it)."""
     skip = skip if skip is not None else set()
-    mine = [e["text"] for e in reversed(entries(adjustments_path))
+    mine = [e["text"] for e in reversed(_all(adjustments_path))
             if not (e.get("source") == "player" and e.get("kind") == "rule")]
     topic = TOOL_TOPICS.get(tool)
     picked = [t for t in mine if names_tool(t, tool)]
@@ -252,37 +303,45 @@ def _newest(lines: list[str]) -> list[str]:
 
 
 def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
-                   session: str | None = None) -> str:
-    """The rules and this game's adjustments for a session's first or resume prompt: each newest
-    kept within PROMPT_MAX_BYTES; nothing for an empty one. `session` (planner, executor or an
-    area): only this game's lessons of its topics (SESSION_TOPICS) and the general ones; the
-    player's rules always."""
+                   session: str | None = None, places: frozenset[str] | None = None) -> str:
+    """The rules and the lessons for a session's first or resume prompt: each newest kept within
+    PROMPT_MAX_BYTES; nothing for an empty one. This game's lessons and the global ones (from
+    earlier games). `session` (planner, executor or an area): only lessons of its topics
+    (SESSION_TOPICS) and the general ones; `places`: only lessons of those places and the ones
+    naming none. The player's rules always."""
     out = ""
     rules = _newest(repo_items(repo_path))
     if rules:
         out += ("\n\nRules and lessons for every game (from the player; re-check if a result "
                 "contradicts one):\n" + "\n".join(rules))
-    mine = entries(adjustments_path)
+    mine = _all(adjustments_path)
     rules = _newest([_entry_line(e) for e in mine
-                     if e.get("source") == "player" and e.get("kind") == "rule"])
+                     if e.get("source") == "player" and e.get("kind") == "rule"
+                     and e.get("scope") != "global"])
     if rules:
         out += ("\n\nRules from the player for this game (as binding as your system prompt's):\n"
                 + "\n".join(rules))
     wanted = SESSION_TOPICS.get(session) if session else None
-    lessons_, other = [], 0
+    kept, other, elsewhere = [], 0, 0
     for e in mine:
         if e.get("source") == "player" and e.get("kind") == "rule":
             continue
+        where = places_of(e["text"])
+        if places is not None and where and not where & places:
+            elsewhere += 1
+            continue
         topics = topics_of(e["text"])
         if wanted is None or e.get("source") == "player" or not topics or topics & wanted:
-            lessons_.append(_entry_line(e))
+            kept.append(_entry_line(e))
         else:
             other += 1
-    adj = _newest(lessons_)
+    adj = _newest(kept)
     if adj:
-        out += ("\n\nThis game's lessons (from the player and from you; re-check if a result "
-                "contradicts one):\n" + "\n".join(adj))
+        out += ("\n\nLessons (this game's and earlier games'; re-check if a result contradicts "
+                "one):\n" + "\n".join(adj))
     if other:
         out += (f"\n({other} more lessons on other topics come with a failed call of the tool "
                 "they concern.)")
+    if elsewhere:
+        out += f"\n({elsewhere} lessons for planets or platforms not in play yet are kept.)"
     return out

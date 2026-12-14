@@ -43,7 +43,7 @@ def test_prompt_shows_the_players_rules_first_and_labelled(tmp_path):
     lessons.append_player(p, "rule", "no coal for power", 6)
     text = lessons.prompt_section(None, p)
     rules_at = text.index("Rules from the player for this game")
-    adj_at = text.index("This game's lessons")
+    adj_at = text.index("\n\nLessons (")
     assert rules_at < adj_at
     head, tail = text[rules_at:adj_at], text[adj_at:]
     assert "as binding as your system prompt's" in head

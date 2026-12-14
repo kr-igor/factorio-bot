@@ -88,9 +88,9 @@ def test_prompts_carry_rules_and_adjustments_trimmed(tmp_path):
         p = _argv_prompt(s, adj, resume)
         assert "Rules and lessons for every game" in p
         assert "rule number 119" in p and "rule number 000" not in p
-        assert "This game's lessons" in p and "\n- belts carry" in p and "evidence" not in p
+        assert "\n\nLessons (" in p and "\n- belts carry" in p and "evidence" not in p
         assert len(p.split("Rules and lessons for every game")[1].split(
-            "This game's lessons")[0].encode()) < lessons.PROMPT_MAX_BYTES + 200
+            "\n\nLessons (")[0].encode()) < lessons.PROMPT_MAX_BYTES + 200
     assert ("You were interrupted" in _argv_prompt(s, adj, True))
 
 
@@ -129,3 +129,24 @@ def test_for_tool_names_the_tool_then_its_topic_once(tmp_path):
     assert lessons.for_tool(p, "build_plan", shown) == ["build_plan refuses lines over 200 belts."]
     assert lessons.for_tool(p, "build_plan", shown) == []
     assert lessons.for_tool(p, "belt_line", shown) == ["A splitter keeps both lanes."]
+
+
+def test_lessons_are_global_and_places_wait_for_their_planet(tmp_path):
+    ev = {"tool": "t", "result_quote": "q"}
+    one = tmp_path / "runs" / "lineages" / "a" / "adjustments.jsonl"
+    two = tmp_path / "runs" / "lineages" / "b" / "adjustments.jsonl"
+    lessons.append(one, "A splitter keeps both lanes.", ev)
+    lessons.append(one, "Foundries on Vulcanus take molten iron.", ev)
+    lessons.append_player(one, "lesson", "the lake is south", 2)
+    shared = lessons.global_path(one)
+    assert shared == tmp_path / "runs" / "lineages" / lessons.GLOBAL_FILE
+    assert [e["text"] for e in lessons.entries(shared)] == [
+        "A splitter keeps both lanes.", "Foundries on Vulcanus take molten iron."]
+    p = lessons.prompt_section(None, two, places=frozenset())
+    assert "splitter" in p and "Vulcanus" not in p and "lake" not in p
+    assert "1 lessons for planets or platforms not in play" in p
+    assert "Vulcanus" in lessons.prompt_section(None, two, places=frozenset({"vulcanus"}))
+    lessons.append(two, "A splitter keeps both lanes.", ev)  # the game's copy: shown once
+    assert lessons.prompt_section(None, two).count("splitter") == 1
+    assert lessons.global_path(tmp_path / "adjustments.jsonl") is None
+    assert lessons.places_of("send the space platform to Vulcanus") == {"space", "vulcanus"}

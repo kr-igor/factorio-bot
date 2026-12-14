@@ -6210,7 +6210,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         evidence: Annotated[dict, Field(
             description="{tool, tick?, result_quote}: the tool whose result showed it, the game "
                         "tick, and a short quote of the result.")]) -> str:
-        """Record a lesson in this game's adjustments (kept per game, read back to you at every
+        """Record a lesson (kept for this game and later ones, read back to you at every
         session start): a fact about how the game or the tools behave, found in play with
         evidence (e.g. "standing on a belt moves the character"). Never a conclusion about a map,
         its resources or an objective: those go stale (state of this game goes in the notebook).

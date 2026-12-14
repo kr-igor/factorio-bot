@@ -118,6 +118,15 @@ CAP_FLAGS = {"max_wall_s": "--max-wall-s", "max_tool_calls": "--max-tool-calls",
              "max_game_ticks": "--max-game-ticks"}
 
 
+
+def _places_in_play(run) -> frozenset[str]:
+    """Planets and platforms the objective or the notebook names (lessons.PLACES)."""
+    try:
+        notes = run.notes_read()
+    except Exception:
+        notes = ""
+    return lessons.places_of(f"{run.objective or ''}\n{notes}")
+
 class ResumeError(Exception):
     pass
 
@@ -751,7 +760,8 @@ class Daemon:
                                         resume_session, resume_text,
                                         lessons.prompt_section(
                                             s.lessons_file or lessons.repo_file(),
-                                            run.adjustments_path, "planner")
+                                            run.adjustments_path, "planner",
+                                            _places_in_play(run))
                                         + mistakes.prompt_section(run.timeline.path),
                                         first_text=first_text)
             a.claude = await launcher.ClaudeProcess.start(
@@ -841,7 +851,8 @@ class Daemon:
             argv = launcher.claude_argv(
                 es, config_path, prompt_path, run.objective, None, None,
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
-                                       run.adjustments_path, d.area or "executor")
+                                       run.adjustments_path, d.area or "executor",
+                                       _places_in_play(run))
                 + mistakes.prompt_section(run.timeline.path), first_text=brief)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent
