@@ -48,7 +48,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, overview, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -133,6 +133,7 @@ def facts_topics() -> dict[str, str]:
 # blocks sent as UNCHANGED when this session's last copy is the same (None: from any tool)
 UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "production_drop": None,
+    "fine": frozenset({"area_status"}),  # the overview's fine modules (overview.py)
     "equipment": frozenset({"observe_self"}),
     "personal_network": frozenset({"observe_self"}),
     "robots": frozenset({"observe_self"}),
@@ -840,11 +841,13 @@ class FactorioServer(MCPServer):
                                          watch.ended(area, status, report) if area else None)
             if settings.specialists:
                 delegation.verify = self._verify
+            if settings.planner_look:
+                self._handlers["look"] = self._look
             delegation.on_lesson = self._report_lesson
         if role == "specialist":
             self._handlers["area_notes"] = self._area_notes
-        if role in ("executor", "specialist"):
-            keep = set(delegate.EXECUTOR_TOOLS) | (
+        if role in ("executor", "specialist", "look"):
+            keep = set(delegate.LOOK_TOOLS) if role == "look" else set(delegate.EXECUTOR_TOOLS) | (
                 set(areas.EXTRA_TOOLS.get(area or "", ())) | {"area_notes"}
                 if role == "specialist" else set())
             for k in [k for k in self._handlers if k not in keep]:
@@ -864,7 +867,8 @@ class FactorioServer(MCPServer):
         tools = []
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
-                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes")
+                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes",
+                                                         "look")
                     or fn.__name__ in delegate.HANDS_TOOLS):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
@@ -2339,6 +2343,12 @@ class FactorioServer(MCPServer):
         return self._ok(await self.game.spm(game_args))
 
     async def _area_status(self, args: dict) -> dict:
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if not corners:
+            return await self._overview(args)
+        if len(corners) < 4:
+            raise ArgError("bad_args", "give all of x1, y1, x2, y2 for an area, or none for "
+                           "the whole factory's overview")
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
         if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
             raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
@@ -2348,6 +2358,26 @@ class FactorioServer(MCPServer):
                            "split it")
         area.update(_surface_arg(args))
         return shaping.brief_area_status(self._ok(await self.game.area_status(area)))
+
+    async def _overview(self, args: dict) -> dict:
+        """area_status with no area (overview.py): the factory's modules, power, research and
+        alerts in a few lines."""
+        surface = _surface_arg(args)
+        reply = self._ok(await self.game.overview(surface))
+        gd, records = None, []
+        if self.run_record is not None:
+            with contextlib.suppress(Exception):  # rates and plan names are extras
+                gd = await self.gamedata()
+            with contextlib.suppress(Exception):
+                store = self._store()
+                records = [store.load(n) for n in store.names()]
+        power = research = None
+        with contextlib.suppress(GameError, RconUnavailable):
+            power = await self.game.power(surface=surface.get("surface"))
+        with contextlib.suppress(GameError, RconUnavailable):
+            research = await self.game.research()
+        return overview.build(reply, gd, overview.plan_boxes(records), power, research,
+                              self.watch)
 
     async def _supply(self, args: dict) -> dict:
         game_args: dict = {}
@@ -2716,6 +2746,30 @@ class FactorioServer(MCPServer):
         calls = max(calls, d.min_calls, self.app_settings.specialist_calls)  # a floor: build jobs
         return await self._run_specialist(area, task, done_when, calls)
 
+    async def _look(self, args: dict) -> dict:
+        """A factual question answered by a short read-only session (delegate.LOOK_TOOLS)."""
+        d = self.delegation
+        assert d is not None
+        if d.busy:
+            raise ArgError("delegation_running", f"the {d.who} is already working: "
+                           "continue_command waits for its report, cancel stops it")
+        q = args.get("question")
+        if not isinstance(q, str) or not q.strip() or len(q) > delegate.MAX_QUESTION_CHARS:
+            raise ArgError("bad_args", f"question must be a string of 1 to "
+                           f"{delegate.MAX_QUESTION_CHARS} characters")
+        calls = args.get("max_calls")
+        if calls is None:
+            calls = delegate.LOOK_DEFAULT_CALLS
+        if not _is_int(calls) or not 1 <= calls <= delegate.LOOK_MAX_CALLS:
+            raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
+                           f"{delegate.LOOK_MAX_CALLS}, got {calls!r}")
+        self.thinking_since, self._thinking_sent = None, None
+        try:
+            return look_result(await d.start(q, "the question is answered", calls, None,
+                                             brief=delegate.look_brief(q, calls), look=True))
+        finally:
+            self.thinking_since = self._clock()
+
     async def _run_specialist(self, area: str, task: str, done_when: str, calls: int,
                               wait_s: float | None = None) -> dict:
         d = self.delegation
@@ -2838,7 +2892,8 @@ class FactorioServer(MCPServer):
 
     async def _continue_command(self, args: dict) -> dict:
         if self.delegation is not None and self.role == "planner" and self.delegation.busy:
-            return await self.delegation.wait_more()
+            out = await self.delegation.wait_more()
+            return look_result(out) if self.delegation.look else out
         batch = self._batch
         if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
             return await self._do_loop(batch, batch["index"], None)
@@ -4541,6 +4596,26 @@ def _lists_in(v: Any, path: str = "", depth: int = 0):
             yield from _lists_in(x, p, depth + 1)
 
 
+def look_result(r: dict) -> dict:
+    """A look's result for the planner: the answer and the calls it took (a look builds
+    nothing); `yielded` and errors as they are. Its status: answered, unknown (UNKNOWN or no
+    report), or budget."""
+    if not isinstance(r, dict) or r.get("status") not in ("done", "blocked", "budget"):
+        return r
+    report = str(r.get("report") or "")
+    head = report.lstrip()[:8].upper()
+    if r["status"] == "budget":
+        status = "budget"
+    elif head.startswith("ANSWER") and r["status"] == "done":
+        status = "answered"
+    else:
+        status = "unknown"
+    out = {"status": status, "calls": r.get("calls"), "answer": report}
+    if r.get("failures") and status != "answered":
+        out["failures"] = r["failures"]
+    return out
+
+
 def _compact_options(name: str, args: dict) -> tuple[bool | None, int | None]:
     """`detail` (a bool) and `limit` (an integer, scan only) of a compact tool's call."""
     detail, limit = args.get("detail"), args.get("limit")
@@ -5729,17 +5804,24 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("trace", args))
 
     async def area_status(
-        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
-        y1: Annotated[float, Field(description="Its top edge.")],
-        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 256 "
-                                               "tiles from x1.")],
-        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
-                                               "tiles from y1.")],
+        x1: Annotated[float | None, Field(description="The area's left edge (map tiles); "
+                                                      "no area: the whole factory.")] = None,
+        y1: Annotated[float | None, Field(description="Its top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Its right edge, at most 256 tiles from "
+                                                      "x1.")] = None,
+        y2: Annotated[float | None, Field(description="Its bottom edge, at most 256 tiles "
+                                                      "from y1.")] = None,
         since: Since = None,
         surface: Surface = None,
     ) -> str:
         """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
-        Use it to find what is starved or stuck instead of opening buildings one by one.
+        With no area: the whole factory in one short read (start here).
+        No area: modules (the ones not fine, worst first): "<plan> <recipe> xN @x,y: 64%
+        working, ~3.1 of 4.8/s; no_ingredients 30% (copper-cable); no_power 2" (machines of
+        one recipe within 10 tiles form a module; <plan> is the stored plan it stands in; the
+        share is over the last 5-10 game minutes, rates at base speed); fine (the rest, with
+        full-speed rates), power, research, alerts.
+        An area: use it to find what is starved or stuck instead of opening buildings one by one.
         machines: {name: {status: count}} (working, no_ingredients, no_fuel, full_output,
         no_power, low_power, ...). problems: machines not working, grouped by name and state (at most 12 machines
         listed; problems_total counts all) {name, status, recipe, lacks (what two crafts need
@@ -6212,6 +6294,20 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("specialist", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def look(
+        question: Annotated[str, Field(description="A factual question about the factory, with "
+                                       "the places, items and unit_numbers it is about.")],
+        max_calls: Annotated[int | None, Field(
+            description="Reads it may make (default 12, at most 30).")] = None,
+    ) -> str:
+        """Ask a cheaper model a factual question about the factory and get its short answer:
+        why a line is starved, what a belt carries, where an item is short. It only reads (no
+        actions, no walking). Result: {status: answered | unknown | budget, calls, answer};
+        yielded: continue_command waits, cancel stops it."""
+        args = {"question": question, "max_calls": max_calls}
+        return dumps(await server.dispatch("look", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
     async def area_notes(
         text: Annotated[str | None, Field(description="All of your area's notes (replaces "
                                           "them), at most 3000 bytes.")] = None,
@@ -6653,7 +6749,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, area_notes,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 

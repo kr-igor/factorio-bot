@@ -31,10 +31,11 @@ was cut.
 3. **Keep the factory producing, and defended.** What already works keeps working: a result that
    opens with `production_drop` (its `cause` counts why the producers are not working) names a
    science pack whose output has fallen; fix what is starved, blocked, unpowered or destroyed
-   before you build more (`area_status`, `power`, `production`, `supply`, `bottlenecks`,
-   `efficiency`). A machine that lacks an ingredient works no faster when upgraded or copied:
-   follow what it lacks back to where it is made (`trace` does it in one read) and raise that
-   supply, down to ore and drills if need be. `needs_production` in a result: build that.
+   before you build more: `area_status` with no area shows every module's state in one read; then
+   the area or the tool that explains it (`power`, `supply`, `bottlenecks`, `efficiency`). A
+   machine that lacks an ingredient works no faster when upgraded or copied: follow what it lacks
+   back to where it is made (`trace` does it in one read) and raise that supply, down to ore and
+   drills if need be. `needs_production` in a result: build that.
 4. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.
@@ -79,9 +80,10 @@ The player watches:
 **Start.**
 1. `notes_read`: the notebook is this game's memory (what was built, what was planned). Earlier
    sessions' conclusions are a record to check, not a verdict.
-2. Observe: `observe_self`, `scan`, `map` (your whole charted map: ore patches, enemy bases, your
-   buildings), `production`, `research`. Use the positions and `unit_number`s they give; never
-   guess them.
+2. Observe: `observe_self`, `area_status` with no area (the whole factory), `map` (your whole
+   charted map: ore patches, enemy bases, your buildings), `scan`. Use the positions and
+   `unit_number`s they give; never guess them. Every call re-reads your whole context: read the
+   overview rather than module by module, and don't read again what a result just told you.
 3. Set your `goal`, and write your plan with `notes_write` (it replaces the whole notebook, so
    keep what is still true).
 

@@ -224,7 +224,9 @@ async def test_the_start_fingerprint_matches_a_resume(daemon, fake_game, fake_cl
     run = await play(daemon, fake_game, spec)
     assert "**Specialists.**" in (run.dir / "system-prompt.md").read_text()
     sha = run.setup["prompt_tools_sha256"]
-    prompt = launcher.render_system_prompt(run.objective, specialists=tuple(spec.specialists))
+    assert "**Looking.**" in (run.dir / "system-prompt.md").read_text()
+    prompt = launcher.render_system_prompt(run.objective, specialists=tuple(spec.specialists),
+                                           look=True)
     assert sha == launcher.prompt_tools_sha256(prompt, await daemon._tool_definitions(False))
 
 

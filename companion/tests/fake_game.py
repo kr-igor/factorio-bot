@@ -1180,6 +1180,15 @@ class FakeGame:
         area = self._area(args, 256)
         return {"area": area, **json.loads(json.dumps(self.area_status_reply)), "tick": self.tick}
 
+    overview_reply: dict = {"groups": {}, "groups_total": 0, "swept": False}
+
+    def _cmd_overview(self, args: dict) -> dict:
+        """ap_overview: `overview_reply` (a test sets it), the mod's shape."""
+        self._require_run()
+        if "surface" in args:
+            self.surface_calls.append(("overview", dict(args)))
+        return {**json.loads(json.dumps(self.overview_reply)), "tick": self.tick}
+
     def _cmd_supply(self, args: dict) -> dict:
         self._require_run()
         self.supply_calls.append(dict(args))

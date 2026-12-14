@@ -236,6 +236,7 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "specialist_context_tokens": int(_non_negative(
                      env, "AUTOPILOT_SPECIALIST_CONTEXT", 90_000)),
                  "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True),
+                 "planner_look": _flag(env, "AUTOPILOT_LOOK", True),
                  "sub_tool_search": _flag(env, "AUTOPILOT_SUB_TOOL_SEARCH", True)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
@@ -363,6 +364,11 @@ class Settings:
     # crafting, fetching, filling): a planner call costs ~16x an executor's (live run 2026-12-13:
     # 40% of the planner's calls were these). AUTOPILOT_PLANNER_LEAN=0 keeps them.
     planner_lean: bool = True
+    # With an executor or specialists, the planner has `look`: a factual question about the
+    # factory answered by a short read-only session on the specialists' model (delegate.py).
+    # Live run 2026-12-13: 60% of the planner's 506 calls were reads, each re-reading ~66k
+    # tokens of Opus context. AUTOPILOT_LOOK=0 turns it off.
+    planner_look: bool = True
 
     def specialist_settings(self, area: str | None = None) -> Settings:
         """These settings for an area specialist's session: the area's own model when one is

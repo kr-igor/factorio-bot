@@ -326,7 +326,7 @@
 --     force's production statistics; ap_area_status, ap_power, ap_pollution, ap_tiles and
 --     ap_finished read the force's buildings (status, recipe, inventories, belt transport
 --     lines, products_finished), electric networks (flow_last_tick, network statistics), chunk
---     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs; it builds
+--     pollution, enemy spawners, tiles (find_tiles_filtered), resources and cliffs (ap_overview reads only the machine sweep's storage); it builds
 --     plain reply tables whose fields share names with world fields, e.g. out.direction), the GUI (gui.lua: the mod's own GUI elements, created
 --     and destroyed; its status lines show panel.lua's storage.panel: Claude's goal (ap_goal),
 --     the current command's kind and why (ap_act's display-only why), the companion's

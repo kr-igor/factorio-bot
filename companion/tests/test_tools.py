@@ -1439,7 +1439,8 @@ async def test_mine_names_and_counts_checked_like_the_other_tools(tools, fake_ga
 
 async def test_scale_observation_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
-    assert set(listed["area_status"].input_schema["required"]) == {"x1", "y1", "x2", "y2"}
+    assert "required" not in listed["area_status"].input_schema  # none: the factory overview
+    assert {"x1", "y1", "x2", "y2"} <= set(listed["area_status"].input_schema["properties"])
     assert set(listed["power"].input_schema["properties"]) == {"unit_number", "since", "surface"}
     assert set(listed["pollution"].input_schema["properties"]) == {"radius"}
     assert listed["finished"].input_schema["required"] == ["recipe"]
@@ -1466,7 +1467,7 @@ async def test_area_status_lists_normalised_and_args_passed(tools, fake_game, ru
     assert _tool_calls(run)[-1]["why"] is None
 
 
-@pytest.mark.parametrize("args", [{}, {"x1": 0, "y1": 0, "x2": 5}, 
+@pytest.mark.parametrize("args", [{"x1": 0, "y1": 0, "x2": 5},
                                   {"x1": 5, "y1": 0, "x2": 5, "y2": 5},
                                   {"x1": 0, "y1": 9, "x2": 5, "y2": 5},
                                   {"x1": 0, "y1": 0, "x2": 257, "y2": 5},
