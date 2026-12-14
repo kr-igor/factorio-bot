@@ -1,6 +1,6 @@
 -- The component library as a player keeps it: a blueprint book labelled "Components" in the
 -- character's main inventory, one blueprint per block version (honesty.lua's audit list, item
--- 28). Blueprint and blueprint-book items are free in 2.x (the shortcut bar gives them; they cost
+-- 30). Blueprint and blueprint-book items are free in 2.x (the shortcut bar gives them; they cost
 -- nothing and hold no items), so taking one adds nothing a player could not have.
 --
 --   blueprint_store {label, origin = {x, y}, entities?, lines?, description?, icon?, append?}
@@ -68,11 +68,11 @@ local function ensure_book(ctx)
   if not inv.can_insert({name = "blueprint-book", count = 1}) then
     return nil, "no free slot in your inventory for the Components blueprint book"
   end
-  inv.insert({name = "blueprint-book", count = 1})  -- audit: 28
+  inv.insert({name = "blueprint-book", count = 1})  -- audit: 30
   for i = 1, #inv do
     local st = inv[i]
     if is_book(st) and (st.label == nil or st.label == "") then
-      st.label = M.BOOK  -- audit: 28
+      st.label = M.BOOK  -- audit: 30
       return st, true
     end
   end
@@ -93,7 +93,7 @@ local function find_print(binv, label)
 end
 
 local function new_print(binv)
-  binv.insert({name = "blueprint", count = 1})  -- audit: 28
+  binv.insert({name = "blueprint", count = 1})  -- audit: 30
   for i = 1, #binv do
     local st = binv[i]
     if is_blueprint(st) and (st.label == nil or st.label == "")
@@ -168,16 +168,16 @@ M.store = instant(function(ctx, args)
   if all[1] ~= nil and (all[1].tags == nil or all[1].tags.ap_x == nil) then
     all[1].tags = {ap_x = all[1].position.x, ap_y = all[1].position.y}
   end
-  bp.set_blueprint_entities(all)  -- audit: 28
-  bp.label = args.label  -- audit: 28
+  bp.set_blueprint_entities(all)  -- audit: 30
+  bp.label = args.label  -- audit: 30
   if args.description ~= nil then
-    pcall(function() bp.blueprint_description = args.description end)  -- audit: 28
+    pcall(function() bp.blueprint_description = args.description end)  -- audit: 30
   end
   if type(args.icon) == "string" then
     local kind = prototypes.item[args.icon] and "item" or (prototypes.fluid[args.icon] and "fluid")
     if kind then
       pcall(function()
-        bp.preview_icons = {{index = 1, signal = {type = kind, name = args.icon}}}  -- audit: 28
+        bp.preview_icons = {{index = 1, signal = {type = kind, name = args.icon}}}  -- audit: 30
       end)
     end
   end
@@ -201,7 +201,7 @@ M.remove = instant(function(ctx, args)
       local l = is_blueprint(st) and st.label or nil
       if l ~= nil and (l == label or (prefix ~= nil and l:sub(1, #prefix) == prefix)) then
         removed[#removed + 1] = l
-        st.clear()  -- audit: 28
+        st.clear()  -- audit: 30
       end
     end
   end

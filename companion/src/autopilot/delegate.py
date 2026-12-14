@@ -11,7 +11,8 @@ its stream is in transcript-executor.jsonl; a `delegation` entry marks the start
 and the end (status, calls, game minutes, the session's usage by model).
 
 The planner's call blocks while the executor works (one character). After Settings.delegate_yield_s
-of wall time it returns `yielded` with progress; `continue_command` keeps waiting, `cancel` stops
+of wall time it returns `yielded` with progress; `continue_command` keeps waiting (up to
+Settings.delegate_continue_s, ended early by an alert for the planner: `woken`), `cancel` stops
 the executor. The planner's own action tools are refused meanwhile. The executor ends when it
 replies (its report starts DONE, BLOCKED or BUDGET), at max_calls (a call past it is refused; it
 has Settings.delegate_grace_s to reply, then it is killed), when its character dies, on cancel,
@@ -36,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -50,7 +52,7 @@ log = logging.getLogger(__name__)
 # `do` batch, `wait` with until included); the planner keeps notes, goal, decide, research,
 # lessons, plans and scripts that are written, and the space and combat strategy tools.
 EXECUTOR_TOOLS = (
-    "do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
+    "do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
     "build_plan", "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service", "equip", "unequip",
     "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules", "wire",
     "set_circuit", "set_combinator", "configure", "wait", "continue_command", "cancel",
@@ -88,6 +90,7 @@ MAX_DONE_CHARS = 500
 MAX_NOTES_CHARS = 800
 DEFAULT_CALLS = 40
 MIN_CALLS = 25  # Settings.delegate_min_calls: a planner's lower max_calls is raised to it
+WAKE_POLL_S = 2.0  # continue_command's wait: how often it checks for an alert for the planner
 MAX_CALLS = 200
 REPORT_CHARS = 2000
 BUILT_KEEP = 200
@@ -184,11 +187,12 @@ class Delegation:
     def __init__(self, *, timeline, game,
                  starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
                  yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS,
-                 executor: bool = True):
+                 executor: bool = True, continue_s: float = 300.0):
         self.timeline = timeline
         self.game = game
         self.starter = starter
         self.yield_s = yield_s
+        self.continue_s = continue_s  # continue_command's wait (wait_more with wake)
         self.grace_s = grace_s
         self.min_calls = min_calls
         self.executor = executor  # the planner has `delegate` (a different executor model)
@@ -250,21 +254,40 @@ class Delegation:
         self._task = asyncio.create_task(self._supervise())
         return await self.wait_more(wait_s)
 
-    async def wait_more(self, wait_s: float | None = None) -> dict:
+    async def wait_more(self, wait_s: float | None = None,
+                        wake: Callable[[], str | None] | None = None) -> dict:
         """Wait for the executor up to yield_s (or wait_s); its result, or `yielded` with
-        progress."""
+        progress. `wake` is asked every WAKE_POLL_S: a reason (an alert for the planner) ends
+        the wait early, as `woken` in the yielded result."""
         task = self._task
         if task is None:
             return error_result("no_delegation", "no delegation is running")
         timeout = self.yield_s if wait_s is None else wait_s
-        if timeout > 0:
-            await asyncio.wait({task}, timeout=timeout)
+        woken = None
+        deadline = time.monotonic() + timeout
+        while timeout > 0 and not task.done():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            await asyncio.wait({task}, timeout=min(left, WAKE_POLL_S) if wake else left)
+            if wake is not None and not task.done():
+                woken = wake()
+                if woken:
+                    break
         if not task.done():
             return {**(self._kind() if self.area else {}), "status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
                     "game_minutes": self._minutes(), "last": self.recent[-3:],
-                    "next": f"continue_command keeps waiting for the {self.who}; cancel stops it"}
+                    **({"woken": woken} if woken else {}),
+                    "next": f"continue_command keeps waiting for the {self.who} (up to "
+                            + (f"{round(self.continue_s / 60)} min" if self.continue_s >= 60
+                               else f"{self.continue_s:g} s")
+                            + ", less if an alert comes); cancel stops it"}
         self._task = None
         return task.result()
+
+    def attack_events(self) -> int:
+        """The attacked / destroyed events the running session's calls met so far."""
+        return self.events["attacked"] + self.events["destroyed"]
 
     async def abort(self, reason: str = "aborted") -> None:
         """Stop the executor (the run is ending, the planner cancelled, a new session starts)."""

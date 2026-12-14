@@ -68,6 +68,7 @@ local function chunk_problem(c, p)
   end
   return nil
 end
+walk.chunk_problem = chunk_problem
 
 -- The last point of the straight line from the character toward `goal` before its first chunk
 -- that is ungenerated or uncharted; nil when there is none.

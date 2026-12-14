@@ -32,7 +32,7 @@ LINEAR = re.compile(r"belt|pipe|pole|splitter|wall|gate|rail|wire")
 # (yielded / continued: the steps of a command continued past its cap; goal_off_belt: a walk's
 # goal moved off a belt; nothing to act on once the command has ended)
 TRIVIAL_EVENTS = ("started", "finished", "path_found", "plan_walk", "yielded", "continued",
-                  "goal_off_belt")
+                  "goal_off_belt", "via_car", "boarded", "left_vehicle", "train_sent")
 
 
 def _dumps(v: Any) -> str:

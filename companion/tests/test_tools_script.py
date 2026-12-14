@@ -125,7 +125,7 @@ async def test_trial_code_runs_without_being_stored(tools, world_game, run):
     ({"name": "row", "check": "yes"}, "check must be true or false"),
     ({"name": "row", "tiled": {"dx": 0, "dy": 0}}, "can't both be 0"),
     ({"name": "row", "tiled": {"dx": 3}, "check": False}, "leave out check false"),
-    ({"name": "row", "save_as": "Bad"}, "save_as"),
+    ({"name": "row", "save_as": "B d"}, "save_as"),
     ({"name": "row", "show_plan": 1}, "show_plan must be"),
 ])
 async def test_run_bad_args(tools, world_game, args, says):

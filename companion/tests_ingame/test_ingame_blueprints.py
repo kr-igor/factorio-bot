@@ -1,5 +1,5 @@
 """The Components blueprint book against the real game (2.1.25), server-only: blueprint_store,
-blueprint_list, blueprint_remove and blueprint_place (actions/blueprints.lua, honesty item 28
+blueprint_list, blueprint_remove and blueprint_place (actions/blueprints.lua, honesty item 30
 and G). A block stored relative to its origin comes back as ghosts at a new origin, exactly
 moved; the robots build them (dev_roboport, as test_ingame_construction)."""
 import pytest

@@ -141,8 +141,8 @@ tool.
   `surfaces`, `circuit`, `belt_line`), the planning tools and the notebook. Each result carries the `tick` it
   was taken at. Many reads take a `surface` to read or order on another surface in remote view
   (`surfaces` lists them); alerts and `under_attack` name their `surface`.
-- **Game time, until the action ends:** `walk_to`, `mine`, `mine_area`, `pickup`, `pickup_many`, `upgrade`,
-  `service`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`.
+- **Game time, until the action ends:** `walk_to`, `ride`, `mine`, `mine_area`, `pickup`, `pickup_many`, `upgrade`,
+  `service`, `pave`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`.
 - **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
   `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`, `wire`,
   `set_circuit`, `set_combinator`, `set_train_stop`, `set_schedule`, `rocket_silo`,
@@ -174,8 +174,8 @@ tool.
 - Hand mining (`mine`: trees, rocks, ore): about 2.7 tiles to the target's edge.
 - `walk_to` stops within about 1 tile of the point you give. Aim at an ore tile itself, or at a
   point about 1 tile beside a tree or rock (they block walking).
-- `walk_to`, `mine_area`, `pickup_many`, `service`, `place_line` and `build_plan` are the only
-  tools that move you.
+- Only `walk_to`, `ride`, `mine_area`, `pickup_many`, `service`, `pave`, `place_line` and
+  `build_plan` move you.
 - At the start your map shows about 224 tiles each way around spawn; as you walk, about 64 tiles
   around you are revealed. Beyond that is unknown land (`uncharted_chunks` in `scan`, `map` and
   `pollution`), not empty land; the planning tools don't check or route across it. `walk_to` into
@@ -282,6 +282,10 @@ armor and keep its grid full of four kinds of equipment: protection (energy shie
 personal laser defence), speed (exoskeletons, +30% each), power (portable solar, batteries, later
 a reactor) enough for the rest, and a personal roboport with construction robots in inventory.
 Upgrade it as better armor and equipment are researched.
+
+**Move faster:** `pave` the routes you walk often (between bus, smelting, science and where you
+build) with stone brick, later concrete (+30% / +40%). Keep a fuelled car where you work:
+`walk_to` takes it on trips of 100+ tiles. `ride` trains between stations.
 
 **From design to building:**
 1. **Count:** `calc_rates` before you build: machines, belts, inserters, drills, plates, power and

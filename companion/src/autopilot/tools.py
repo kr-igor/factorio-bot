@@ -33,6 +33,7 @@ import asyncio
 from pathlib import Path
 import contextlib
 import copy
+import hashlib
 import inspect
 import json
 import logging
@@ -62,7 +63,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
+ACTION_TOOLS = ("do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service",
                 "equip", "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
@@ -138,6 +139,7 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "personal_network": frozenset({"observe_self"}),
     "robots": frozenset({"observe_self"}),
     "notes": frozenset({"notes_read"}),   # the notebook as this session last read it
+    "available": frozenset({"research"}),  # the technologies that can be researched now
 }
 UNCHANGED = "unchanged since you last saw it"
 DECIDE_OPTIONS_MAX = 8
@@ -162,6 +164,11 @@ MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 
 PLAN_SHOW_BYTES = 4000  # plan_show: entities per page
 SCRIPT_SHOW_BYTES = 5000  # script_show: code per page
 NOTES_PAGE = 8000  # notes_read: characters per page
+NOTES_HEADINGS = 12  # notes_write: the section headings its result lists
+# A fresh planner session's first message (orientation): these reads, bounded
+ORIENT_TOOLS = ("notes_read", "observe_self", "spm", "research", "area_status")
+ORIENT_NOTES_CHARS = 6000
+ORIENT_PART_BYTES = 2400
 FINISHED_LISTED = 20  # finished: machines listed (machines_total counts all)
 RESULT_BYTES = 8000  # a planning result's JSON is kept under this
 ROTATIONS_DEG = (0, 90, 180, 270)
@@ -227,6 +234,7 @@ CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_UPGRADE_SIDE = 64  # upgrade: the area, tiles per side (the mod's cap)
+MAX_PAVE_SIDE = 64  # pave: the area, tiles per side (the mod's cap)
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
 MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
@@ -339,9 +347,13 @@ NUMERIC_KEYS = frozenset(("x", "y", "x1", "y1", "x2", "y2", "radius", "limit", "
 _NUMBER_TEXT_RE = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
 
-def _lenient(args: dict, allowed: set | frozenset | None) -> dict:
+def _lenient(args: dict, allowed: set | frozenset | None,
+             structured: frozenset | None = None) -> dict:
     """Forgive the slips the models make most (live runs 2026-12-13: ~300 failed calls): `why`
-    given to a tool that has none is dropped, and a number sent as text is the number."""
+    given to a tool that has none is dropped, and a number sent as text is the number. A list or
+    object sent as JSON text to a parameter that takes one (`structured`: a second-tier tool's
+    schema is not listed, and the model then writes its lists as text; live runs 2026-12-14:
+    platform_build 10 refusals) is that list or object."""
     out = dict(args)
     if allowed is not None and "why" in out and "why" not in allowed:
         del out["why"]
@@ -350,7 +362,29 @@ def _lenient(args: dict, allowed: set | frozenset | None) -> dict:
         if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
             f = float(v)
             out[k] = int(f) if f.is_integer() and "." not in v else f
+    for k in (structured or frozenset()) & out.keys():
+        v = out[k]
+        if isinstance(v, str) and v.lstrip()[:1] in ("[", "{"):
+            try:
+                parsed = json.loads(v)
+            except ValueError:
+                continue
+            if isinstance(parsed, (list, dict)):
+                out[k] = parsed
     return out
+
+
+def _structured_params(schema: dict) -> frozenset:
+    """The parameters whose schema takes a list or an object and never a string."""
+    out = set()
+    for k, p in (schema.get("properties") or {}).items():
+        if not isinstance(p, dict):
+            continue
+        types = {x.get("type") for x in p.get("anyOf") or [] if isinstance(x, dict)}
+        types.add(p.get("type"))
+        if types & {"array", "object"} and "string" not in types:
+            out.add(k)
+    return frozenset(out)
 
 
 def _target_args(args: dict, example: str) -> dict[str, Any]:
@@ -782,7 +816,9 @@ class FactorioServer(MCPServer):
         self._thinking_sent: int | None = None
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
-            "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
+            "walk_to": self._walk_to, "ride": self._ride, "pave": self._pave,
+            "mine": self._mine,
+            "mine_area": self._mine_area,
             "pickup_many": self._pickup_many, "upgrade": self._upgrade, "craft": self._craft,
             "craft_cancel": self._craft_cancel,
             "place": self._place, "place_line": self._place_line,
@@ -907,6 +943,7 @@ class FactorioServer(MCPServer):
         # two tiers (tiers.py): the full text stays here for tool_help and for usage in errors
         self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
         self._full = {t.name: (t.description, t.parameters) for t in tools}
+        self._structured = {t.name: _structured_params(t.parameters) for t in tools}
         for t in tools:
             t.description, t.parameters = tiers.listed(t.name, *self._full[t.name])
         super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
@@ -935,7 +972,8 @@ class FactorioServer(MCPServer):
         t0 = time.monotonic()
         call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
-        args = _lenient(arguments, self._allowed.get(name)) if isinstance(arguments, dict) else {}
+        args = _lenient(arguments, self._allowed.get(name), self._structured.get(name)) \
+            if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
         try:
             if self.gate is not None:
@@ -997,8 +1035,12 @@ class FactorioServer(MCPServer):
             result = self.guard.cap_result()
         except ArgError as e:
             result = error_result(e.reason, e.detail)
-            if e.reason == "bad_args" and name in self._full and tiers.tier_of(name) == "other":
-                result["usage"] = self._usage(name)
+            if e.reason == "bad_args" and name in self._full:
+                if tiers.tier_of(name) == "other":
+                    result["usage"] = self._usage(name)
+                example = tiers.example(name, self._full[name][1])
+                if example:  # a correct call's arguments (tiers.EXAMPLES, else from the schema)
+                    result["example"] = example
         except GameError as e:
             result = error_result(e.code, e.detail)
         except RconUnavailable as e:
@@ -1270,8 +1312,44 @@ class FactorioServer(MCPServer):
         game_args: dict[str, Any] = {"x": x, "y": y}
         if _is_number(args.get("tolerance")):
             game_args["tolerance"] = args["tolerance"]
+        if _given(args, "car"):
+            if not isinstance(args["car"], bool):
+                raise ArgError("bad_args", f"car must be true or false, got {args['car']!r}")
+            game_args["car"] = args["car"]
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.WALK_TO, game_args, **self._wait_kwargs())))
+
+    async def _pave(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if abs(area["x2"] - area["x1"]) > MAX_PAVE_SIDE or \
+                abs(area["y2"] - area["y1"]) > MAX_PAVE_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_PAVE_SIDE} tiles per side: "
+                           "split it")
+        item = args.get("item")
+        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+            raise ArgError("bad_args", "item must be a floor item: stone-brick, concrete, "
+                           f"refined-concrete, hazard-concrete, got {item!r}")
+        result = self._action_result(await self.game.run_command(
+            protocol.PAVE, {**area, "item": item}, **self._wait_kwargs()))
+        return shaping.drop_trivial_events(result)
+
+    async def _ride(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "station"):
+            station = args["station"]
+            if not isinstance(station, str) or not 1 <= len(station) <= 200:
+                raise ArgError("bad_args", "station must be a train stop's name")
+            if _given(args, "x") or _given(args, "y"):
+                raise ArgError("bad_args", "give station or x, y, not both")
+            game_args["station"] = station
+        else:
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        if _given(args, "vehicle"):
+            if not _is_int(args["vehicle"]) or args["vehicle"] < 1:
+                raise ArgError("bad_args", "vehicle must be a unit_number")
+            game_args["vehicle"] = args["vehicle"]
+        return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.RIDE, game_args, **self._wait_kwargs())))
 
     async def _mine(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. iron-ore")
@@ -2703,6 +2781,17 @@ class FactorioServer(MCPServer):
             raise ArgError("no_command", "no command has been started in this run")
         return self.game.current_command_id
 
+    def _planner_wake(self, attacks0: int) -> str | None:
+        """Why continue_command stops waiting for a sub-session early: an alert its specialist
+        could not fix (area_alerts, in this result), or attacks since the wait began."""
+        if self.watch is not None and self.watch.for_planner:
+            return "an alert for you: see area_alerts"
+        d = self.delegation
+        n = d.attack_events() - attacks0 if d is not None else 0
+        if n > 0:
+            return f"attacks: {n} attacked / destroyed events since you began waiting"
+        return None
+
     async def _delegate(self, args: dict) -> dict:
         d = self.delegation
         assert d is not None
@@ -3007,12 +3096,17 @@ class FactorioServer(MCPServer):
                 "bytes": size}
 
     async def _continue_command(self, args: dict) -> dict:
-        if self.delegation is not None and self.role == "planner" and self.delegation.busy:
-            out = await self.delegation.wait_more()
-            return look_result(out) if self.delegation.look else out
+        d = self.delegation
+        if d is not None and self.role == "planner" and d.busy:
+            attacks0 = d.attack_events()
+            out = await d.wait_more(d.continue_s, wake=lambda: self._planner_wake(attacks0))
+            return look_result(out) if d.look else out
         batch = self._batch
         if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
             return await self._do_loop(batch, batch["index"], None)
+        if self.game.current_command_id is None:  # live runs: a poll with nothing to wait for
+            return {"status": "ok", "running": False, "detail": "nothing is running: no "
+                    "command of yours and no delegated session to wait for"}
         command_id = self._current_command()
         result = self._action_result(await self.game.continue_command(
             command_id, **self._wait_kwargs()))
@@ -3130,7 +3224,7 @@ class FactorioServer(MCPServer):
             why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
             sargs["why"] = why
         try:
-            sargs = _lenient(sargs, self._allowed.get(tool))
+            sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool))
             unknown = sorted(set(sargs) - self._allowed[tool])
             if unknown:
                 raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
@@ -4763,6 +4857,54 @@ class FactorioServer(MCPServer):
             _lists(rep, "placed", "skipped", "failed")
         return shaping.drop_trivial_events(res)
 
+    async def orientation(self) -> str:
+        """What a fresh planner session reads first (live runs 2026-12-14: notes_read,
+        observe_self, spm, research and area_status took the first ~4 calls after each handoff),
+        read here by the same handlers and shaped as their results are, for the session's first
+        message: the notebook as text, the rest as compact JSON, each part bounded
+        (ORIENT_NOTES_CHARS, ORIENT_PART_BYTES). What it carried counts as seen
+        (_elide_unchanged): reading it again says unchanged. A part that fails says why."""
+        parts = []
+        for name in ORIENT_TOOLS:
+            if name not in self._allowed:
+                continue
+            try:
+                r = await self._handlers[name]({})
+                if name in shaping.SNAPSHOT_TOOLS:
+                    r = self._snapshots.apply(name, {}, r)
+                r = compact.apply(name, r)
+            except ArgError as e:
+                r = error_result(e.reason, e.detail)
+            except GameError as e:
+                r = error_result(e.code, e.detail)
+            except RconUnavailable as e:
+                r = error_result("game_unreachable", str(e))
+            if name == "notes_read" and r.get("status") == "ok":
+                parts.append(self._orient_notes(r))
+                continue
+            if r.get("status") == "ok":
+                self._elide_unchanged(name, r)  # nothing seen yet: this marks it seen
+                r = {k: v for k, v in r.items() if k != "status"}
+            label = "area_status (the whole factory)" if name == "area_status" else name
+            parts.append(f"## {label}\n{dumps(_trim(r, ORIENT_PART_BYTES))}")
+        return "\n\n".join(parts)
+
+    def _orient_notes(self, r: dict) -> str:
+        notes = r.get("notes") or ""
+        head = f"## notebook (notes_read){' - goal line: ' + r['goal'] if r.get('goal') else ''}"
+        total = r.get("notes_chars", len(notes))
+        if len(notes) > ORIENT_NOTES_CHARS or total > len(notes):
+            shown = notes[:ORIENT_NOTES_CHARS]
+            return (f"{head}\n{shown}\n[characters {len(shown)} to {total} not shown: "
+                    f"notes_read with from_char {len(shown)}]")
+        self._seen_notes(notes)
+        return f"{head}\n{notes if notes.strip() else '(empty)'}"
+
+    def _seen_notes(self, notes: str) -> None:
+        """This session has the notebook as `notes` (it wrote it, or the session's first message
+        carried it): a notes_read of the same first page says UNCHANGED (_elide_unchanged)."""
+        self.__dict__.setdefault("_last_blocks", {})["notes"] = notes[:NOTES_PAGE]
+
     async def _notes_read(self, args: dict) -> dict:
         notes = self.run_record.notes_read()
         start = self._whole(args, "from_char", 0, max(0, len(notes)), 0) if \
@@ -4825,7 +4967,14 @@ class FactorioServer(MCPServer):
                            "problems and next steps: keep them, and drop only what is no longer "
                            "true. If you really mean to replace it, pass replace: true.")
         self.run_record.notes_write(text)
-        out = {"status": "ok", "chars": len(text), "bytes": size}
+        stored = self.run_record.notes_read()
+        out: dict[str, Any] = {"status": "ok", "chars": len(stored), "bytes": size,
+                               "sha1": hashlib.sha1(stored.encode("utf-8")).hexdigest()[:10]}
+        headings = [ln.strip()[:60] for ln in stored.splitlines() if ln.startswith("#")]
+        if headings:
+            out["headings"] = headings[:NOTES_HEADINGS]
+        out["stored"] = "exactly the text you wrote: no need to read it back"
+        self._seen_notes(stored)
         if size > NOTES_WARN_BYTES:
             out["warning"] = (f"the notebook is {size} bytes; it is read in every session, so "
                               f"keep it under {NOTES_WARN_BYTES}: summarise, drop history")
@@ -5168,7 +5317,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             args["y"] = y
         return dumps(await server.dispatch("scan", args))
 
-    async def walk_to(x: Coord, y: Coord, why: Why) -> str:
+    async def walk_to(x: Coord, y: Coord, why: Why, car: Annotated[bool | None, Field(
+            description="false: always walk (else 100+ tiles ride a fuelled car within 24 "
+                        "tiles: report.via).")] = None) -> str:
         """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
         tile of it. Game time passes while you walk. finished: report.position,
         distance_walked. blocked: goal_uncharted (the point is in ungenerated or uncharted land;
@@ -5177,7 +5328,45 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         (something is in the way: walk around it in shorter legs). Paths go only through land
         your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
         walk to the edge of what your map shows and go on from there."""
-        return dumps(await server.dispatch("walk_to", {"x": x, "y": y, "why": why}))
+        args = {"x": x, "y": y, "why": why, "car": car}
+        return dumps(await server.dispatch("walk_to", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
+    async def pave(
+        item: Annotated[str, Field(description="stone-brick (walking +30%), concrete (+40%), "
+                                               "refined-concrete (+50%) or a hazard kind.")],
+        x1: Coord, y1: Coord, x2: Coord, y2: Coord, why: Why,
+    ) -> str:
+        """Lay floor tiles on a line or area (at most 64 x 64 tiles): paved ground speeds walking.
+        As a player with the item in hand: one tile per game tick within build reach, walking
+        along the rows; one item per tile. Tiles already as fast (same or better floor) and water
+        are skipped; a floor replaced comes back to your inventory. A line: x1 = x2 or y1 = y2.
+        finished: report.laid, skipped {paved, water, blocked}. blocked no_item: you ran out,
+        report.short_of = tiles left unpaved."""
+        args = {"item": item, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why}
+        return dumps(await server.dispatch("pave", args))
+
+    async def ride(
+        why: Why,
+        x: Annotated[float | None, Field(description="Drive a car here (with y).")] = None,
+        y: Annotated[float | None, Field(description="With x.")] = None,
+        station: Annotated[str | None, Field(
+            description="Take a train to the train stop of this name.")] = None,
+        vehicle: Annotated[int | None, Field(
+            description="The car's or carriage's unit_number (default: the nearest within 32 "
+                        "tiles).")] = None,
+    ) -> str:
+        """Ride a car to (x, y), or a train to a stop by name: faster than walking on long trips.
+        You walk to the vehicle (yours, within 32 tiles), get in, travel, get out; the car stays
+        parked near the goal and you walk the last tiles. A car needs fuel (insert coal) and
+        drives around obstacles on a path the game finds. A train gets a temporary stop and goes
+        on with its own schedule after you leave; a manual train stays at the stop. finished:
+        report.position, vehicle, driven / travelled tiles. blocked (nothing changed):
+        no_vehicle, no_fuel, occupied, no_path, unknown_station; on the way: stuck (the car;
+        you get out), stalled (the train stood still; its schedule restored)."""
+        args = {"x": x, "y": y, "station": station, "vehicle": vehicle, "why": why}
+        return dumps(await server.dispatch("ride", {k: v for k, v in args.items()
+                                                    if v is not None}))
 
     async def mine(
         why: Why,
@@ -5256,7 +5445,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         max: Annotated[int | None, Field(description="At most this many (default all).")] = None,
     ) -> str:
-        """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`, nearest
+        """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`. Nearest
         first, walking as needed: each is a place over it (same position and direction, settings
         kept, the old item comes back to your inventory). from and to must be a fast-replace pair
         (inserter -> fast-inserter, transport-belt -> fast-transport-belt, assembling-machine-1 ->
@@ -5978,7 +6167,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="route (default: stances nearest first, several targets per stance) "
                         "or given (the list's order, one stance per target).")] = None,
     ) -> str:
-        """Fill and / or empty many of your buildings in one call: you walk a route and insert /
+        """Fill and / or empty many of your buildings in one call. You walk a route and insert /
         take at each, exactly as insert and take do (reach 10 tiles to a building's edge, the
         same slot rules and the one-stack-per-slot cap), one transfer per game tick, walking at
         walking speed between stances; game time passes. The route groups targets into stances:
@@ -6734,8 +6923,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("area_notes", {"text": text, "notes": notes}))
 
     async def continue_command(why: Why) -> str:
-        """Resume your last command after it yielded (the real-time cap per call, about 2
-        minutes). The game runs until it ends or yields again."""
+        """Resume your last command after it yielded (about 2 minutes a call), or wait up to 5
+        minutes for a delegated session's report (less on an alert: woken)."""
         return dumps(await server.dispatch("continue_command", {"why": why}))
 
     async def cancel(why: Why) -> str:
@@ -7154,7 +7343,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, trace, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
-            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
+            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, ride, pave, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
             pickup, pickup_many, belt_clear, upgrade,

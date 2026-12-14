@@ -68,10 +68,11 @@ class PlanStore:
 
     @staticmethod
     def check_name(name: Any) -> str:
-        if not isinstance(name, str) or not NAME_RE.match(name):
+        """The name, lower-cased (names are case-blind: "feedA" is "feeda")."""
+        if not isinstance(name, str) or not NAME_RE.match(name.lower()):
             raise ValueError(f"a plan name is 1 to 64 lowercase letters, digits, - and _ "
                              f"(starting with a letter or digit), got {name!r}")
-        return name
+        return name.lower()
 
     def _path(self, name: str) -> Path:
         return self.root / f"{self.check_name(name)}.json"
@@ -94,7 +95,7 @@ class PlanStore:
                 raise ValueError(f"source must be {{{', '.join(SOURCE_KEYS)}}}")
             record = {**record, "source": plan_source(**src)}
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        rec = {"name": name, **record}
+        rec = {"name": self.check_name(name), **record}
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(rec, separators=(",", ":"), ensure_ascii=False),
                        encoding="utf-8")
