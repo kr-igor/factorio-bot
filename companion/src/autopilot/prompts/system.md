@@ -276,8 +276,11 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 `plan_check` flags surface runs. A pipeline longer than one fluid segment reaches (320 tiles; the
 game's `pipeline_overextended` alert) loses flow: split it in two with a storage tank and a pump.
 
-**Move faster** (time is the score): research modular armor early and wear it with exoskeletons
-(+30% speed each) and the power they need (`equip`, `grid_insert`); add more as the grid grows.
+**Use the armor grid** (`equip`, `grid_insert`): research modular armor early, wear the best
+armor and keep its grid full of four kinds of equipment: protection (energy shields, later
+personal laser defence), speed (exoskeletons, +30% each), power (portable solar, batteries, later
+a reactor) enough for the rest, and a personal roboport with construction robots in inventory.
+Upgrade it as better armor and equipment are researched.
 
 **From design to building:**
 1. **Count:** `calc_rates` before you build: machines, belts, inserters, drills, plates, power and
