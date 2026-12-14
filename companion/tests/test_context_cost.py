@@ -57,6 +57,8 @@ async def test_tool_help_returns_the_full_description_and_schema(tools):
     assert r["schema"] == full["trains"].input_schema
     r = await tools.call("tool_help", {"name": "scan"})
     assert r["tier"] == "core" and "limit" in r["schema"]["properties"]
+    r = await tools.call("tool_help", {"name": "mcp__factorio__trains"})  # Codex's full name
+    assert r["status"] == "ok" and r["name"] == "trains"
     r = await tools.call("tool_help", {"name": "nope"})
     assert r["status"] == "error" and r["reason"] == "bad_args" and "scan" in r["detail"]
     r = await tools.call("tool_help", {})

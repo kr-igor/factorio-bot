@@ -1002,6 +1002,8 @@ class FactorioServer(MCPServer):
 
     async def _tool_help(self, args: dict) -> dict:
         name = args.get("name")
+        if isinstance(name, str):  # a client's full name, e.g. mcp__factorio__stock
+            name = name.rsplit("__", 1)[-1]
         if not isinstance(name, str) or name not in self._full:
             raise ArgError("bad_args", f"name must be one of the tools: "
                            f"{', '.join(sorted(self._full))}")
