@@ -87,20 +87,17 @@ async def test_the_planner_gets_news_as_a_digest(tools, fake_game):
 
 async def test_sub_sessions_never_see_news_and_feed_the_planners_digest(game, run, settings,
                                                                          live_run, fake_game):
-    from conftest import ToolCaller
-
     from autopilot.delegate import Delegation
     from autopilot.tools import build_server
     settings.poll_interval_s = 0.02
     game.observation_events = True
     digest = Digest()
     d = Delegation(timeline=run.timeline, game=game, starter=None)
-    ex = ToolCaller(build_server(game, run, settings, role="executor", delegation=d,
-                                 news_digest=digest))
+    ex = build_server(game, run, settings, role="executor", delegation=d, news_digest=digest)
     fake_game.game_events = [underused("nauvis", 2), {"event": "rocket_ready", "count": 1},
                              {"event": "power_low"}]
-    r = await ex.call("observe_self")
+    r = await ex.dispatch("observe_self", {})
     assert [e["event"] for e in r["game_events"]["events"]] == ["power_low"]
-    planner = ToolCaller(build_server(game, run, settings, news_digest=digest))
-    r = await planner.call("observe_self")
+    planner = build_server(game, run, settings, news_digest=digest)
+    r = await planner.dispatch("observe_self", {})
     assert [e["event"] for e in r["game_events"]["events"]] == ["machines_underused"]
