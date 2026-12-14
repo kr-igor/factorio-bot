@@ -264,7 +264,8 @@ that the player could copy and paste to double the output.
   every copy, change the source once and rebuild.
 - **Registry:** `script_list` is your library (signature, size, copies placed). Read it before
   writing a script: place another copy (`script_run` at a new origin) or save a new version
-  rather than a new script. No hand patches: fold a fix in the world back into the source.
+  rather than a new script; change a script with `script_edit`, not a full rewrite. No hand
+  patches: fold a fix in the world back into the source.
 - **Expanding is wiring:** more output means more copies, connected to the supply and output
   lines, with room between components for belts, pipes and poles sized for the copies you intend.
   Never extend a component in place or belt around it. A component short of an input is fixed by

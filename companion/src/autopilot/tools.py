@@ -255,7 +255,9 @@ PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "rail_line", "plan_
 
 # The script tools (plan_script Task 5): Claude's layout code, run in the sandbox
 # (planning/script.py). Planning tools: no game time passes.
-SCRIPT_TOOLS = ("script_save", "script_run", "script_show", "script_list", "script_delete")
+SCRIPT_TOOLS = ("script_save", "script_edit", "script_run", "script_show", "script_list",
+                "script_delete")
+MAX_SCRIPT_EDITS = 30  # script_edit: replacements per call
 BLOCK_KINDS = ("block", "one-off")  # script_save kind: one-off silences the block note
 PROBE_BACKFILL = 5  # scripts saved before probes existed, probed per script_list / retrospective
 BLOCKS_RETRO_REPEAT = 3  # an unchanged `blocks` retrospective item comes back after 3
@@ -4179,7 +4181,8 @@ class FactorioServer(MCPServer):
     # No game time passes; a run is awaited and never blocks RCON polling.
 
     def _script_handlers(self) -> dict[str, Callable[[dict], Awaitable[dict]]]:
-        return {"script_save": self._script_save, "script_run": self._script_run,
+        return {"script_save": self._script_save, "script_edit": self._script_edit,
+                "script_run": self._script_run,
                 "script_show": self._script_show, "script_list": self._script_list,
                 "script_delete": self._script_delete}
 
@@ -4278,6 +4281,39 @@ class FactorioServer(MCPServer):
                                "params": list(schema) if schema is not None else None,
                                "gate": "ok"}
         out.update(self._block_note(rec))
+        return out
+
+    async def _script_edit(self, args: dict) -> dict:
+        """Replace text in a stored script's code and save it as script_save does (under
+        save_as when given, else as the next version of the same name); its schema, doc,
+        interface and kind kept unless given. All edits or none."""
+        name = self._script_name(args)
+        rec = self._load_script(name)
+        edits = args.get("edits")
+        if not isinstance(edits, list) or not edits or len(edits) > MAX_SCRIPT_EDITS:
+            raise ArgError("bad_args", f"edits must be a list of 1 to {MAX_SCRIPT_EDITS} "
+                           "{old, new} objects")
+        code = rec["code"]
+        for i, e in enumerate(edits):
+            if not isinstance(e, dict) or set(e) != {"old", "new"} or not isinstance(
+                    e["old"], str) or not isinstance(e["new"], str) or not e["old"]:
+                raise ArgError("bad_args", f"edits[{i}] must be {{old, new}}: two strings, old "
+                               "not empty")
+            n = code.count(e["old"])
+            if n != 1:
+                raise ArgError("bad_args", f"edits[{i}].old occurs {n} times in {name} (after "
+                               "the edits before it); it must occur exactly once: nothing "
+                               "saved" + ("" if n else " (script_show shows the code)"))
+            code = code.replace(e["old"], e["new"], 1)
+        target = self._script_name(args, "save_as") if _given(args, "save_as") else name
+        save = {"name": target, "code": code}
+        for key in ("params_schema", "doc", "interface", "kind"):
+            v = args[key] if _given(args, key) else rec.get(key)
+            if v is not None:
+                save[key] = v
+        out = await self._script_save(save)
+        if out.get("status") == "ok":
+            out["edits"] = len(edits)
         return out
 
     async def _probe_script(self, code: str, schema: dict | None, name: str) -> dict:
@@ -7091,6 +7127,25 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
                                                 "params_schema": params_schema, "doc": doc,
                                                 "interface": interface, "kind": kind}))
 
+    async def script_edit(
+        name: Annotated[str, Field(description="One of your stored scripts.")],
+        edits: Annotated[list[dict[str, str]], Field(
+            description="[{old, new}]: each old must occur exactly once; all or none.")],
+        save_as: Annotated[str | None, Field(
+            description="Save the result as a new script; default: a new version of name.")
+        ] = None,
+        doc: Annotated[str | None, Field(description="A new doc (default: kept).")] = None,
+        params_schema: Annotated[dict[str, Any] | None, Field(
+            description="A new params_schema (default: kept).")] = None,
+        interface: Annotated[dict[str, Any] | None, Field(
+            description="A new interface (default: kept).")] = None,
+    ) -> str:
+        """Change a few lines of a stored script without sending it whole: replace text in
+        its code, then save it as script_save does (same checks and block note)."""
+        return dumps(await call("script_edit", {
+            "name": name, "edits": edits, "save_as": save_as, "doc": doc,
+            "params_schema": params_schema, "interface": interface}))
+
     async def script_run(
         name: Annotated[str | None, Field(
             description="One of your stored scripts. Give name or code.")] = None,
@@ -7151,7 +7206,7 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
 
     script_save.__doc__ = SCRIPT_SAVE_DOC + plan_script.reference_text()
     script_run.__doc__ = SCRIPT_RUN_DOC
-    return [script_save, script_run, script_show, script_list, script_delete]
+    return [script_save, script_edit, script_run, script_show, script_list, script_delete]
 
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,

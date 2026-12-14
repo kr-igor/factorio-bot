@@ -582,3 +582,47 @@ async def test_the_retrospective_asks_to_merge_duplicate_blocks(tools, world_gam
     assert first["one_offs"] == ["fixed"] and "Merge" in first["ask"]
     # unchanged, it comes back on the 3rd retrospective after it was shown
     assert [x is not None for x in seen[1:4]] == [False, False, True]
+
+
+# ------------------------------------------------------------------ script_edit
+
+async def test_script_edit_changes_a_few_lines_and_bumps_the_version(tools, world_game, run):
+    iface = {"out": [{"item": "iron-plate", "at": [2.5, 1.5], "rate": 7.5}]}
+    await tools.call("script_save", {"name": "chests", "code": BLOCK, "doc": "three chests",
+                                     "params_schema": BLOCK_SCHEMA, "interface": iface})
+    r = await tools.call("script_edit", {"name": "chests", "edits": [
+        {"old": '"wooden-chest"', "new": '"iron-chest"'}]})
+    assert r["status"] == "ok" and r["version"] == 2 and r["edits"] == 1, r
+    assert r["block"]["origin"] == ["ox", "oy"]
+    rec = S.ScriptStore(run.scripts_dir).load("chests")
+    assert '"iron-chest"' in rec["code"] and rec["doc"] == "three chests"
+    assert rec["interface"] == iface and rec["params_schema"] == BLOCK_SCHEMA
+    assert [e["tool"] for e in _calls(run)][-1] == "script_edit"
+
+    # as a new script: the old one stays
+    r = await tools.call("script_edit", {"name": "chests", "save_as": "chests_fixed",
+                                         "doc": "fixed", "edits": [
+        {"old": 'params["ox"], params["oy"]', "new": "40, 7"}]})
+    assert r["saved"] == "chests_fixed" and r["version"] == 1
+    assert "hard-coded" in r["one_off"] or "don't move" in r["one_off"], r
+    assert S.ScriptStore(run.scripts_dir).load("chests")["version"] == 2
+
+
+@pytest.mark.parametrize("edits, says", [
+    ([{"old": "nope", "new": "x"}], "occurs 0 times"),
+    ([{"old": "+", "new": "-"}], "occurs"),                       # many times
+    ([{"old": "params[\"n\"]", "new": "4"}, {"old": "nope", "new": ""}], "edits[1].old occurs 0"),
+    ([{"old": "", "new": "x"}], "old not empty"),
+    ([{"old": "a"}], "must be {old, new}"),
+    ([], "a list of 1"),
+    ([{"old": "def layout", "new": "def layout(:"}], "line"),     # the gate refuses it
+])
+async def test_script_edit_is_all_or_nothing(tools, world_game, run, edits, says):
+    await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                     "params_schema": BLOCK_SCHEMA})
+    r = await tools.call("script_edit", {"name": "chests", "edits": edits})
+    assert r["status"] == "error" and r["reason"] == "bad_args" and says in r["detail"], r
+    rec = S.ScriptStore(run.scripts_dir).load("chests")
+    assert rec["code"] == BLOCK and rec["version"] == 1
+    r = await tools.call("script_edit", {"name": "nope", "edits": [{"old": "a", "new": "b"}]})
+    assert r["reason"] == "no_such_script"
