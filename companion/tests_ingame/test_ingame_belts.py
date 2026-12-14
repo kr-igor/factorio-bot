@@ -61,8 +61,11 @@ def test_belt_line_reports_the_lanes_of_an_inserter_drop_and_a_side_load(h):
     assert c["line"]["belts"] == 8
     assert [(e["kind"], e["lane"]) for e in c["exits"] if e["kind"] == "side_load_into"] == [
         ("side_load_into", "left")]
-    # out of sight / not a belt
-    far = h.rcon("ap_belt_line", {"unit_number": sc["dropper"]["unit_number"]})
+    # an inserter's unit_number reads the belt it drops on
+    via = ok(h, "ap_belt_line", {"unit_number": sc["dropper"]["unit_number"]})
+    assert via["line"]["belts"] == 15 and "drop belt" in via["started_from"], via
+    # not a belt, nor an inserter on one
+    far = h.rcon("ap_belt_line", {"unit_number": sc["taker"]["unit_number"] + 100000})
     assert far["ok"] is False and far["error"] == "bad_args", far
 
 
