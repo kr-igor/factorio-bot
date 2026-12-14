@@ -235,7 +235,8 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 100)),
                  "specialist_context_tokens": int(_non_negative(
                      env, "AUTOPILOT_SPECIALIST_CONTEXT", 90_000)),
-                 "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True)}
+                 "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True),
+                 "sub_tool_search": _flag(env, "AUTOPILOT_SUB_TOOL_SEARCH", False)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
         out["specialist_player"], out["specialist_model_id"] = _player_model(raw)
@@ -345,6 +346,9 @@ class Settings:
     # mid-build; Haiku's window is 200k and its calls are cheap. 90k since the specialists play
     # on Sonnet: every call re-reads the context, so a 90k session costs twice a 45k one per call.
     specialist_context_tokens: int = 90_000
+    # The executor's and specialists' game tools load on demand (Claude Code's ToolSearch):
+    # their sessions start without every schema (AUTOPILOT_SUB_TOOL_SEARCH).
+    sub_tool_search: bool = False
     # One area's own (player, model) over specialist_player / specialist_model_id.
     specialist_area_models: dict = field(default_factory=dict)
     # With an executor, the planner has no hands-on tools (delegate.HANDS_TOOLS: walking, mining,

@@ -35,6 +35,18 @@ def test_argv_has_every_isolation_flag(tmp_path):
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"  # the default model
 
 
+def test_argv_with_tool_search_allows_only_the_loader(tmp_path):
+    s = make_settings(tmp_path)
+    argv = claude_argv(s, tmp_path / "mcp.json", tmp_path / "sys.md", "chop", None,
+                       tool_search=True)
+    assert argv[argv.index("--tools") + 1] == "ToolSearch"
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__factorio__*,ToolSearch"
+    assert launcher.isolation_problems({"tools": ["ToolSearch", "mcp__factorio__scan"],
+                                        "mcp_servers": [{"name": "factorio"}]}) == []
+    assert launcher.isolation_problems({"tools": ["Bash", "mcp__factorio__scan"],
+                                        "mcp_servers": [{"name": "factorio"}]})
+
+
 def test_argv_model_and_resume(tmp_path):
     s = make_settings(tmp_path, claude_model="claude-sonnet-5")
     argv = claude_argv(s, tmp_path / "m.json", tmp_path / "s.md", "chop", "sess-9")

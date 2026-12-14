@@ -72,6 +72,7 @@ FLAG_SETTINGS = '{"autoMemoryEnabled":false}'
 GAME_TOOL_PREFIX = "mcp__factorio__"
 DISALLOWED_TOOLS = "Agent,Task,Skill"
 ALLOWED_TOOLS = "mcp__factorio__*"
+TOOL_SEARCH = "ToolSearch"  # Claude Code's on-demand tool loader: the one built-in tool allowed
 KILL_GRACE_S = 3.0
 STREAM_LIMIT = 64 * 1024 * 1024  # one stream-json line can carry a large tool result
 
@@ -320,15 +321,17 @@ def claude_command(settings: Settings) -> list[str]:
 def claude_argv(settings: Settings, mcp_config_path: Path, system_prompt_path: Path,
                 objective: str, resume_session: str | None,
                 resume_text: str | None = None, extra: str = "",
-                first_text: str | None = None) -> list[str]:
+                first_text: str | None = None, tool_search: bool = False) -> list[str]:
     """`extra`: the rules and this game's adjustments (lessons.prompt_section), appended to the
-    first or resume prompt."""
+    first or resume prompt. `tool_search`: the game tools' schemas load on demand through
+    Claude Code's ToolSearch (only their names are in the context at first; claude_env sets
+    ENABLE_TOOL_SEARCH)."""
     prompt = ((resume_text or RESUME_PROMPT) if resume_session else (first_text or first_prompt(objective))) + extra
     argv = [*claude_command(settings), "-p", prompt,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", str(mcp_config_path),
-            "--tools", "",
-            "--allowedTools", ALLOWED_TOOLS,
+            "--tools", TOOL_SEARCH if tool_search else "",
+            "--allowedTools", ALLOWED_TOOLS + ("," + TOOL_SEARCH if tool_search else ""),
             "--disallowedTools", DISALLOWED_TOOLS,
             "--disable-slash-commands",
             "--setting-sources", "",
@@ -399,7 +402,8 @@ def isolation_problems(init: dict) -> list[str]:
     if not isinstance(tools, list):
         problems.append("the init event lists no tools field")
         tools = []
-    other = [str(t) for t in tools if not str(t).startswith(GAME_TOOL_PREFIX)]
+    other = [str(t) for t in tools if not str(t).startswith(GAME_TOOL_PREFIX)
+             and str(t) != TOOL_SEARCH]  # loads the game tools' schemas, nothing else
     if other:
         problems.append(f"tools beyond the game's: {', '.join(other)}")
     servers = [n for n in _names(init.get("mcp_servers")) if n != "factorio"]

@@ -855,9 +855,12 @@ class Daemon:
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
                                        run.adjustments_path, d.area or "executor",
                                        _places_in_play(run))
-                + mistakes.prompt_section(run.timeline.path), first_text=brief)
+                + mistakes.prompt_section(run.timeline.path), first_text=brief,
+                tool_search=es.sub_tool_search)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent
+            if es.sub_tool_search:
+                env["ENABLE_TOOL_SEARCH"] = "true"
             # a sub-session calls tools every few seconds: the 5-minute cache is enough, and its
             # writes cost 1.25x input against the 1-hour cache's 2x (the planner keeps 1 hour: it
             # waits out long delegations)
