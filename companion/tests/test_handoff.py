@@ -49,7 +49,11 @@ async def test_handoff_reply_starts_a_fresh_session(daemon, fake_game, fake_clau
     launches = fake_claude.launches()
     assert len(launches) == 2 and "--resume" not in launches[1]["argv"]
     argv = launches[1]["argv"]
-    assert launcher.HANDOFF_PROMPT in argv[argv.index("-p") + 1]
+    first = argv[argv.index("-p") + 1]  # the state read for it: no orientation calls
+    assert first.startswith(launcher.HANDOFF_PROMPT.split(launcher.READ_AND_OBSERVE)[0])
+    assert launcher.ORIENTED in first and "## notebook" in first and "## spm" in first
+    o = kinds(run, "orientation")
+    assert len(o) == 1 and o[0]["ok"] and o[0]["chars"] > 0
     h = kinds(run, "handoff")
     assert len(h) == 1 and h[0]["n"] == 1 and h[0]["reason"] == "reply"
     assert h[0]["context_tokens"] == HIGH + 10 and h[0]["session_id"] == "sess-1"

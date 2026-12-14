@@ -475,7 +475,9 @@ def test_store_round_trip(tmp_path):
     assert replaced is False
     assert rec == {"name": "col-a", "code": CODE, "params_schema": SCHEMA, "doc": "a note",
                    "code_sha256": script.sha256_text(CODE), "saved_tick": 120,
-                   "runner_version": script.runner_version(), "runs": []}
+                   "runner_version": script.runner_version(), "version": 1, "placed": [],
+                   "surface": "nauvis",
+                   "runs": []}
     assert s.load("col-a") == rec and s.exists("col-a") and not s.exists("col-b")
     assert s.names() == ["col-a"]
     assert oct((tmp_path / "scripts").stat().st_mode)[-3:] == "700"
@@ -500,6 +502,7 @@ def test_store_keeps_runs_across_an_edit_and_only_the_last_ten(tmp_path):
     edited = CODE.replace("[]", "[ ]", 1)
     rec2, replaced = s.save("m", edited, None, None, saved_tick=99)
     assert replaced is True and rec2["code"] == edited and len(rec2["runs"]) == 10
+    assert rec2["version"] == 2
     with pytest.raises(KeyError):
         s.record_run("nope", {"params": {}})
 
@@ -552,17 +555,21 @@ def test_store_has_no_cap_on_the_number_of_scripts(tmp_path):
     assert len(s.names()) == n
     listing = s.listing()
     assert len(listing["scripts"]) == script.LIST_CAP == 20 and listing["scripts_total"] == n
-    assert listing["scripts"][0] == {"name": "s000", "doc": "n0", "bytes": len(CODE),
-                                     "params": None, "last_run_tick": None}
+    assert listing["scripts"][0] == {"name": "s000", "v": 1, "placed": 0, "doc": "n0",
+                                     "params": []}
     assert not hasattr(script, "MAX_SCRIPTS")
 
 
-def test_listing_shows_params_and_the_last_run(tmp_path):
+def test_listing_shows_each_signature_and_its_params(tmp_path):
     s = script.ScriptStore(tmp_path)
     s.save("m", CODE, SCHEMA)
     s.record_run("m", {"params": {"rate": 1}, "tick": 77})
-    assert s.listing() == {"scripts": [{"name": "m", "doc": None, "bytes": len(CODE),
-                                        "params": list(SCHEMA), "last_run_tick": 77}]}
+    assert s.listing() == {"scripts": [{"name": "m", "v": 1, "placed": 0,
+                                        "params": list(SCHEMA)}]}
+    s.save("m", CODE, SCHEMA, kind="one-off", shape={"size": "3x4", "makes": ["smelting"]})
+    assert s.listing()["scripts"][0] == {"name": "m", "v": 2, "placed": 0, "kind": "one-off",
+                                         "makes": ["smelting"], "size": "3x4",
+                                         "params": list(SCHEMA)}
 
 
 def test_an_unreadable_record_is_no_script(tmp_path):

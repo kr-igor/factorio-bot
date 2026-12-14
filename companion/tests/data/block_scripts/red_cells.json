@@ -1,0 +1,6 @@
+{
+ "name": "red_cells",
+ "code": "def layout(p):\n    n = p.get('n', 4)\n    X = p.get('x', -18)\n    E = []\n    L = []\n    for k in range(n):\n        x0 = X + 11*k\n        s1 = x0+1.5; g = x0+5.5; s2 = x0+9.5\n        for cx, rec in ((s1,'automation-science-pack'),(g,'iron-gear-wheel'),(s2,'automation-science-pack')):\n            E.append({'name':'assembling-machine-1','x':cx,'y':57.5,'recipe':rec})\n            E.append({'name':'inserter','x':cx,'y':59.5,'direction':'south'})\n        for cx in (s1, s2):\n            E.append({'name':'inserter','x':cx,'y':55.5,'direction':'south'})\n        E.append({'name':'inserter','x':x0+3.5,'y':57.5,'direction':'east'})\n        E.append({'name':'inserter','x':x0+7.5,'y':57.5,'direction':'west'})\n        for px in (x0+3.5, x0+7.5):\n            E.append({'name':'small-electric-pole','x':px,'y':59.5})\n            E.append({'name':'small-electric-pole','x':px,'y':55.5})\n    return {'entities':E,'lines':[]}\n",
+ "params_schema": null,
+ "doc": "Red science cells: S-G-S triple per cell, M feed belt y=60.5 east, P pack belt y=54.5 east"
+}

@@ -254,17 +254,16 @@ by placing more copies of modules that work.
 **The player's rule, modules are components (scalable), and the factory is a codebase.** Design
 each production step as a component: a fixed internal layout with declared inputs and outputs,
 that the player could copy and paste to double the output.
-- **Interface:** each input and output sits at a fixed spot on the component's edge: which item,
-  which belt lane, its rate per second (`calc_rates`). Power connects at fixed edge poles within
-  wire reach of the next copy's. Keep the signature stable so what is wired to it keeps working.
-- **Source:** components are layout scripts (`script_save`) with parameters; plans are build
-  artifacts. Once a component works, don't change its insides: a change makes a new version
-  (`name_v2`), checked with `plan_check` and `plan_rates` before it is built, and old copies are
-  replaced whole. When two components repeat a part or a fix applies to every copy, change the
-  source once and rebuild.
-- **Registry:** your notebook lists each component: name, version, signature (inputs, outputs,
-  rates), footprint, where its copies stand. The world must match it. No hand patches: a one-off
-  fix in the world is lost when the component is copied, so fold it back into the source.
+- **Interface:** each input and output sits at a fixed spot on the component's edge: item, belt
+  lane, rate per second (`calc_rates`). Power connects at fixed edge poles within wire reach of
+  the next copy's. Keep the signature stable so what is wired to it keeps working.
+- **Source:** components are layout scripts (`script_save`) with an origin (`ox`, `oy`) and an
+  `interface`. Once one works, don't change its insides: a change is a new version, checked with
+  `plan_check` and `plan_rates` before it is built; old copies are replaced whole. A fix for every
+  copy goes into the source once.
+- **Registry:** `script_list` is your library. Read it before writing a script: place another
+  copy (`script_run` at a new origin, or `place_block` for robots) or save a version rather than
+  a new script; change one with `script_edit`, not a rewrite. No hand patches.
 - **Expanding is wiring:** more output means more copies, connected to the supply and output
   lines, with room between components for belts, pipes and poles sized for the copies you intend.
   Never extend a component in place or belt around it. A component short of an input is fixed by

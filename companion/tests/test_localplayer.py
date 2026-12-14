@@ -164,7 +164,8 @@ async def test_handoff_on_usage_over_the_threshold(daemon, fake_game, dsettings,
     assert notice == launcher.HANDOFF_NOTICE
     fresh = srv.requests[2]["messages"]  # a new session: the system prompt and one user message
     assert [m["role"] for m in fresh] == ["system", "user"]
-    assert launcher.HANDOFF_PROMPT in fresh[1]["content"]
+    assert launcher.ORIENTED in fresh[1]["content"]  # the state read for it (orientation)
+    assert "## notebook" in fresh[1]["content"]
 
 
 def test_tool_names_all_core_and_lists():

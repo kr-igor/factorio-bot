@@ -33,6 +33,7 @@ import asyncio
 from pathlib import Path
 import contextlib
 import copy
+import hashlib
 import inspect
 import json
 import logging
@@ -52,7 +53,7 @@ from autopilot import areas, compact, delegate, modules as modules_mod, tiers, a
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
-from autopilot.planning import flow, geometry, plans, rail, rates, route, validate
+from autopilot.planning import blocks, flow, geometry, listing, plans, rail, rates, route, validate
 from autopilot.planning import script as plan_script
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
@@ -138,6 +139,7 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "personal_network": frozenset({"observe_self"}),
     "robots": frozenset({"observe_self"}),
     "notes": frozenset({"notes_read"}),   # the notebook as this session last read it
+    "available": frozenset({"research"}),  # the technologies that can be researched now
 }
 UNCHANGED = "unchanged since you last saw it"
 ALL_SURFACES = "all"  # area_status / power surface: every surface, a line each
@@ -166,6 +168,11 @@ MAX_CHECK_SIDE = 320  # plan_check: tiles per side of the world it fetches (5 x 
 PLAN_SHOW_BYTES = 4000  # plan_show: entities per page
 SCRIPT_SHOW_BYTES = 5000  # script_show: code per page
 NOTES_PAGE = 8000  # notes_read: characters per page
+NOTES_HEADINGS = 12  # notes_write: the section headings its result lists
+# A fresh planner session's first message (orientation): these reads, bounded
+ORIENT_TOOLS = ("notes_read", "observe_self", "spm", "research", "area_status")
+ORIENT_NOTES_CHARS = 6000
+ORIENT_PART_BYTES = 2400
 FINISHED_LISTED = 20  # finished: machines listed (machines_total counts all)
 RESULT_BYTES = 8000  # a planning result's JSON is kept under this
 ROTATIONS_DEG = (0, 90, 180, 270)
@@ -260,7 +267,13 @@ PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "rail_line", "plan_
 
 # The script tools (plan_script Task 5): Claude's layout code, run in the sandbox
 # (planning/script.py). Planning tools: no game time passes.
-SCRIPT_TOOLS = ("script_save", "script_run", "script_show", "script_list", "script_delete")
+SCRIPT_TOOLS = ("script_save", "script_edit", "script_run", "script_show", "script_list",
+                "script_delete", "place_block")
+MAX_SCRIPT_EDITS = 30  # script_edit: replacements per call
+BOOK_ENTITIES = 250  # entities per blueprint_store command (build_plan.lua parses at most 300)
+BLOCK_KINDS = ("block", "one-off")  # script_save kind: one-off silences the block note
+PROBE_BACKFILL = 5  # scripts saved before probes existed, probed per script_list / retrospective
+BLOCKS_RETRO_REPEAT = 3  # an unchanged `blocks` retrospective item comes back after 3
 PLANNING_TOOLS += SCRIPT_TOOLS
 PLAN_RESULT_TOOLS += ("script_run",)  # show_plan: a plan of up to 300 entries inline
 SCRIPT_LIST_CAP = plan_script.LIST_CAP  # scripts per script_list page
@@ -338,9 +351,13 @@ NUMERIC_KEYS = frozenset(("x", "y", "x1", "y1", "x2", "y2", "radius", "limit", "
 _NUMBER_TEXT_RE = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
 
-def _lenient(args: dict, allowed: set | frozenset | None) -> dict:
+def _lenient(args: dict, allowed: set | frozenset | None,
+             structured: frozenset | None = None) -> dict:
     """Forgive the slips the models make most (live runs 2026-12-13: ~300 failed calls): `why`
-    given to a tool that has none is dropped, and a number sent as text is the number."""
+    given to a tool that has none is dropped, and a number sent as text is the number. A list or
+    object sent as JSON text to a parameter that takes one (`structured`: a second-tier tool's
+    schema is not listed, and the model then writes its lists as text; live runs 2026-12-14:
+    platform_build 10 refusals) is that list or object."""
     out = dict(args)
     if allowed is not None and "why" in out and "why" not in allowed:
         del out["why"]
@@ -349,7 +366,29 @@ def _lenient(args: dict, allowed: set | frozenset | None) -> dict:
         if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
             f = float(v)
             out[k] = int(f) if f.is_integer() and "." not in v else f
+    for k in (structured or frozenset()) & out.keys():
+        v = out[k]
+        if isinstance(v, str) and v.lstrip()[:1] in ("[", "{"):
+            try:
+                parsed = json.loads(v)
+            except ValueError:
+                continue
+            if isinstance(parsed, (list, dict)):
+                out[k] = parsed
     return out
+
+
+def _structured_params(schema: dict) -> frozenset:
+    """The parameters whose schema takes a list or an object and never a string."""
+    out = set()
+    for k, p in (schema.get("properties") or {}).items():
+        if not isinstance(p, dict):
+            continue
+        types = {x.get("type") for x in p.get("anyOf") or [] if isinstance(x, dict)}
+        types.add(p.get("type"))
+        if types & {"array", "object"} and "string" not in types:
+            out.add(k)
+    return frozenset(out)
 
 
 def _target_args(args: dict, example: str) -> dict[str, Any]:
@@ -918,6 +957,7 @@ class FactorioServer(MCPServer):
         # two tiers (tiers.py): the full text stays here for tool_help and for usage in errors
         self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
         self._full = {t.name: (t.description, t.parameters) for t in tools}
+        self._structured = {t.name: _structured_params(t.parameters) for t in tools}
         for t in tools:
             t.description, t.parameters = tiers.listed(t.name, *self._full[t.name])
         super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
@@ -946,7 +986,8 @@ class FactorioServer(MCPServer):
         t0 = time.monotonic()
         call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
-        args = _lenient(arguments, self._allowed.get(name)) if isinstance(arguments, dict) else {}
+        args = _lenient(arguments, self._allowed.get(name), self._structured.get(name)) \
+            if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
         try:
             if self.gate is not None:
@@ -1008,8 +1049,12 @@ class FactorioServer(MCPServer):
             result = self.guard.cap_result()
         except ArgError as e:
             result = error_result(e.reason, e.detail)
-            if e.reason == "bad_args" and name in self._full and tiers.tier_of(name) == "other":
-                result["usage"] = self._usage(name)
+            if e.reason == "bad_args" and name in self._full:
+                if tiers.tier_of(name) == "other":
+                    result["usage"] = self._usage(name)
+                example = tiers.example(name, self._full[name][1])
+                if example:  # a correct call's arguments (tiers.EXAMPLES, else from the schema)
+                    result["example"] = example
         except GameError as e:
             result = error_result(e.code, e.detail)
         except RconUnavailable as e:
@@ -1103,6 +1148,9 @@ class FactorioServer(MCPServer):
                                 "groups": groups,
                                 "ask": "Join each group into one short lesson that keeps every "
                                        "fact: lesson(text, evidence, replaces=[its ids])."}
+                        item = await self._blocks_retro()
+                        if item:
+                            retro["blocks"] = item
                         result["retrospective"] = retro
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
@@ -1617,6 +1665,8 @@ class FactorioServer(MCPServer):
         if not total["failed_total"]:
             total.pop("failed")
             total.pop("failed_total")
+        if total["ghost_count"]:
+            self._count_placement(name)
         return {**last, "status": status, "reason": reason, "report": total}
 
     async def _pickup(self, args: dict) -> dict:
@@ -2834,6 +2884,17 @@ class FactorioServer(MCPServer):
             raise ArgError("no_command", "no command has been started in this run")
         return self.game.current_command_id
 
+    def _planner_wake(self, attacks0: int) -> str | None:
+        """Why continue_command stops waiting for a sub-session early: an alert its specialist
+        could not fix (area_alerts, in this result), or attacks since the wait began."""
+        if self.watch is not None and self.watch.for_planner:
+            return "an alert for you: see area_alerts"
+        d = self.delegation
+        n = d.attack_events() - attacks0 if d is not None else 0
+        if n > 0:
+            return f"attacks: {n} attacked / destroyed events since you began waiting"
+        return None
+
     async def _delegate(self, args: dict) -> dict:
         d = self.delegation
         assert d is not None
@@ -3193,12 +3254,17 @@ class FactorioServer(MCPServer):
                 "bytes": size}
 
     async def _continue_command(self, args: dict) -> dict:
-        if self.delegation is not None and self.role == "planner" and self.delegation.busy:
-            out = await self.delegation.wait_more()
-            return look_result(out) if self.delegation.look else out
+        d = self.delegation
+        if d is not None and self.role == "planner" and d.busy:
+            attacks0 = d.attack_events()
+            out = await d.wait_more(d.continue_s, wake=lambda: self._planner_wake(attacks0))
+            return look_result(out) if d.look else out
         batch = self._batch
         if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
             return await self._do_loop(batch, batch["index"], None)
+        if self.game.current_command_id is None:  # live runs: a poll with nothing to wait for
+            return {"status": "ok", "running": False, "detail": "nothing is running: no "
+                    "command of yours and no delegated session to wait for"}
         command_id = self._current_command()
         result = self._action_result(await self.game.continue_command(
             command_id, **self._wait_kwargs()))
@@ -3316,7 +3382,7 @@ class FactorioServer(MCPServer):
             why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
             sargs["why"] = why
         try:
-            sargs = _lenient(sargs, self._allowed.get(tool))
+            sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool))
             unknown = sorted(set(sargs) - self._allowed[tool])
             if unknown:
                 raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
@@ -3716,7 +3782,7 @@ class FactorioServer(MCPServer):
         replaced = store.exists(name)
         try:
             store.save(name, {"plan": plan, "summary": info, "check": brief,
-                              "saved_tick": self.game.last_tick,
+                              "saved_tick": self.game.last_tick, "surface": "nauvis",
                               **({"source": source} if source is not None else {})})
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
@@ -3847,36 +3913,61 @@ class FactorioServer(MCPServer):
             out["blocked_by"] = sorted({b["blocked_by"] for b in blocked if b.get("blocked_by")})
         return out
 
+    def _list_filters(self, args: dict) -> tuple[str | None, str | None, Any]:
+        """plan_list / script_list's prefix, surface and near {x, y, r}."""
+        prefix = args.get("prefix") if _given(args, "prefix") else None
+        if prefix is not None and not isinstance(prefix, str):
+            raise ArgError("bad_args", f"prefix must be a string, got {prefix!r}")
+        surface = args.get("surface") if _given(args, "surface") else None
+        if surface is not None and not isinstance(surface, str):
+            raise ArgError("bad_args", f"surface must be a surface name, got {surface!r}")
+        near = None
+        if _given(args, "near"):
+            try:
+                near = listing.check_near(args["near"])
+            except ValueError as e:
+                raise ArgError("bad_args", str(e)) from None
+        return prefix, surface, near
+
+    @staticmethod
+    def _rows_page(rows: list[dict], start: int, cap: int, what: str, out: dict) -> dict:
+        """One page of lean rows from the start-th (1-based), trimmed to fit; more says where
+        to go on."""
+        page = rows[start - 1:start - 1 + cap]
+        out[what] = page
+        while len(dumps(out)) > RESULT_BYTES - 200 and len(page) > 1:
+            page.pop()
+        shown = start - 1 + len(page)
+        if shown < len(rows):
+            out["more"] = f"{what} {shown + 1} to {len(rows)} not listed: the same call with " \
+                          f"start {shown + 1}"
+        return out
+
     async def _plan_list(self, args: dict) -> dict:
         store = self._store()
-        names = store.names()
-        start = self._whole(args, "start", 1, max(1, len(names)), 1)
-        out: list[dict] = []
-        result: dict[str, Any] = {"status": "ok", "plans": out, "count": len(names),
-                                  "from": start}
-        shown = start - 1  # names gone through (an unreadable record is skipped)
-        for name in names[start - 1:start - 1 + PLAN_LIST_CAP]:
-            try:
-                rec = store.load(name)
-            except (KeyError, ValueError, OSError):
-                shown += 1
+        prefix, surface, near = self._list_filters(args)
+        recs = []
+        for name in store.names():
+            if prefix and not name.startswith(prefix):
                 continue
-            info = rec.get("summary") or {}
-            out.append({"name": name, "entries": info.get("entries"),
-                        "entities": info.get("entities"), "bbox": info.get("bbox"),
-                        "ok": (rec.get("check") or {}).get("ok"),
-                        "saved_tick": rec.get("saved_tick")})
-            if plans.source_of(rec) is not None:
-                out[-1]["script"] = rec["source"]["script"]
-            if len(out) > 1 and len(dumps(result)) > RESULT_BYTES - 200:
-                out.pop()
-                break
-            shown += 1
-        if shown < len(names):
-            result["listed"] = len(out)
-            result["more"] = f"plans {shown + 1} to {len(names)} not listed: plan_list with " \
-                             f"start {shown + 1}"
-        return result
+            try:
+                recs.append(store.load(name))
+            except (KeyError, ValueError, OSError):
+                continue
+        recs = listing.select(recs, prefix, surface, near, lambda r, n: listing.box_near(
+            (r.get("summary") or {}).get("bbox"), n))
+        out: dict[str, Any] = {"status": "ok", "count": len(recs)}
+        if not _given(args, "start") and not (prefix or surface or near):
+            out.update(listing.families([r["name"] for r in recs]))
+            recent = sorted(recs, key=lambda r: -(r.get("saved_tick") or 0))
+            out["recent"] = [listing.plan_row(r) for r in recent[:listing.SUMMARY_TOP]]
+            if len(recs) > listing.SUMMARY_TOP:
+                out["more"] = "rows: prefix, near {x, y, r}, surface or start"
+            return out
+        start = self._whole(args, "start", 1, max(1, len(recs)), 1)
+        out["from"] = start
+        return self._rows_page([listing.plan_row(r) for r in recs], start, PLAN_LIST_CAP,
+                               "plans", out)
 
     async def _plan_delete(self, args: dict) -> dict:
         name = self._name_arg(args, "name")
@@ -3957,6 +4048,7 @@ class FactorioServer(MCPServer):
             protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
         if result.get("status") == "error":
             return result
+        self._count_placement(name)
         state = {"command_id": self.game.current_command_id, "plan_name": name, "plan": plan,
                  "map": chunk["map"], "size": chunk["size"], "before": chunk["progress"],
                  "units": chunk["units"]}
@@ -4380,7 +4472,9 @@ class FactorioServer(MCPServer):
     # No game time passes; a run is awaited and never blocks RCON polling.
 
     def _script_handlers(self) -> dict[str, Callable[[dict], Awaitable[dict]]]:
-        return {"script_save": self._script_save, "script_run": self._script_run,
+        return {"script_save": self._script_save, "script_edit": self._script_edit,
+                "place_block": self._place_block,
+                "script_run": self._script_run,
                 "script_show": self._script_show, "script_list": self._script_list,
                 "script_delete": self._script_delete}
 
@@ -4451,22 +4545,218 @@ class FactorioServer(MCPServer):
             if len(dumps(schema).encode("utf-8")) > MAX_SCHEMA_BYTES:
                 raise ArgError("bad_args", f"params_schema is over {MAX_SCHEMA_BYTES} bytes of "
                                "JSON: shorten its docs or choices")
+        try:
+            iface = blocks.check_interface(args.get("interface"))
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        kind = args.get("kind")
+        if kind is not None and kind not in BLOCK_KINDS:
+            raise ArgError("bad_args", f"kind must be one of {', '.join(BLOCK_KINDS)}, got "
+                           f"{kind!r}")
         rejected = plan_script.gate_check(code, name)
         if rejected:
             err = rejected["error"]
             where = f"line {err['line']}: " if err.get("line") else ""
             return {"status": "error", "reason": "bad_args",
                     "detail": f"{where}{err.get('message')} (nothing stored)", "error": err}
+        found = await self._probe_script(code, schema, name)
+        plan_at, origin_at = found.pop("plan", None), found.pop("origin_at", None)
         try:
-            rec, replaced = self._scripts().save(name, code, schema, args.get("doc"),
-                                                 saved_tick=self.game.last_tick)
+            rec, replaced = self._scripts().save(
+                name, code, schema, args.get("doc"), saved_tick=self.game.last_tick,
+                interface=iface, kind=kind, probe=found.get("probe"), shape=found.get("shape"))
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
         self.run_record.timeline.record("script_saved", name=name, bytes=size,
                                         code_sha256=rec["code_sha256"])
-        return {"status": "ok", "saved": name, "replaced": replaced,
-                "code_sha256": rec["code_sha256"],
-                "params": list(schema) if schema is not None else None, "gate": "ok"}
+        out: dict[str, Any] = {"status": "ok", "saved": name, "replaced": replaced,
+                               "version": rec["version"], "code_sha256": rec["code_sha256"],
+                               "params": list(schema) if schema is not None else None,
+                               "gate": "ok"}
+        out.update(self._block_note(rec))
+        if (rec.get("probe") or {}).get("block") and rec.get("kind") != "one-off" \
+                and plan_at is not None and origin_at is not None:
+            out.update(await self._book_store(rec, plan_at, origin_at))
+        return out
+
+    @staticmethod
+    def book_label(name: str, version: int) -> str:
+        return f"{name} v{version}"
+
+    async def _book_store(self, rec: dict, plan: dict, origin: tuple[float, float]) -> dict:
+        """The block's plan at its defaults as the blueprint "<name> v<version>" in the
+        character's Components book (actions/blueprints.lua), sent in parts: {book: label} or
+        {book_error: why} (the save stands either way)."""
+        label = self.book_label(rec["name"], rec["version"])
+        sig = blocks.signature(rec)
+        desc = "; ".join(x for x in (
+            "makes " + ", ".join(sig["makes"]) if sig.get("makes") else "",
+            "in " + ", ".join(sig["in"]) if sig.get("in") else "",
+            "out " + ", ".join(sig["out"]) if sig.get("out") else "",
+            f"size {sig['size']}" if sig.get("size") else "",
+            f"origin {blocks.fmt_num(origin[0])},{blocks.fmt_num(origin[1])}") if x)
+        icon = ((rec.get("interface") or {}).get("out") or [{}])[0].get("item") or \
+            ((rec.get("shape") or {}).get("makes") or [None])[0]
+        ents, lines = list(plan.get("entities") or []), list(plan.get("lines") or [])
+        parts = [{"entities": ents[i:i + BOOK_ENTITIES]}
+                 for i in range(0, len(ents), BOOK_ENTITIES)] + [{"lines": [ln]} for ln in lines]
+        for i, part in enumerate(parts):
+            args = {"label": label, "origin": {"x": origin[0], "y": origin[1]}, **part}
+            if i == 0:
+                args["description"] = desc[:500]
+                if icon:
+                    args["icon"] = icon
+            else:
+                args["append"] = True
+            res = self._action_result(await self.game.run_command(
+                protocol.BLUEPRINT_STORE, args, **self._wait_kwargs()))
+            if res.get("status") != protocol.S_FINISHED:
+                why = (res.get("report") or {}).get("detail") or res.get("detail") or \
+                    res.get("reason")
+                return {"book_error": f"not stored in the Components book: {why}"}
+        with contextlib.suppress(KeyError):
+            store = self._scripts()
+            had = store.load(rec["name"]).get("book") or []
+            store.update(rec["name"], book=sorted(set(had) | {label}))
+        return {"book": label}
+
+    async def _script_edit(self, args: dict) -> dict:
+        """Replace text in a stored script's code and save it as script_save does (under
+        save_as when given, else as the next version of the same name); its schema, doc,
+        interface and kind kept unless given. All edits or none."""
+        name = self._script_name(args)
+        rec = self._load_script(name)
+        edits = args.get("edits")
+        if not isinstance(edits, list) or not edits or len(edits) > MAX_SCRIPT_EDITS:
+            raise ArgError("bad_args", f"edits must be a list of 1 to {MAX_SCRIPT_EDITS} "
+                           "{old, new} objects")
+        code = rec["code"]
+        for i, e in enumerate(edits):
+            if not isinstance(e, dict) or set(e) != {"old", "new"} or not isinstance(
+                    e["old"], str) or not isinstance(e["new"], str) or not e["old"]:
+                raise ArgError("bad_args", f"edits[{i}] must be {{old, new}}: two strings, old "
+                               "not empty")
+            n = code.count(e["old"])
+            if n != 1:
+                raise ArgError("bad_args", f"edits[{i}].old occurs {n} times in {name} (after "
+                               "the edits before it); it must occur exactly once: nothing "
+                               "saved" + ("" if n else " (script_show shows the code)"))
+            code = code.replace(e["old"], e["new"], 1)
+        target = self._script_name(args, "save_as") if _given(args, "save_as") else name
+        save = {"name": target, "code": code}
+        for key in ("params_schema", "doc", "interface", "kind"):
+            v = args[key] if _given(args, key) else rec.get(key)
+            if v is not None:
+                save[key] = v
+        out = await self._script_save(save)
+        if out.get("status") == "ok":
+            out["edits"] = len(edits)
+        return out
+
+    async def _probe_script(self, code: str, schema: dict | None, name: str) -> dict:
+        """{probe, shape}: blocks.probe of the script (run at its defaults and with its origin
+        moved) and the shape of its plan at its defaults; {} when the sandbox or the game data
+        can't be had (the save goes on without)."""
+        try:
+            gd = await self.gamedata()
+            facts = plan_script.facts(gd)
+            params = plan_script.check_params(schema, {}) if schema is not None else {}
+        except Exception:  # noqa: BLE001 - a probe never stops a save
+            return {}
+
+        async def run(p: dict) -> dict | None:
+            try:
+                p = plan_script.check_params(schema, p) if schema is not None else p
+                res = await plan_script.run(code, p, facts, name=name)
+                if res.get("status") != "ok":
+                    return None
+                return plan_script.canonical_plan(res["plan"])
+            except (ValueError, KeyError, TypeError):
+                return None
+
+        try:
+            found = await blocks.probe(code, schema, params, run)
+        except Exception:  # noqa: BLE001
+            return {}
+        plan, used = found.pop("plan", None), found.pop("params", None) or params
+        out: dict[str, Any] = {"probe": found}
+        if plan is not None:
+            out["plan"] = plan
+            with contextlib.suppress(Exception):
+                origin = blocks.origin_of(blocks.origin_params(code, schema), used)
+                out["origin_at"] = origin
+                out["shape"] = blocks.shape(gd, plan, origin)
+        return out
+
+    def _block_note(self, rec: dict) -> dict:
+        """What script_save says of a script as a block: block {origin, size, makes} and what
+        it still lacks, one_off (why, what to do), and similar (scripts it may duplicate)."""
+        probe = rec.get("probe") or {}
+        shape = rec.get("shape") or {}
+        out: dict[str, Any] = {}
+        if rec.get("kind") != "one-off":
+            if probe.get("block"):
+                out["block"] = {"origin": probe.get("origin"),
+                                **{k: shape[k] for k in ("size", "makes") if shape.get(k)}}
+                if not rec.get("interface"):
+                    out["block"]["interface"] = ("not declared: give interface {in, out} "
+                                                 "(item, at [dx, dy] from the origin, rate)")
+            elif probe.get("block") is False:
+                out["one_off"] = f"{probe.get('why')}: {blocks.NOTE_ONE_OFF}"
+            elif probe.get("why"):
+                out["block_unchecked"] = probe["why"]
+        others = [r for r in self._scripts().records() if r["name"] != rec["name"]]
+        for group in blocks.duplicates([rec] + others, limit=50):
+            if rec["name"] in group:
+                out["similar"] = [n for n in group if n != rec["name"]][:6]
+                out["similar_ask"] = ("one block written again? place a copy or save a version "
+                                      "with a parameter instead of a new script")
+                break
+        return out
+
+    async def _backfill_probes(self, limit: int) -> None:
+        """Probe up to `limit` stored scripts saved before probes existed (no probe field)."""
+        store = self._scripts()
+        done = 0
+        for rec in store.records():
+            if done >= limit:
+                break
+            if "probe" in rec:
+                continue
+            found = await self._probe_script(rec["code"], rec.get("params_schema"), rec["name"])
+            if not found:
+                return
+            with contextlib.suppress(KeyError):
+                store.update(rec["name"], probe=found.get("probe"), shape=found.get("shape"))
+            done += 1
+
+    async def _blocks_retro(self) -> dict | None:
+        """The retrospective's `blocks` item (blocks.retro_item), shown when it changed since
+        it was last shown or every BLOCKS_RETRO_REPEAT-th retrospective."""
+        await self._backfill_probes(PROBE_BACKFILL)
+        item = blocks.retro_item(self._scripts().records())
+        if item is None:
+            return None
+        key = dumps({k: item.get(k) for k in ("duplicates", "one_offs")})
+        self._blocks_quiet = getattr(self, "_blocks_quiet", 0) + 1
+        if key == getattr(self, "_blocks_shown", None) and \
+                self._blocks_quiet < BLOCKS_RETRO_REPEAT:
+            return None
+        self._blocks_shown, self._blocks_quiet = key, 0
+        return item
+
+    def _count_placement(self, plan_name: str) -> None:
+        """A stored plan that a script made was built (some of it): one more copy of that
+        script, counted once per plan_sha256."""
+        with contextlib.suppress(Exception):
+            rec = self._load(plan_name)
+            src = plans.source_of(rec)
+            if src:
+                box = (rec.get("summary") or {}).get("bbox") or {}
+                at = [round((box["x1"] + box["x2"]) / 2, 1), round((box["y1"] + box["y2"]) / 2, 1)] \
+                    if all(k in box for k in ("x1", "y1", "x2", "y2")) else None
+                self._scripts().record_placement(src["script"], src["plan_sha256"], plan_name,
+                                                 self.game.last_tick, at)
 
     async def _script_check(self, gd: GameData, plan: dict, tiled: tuple | None,
                             inputs: Any) -> dict:
@@ -4617,6 +4907,14 @@ class FactorioServer(MCPServer):
                     "changed": plan_script.changed_hashes(before, now) or ["none recorded"]}
             try:
                 self._scripts().record_run(name, now)
+                rate = (out.get("rates") or {}).get("outputs") if want_rates else None
+                if rate:  # the rate per copy script_list shows: the last rates run's outputs
+                    top = sorted(rate.items(), key=lambda kv: -kv[1])[:3]
+                    self._scripts().update(name, rate={k: v for k, v in top if v > 0} or None)
+                if not rec.get("shape"):
+                    with contextlib.suppress(Exception):
+                        origin = blocks.origin_of(blocks.origin_params(code, schema), params)
+                        self._scripts().update(name, shape=blocks.shape(gd, plan, origin))
             except KeyError:
                 pass
         for k in ("printed", "printed_cut", "cpu_ms"):
@@ -4638,7 +4936,8 @@ class FactorioServer(MCPServer):
         kept = rec["runs"][-SCRIPT_RUNS_SHOWN:]
         runs = [{k: r[k] for k in ("params", "plan_sha256", "entities", "check_ok",
                                    "saved_as", "tick") if r.get(k) is not None} for r in kept]
-        out: dict[str, Any] = {"status": "ok", "name": name, "doc": rec.get("doc"),
+        out: dict[str, Any] = {"status": "ok", "name": name, "signature": blocks.signature(rec),
+                               "doc": rec.get("doc"),
                                "code_sha256": rec.get("code_sha256"),
                                "saved_tick": rec.get("saved_tick"),
                                "params_schema": rec.get("params_schema"),
@@ -4668,27 +4967,114 @@ class FactorioServer(MCPServer):
         return out
 
     async def _script_list(self, args: dict) -> dict:
-        store = self._scripts()
-        names = store.names()
-        start = self._whole(args, "start", 1, max(1, len(names)), 1)
-        page = store.listing(SCRIPT_LIST_CAP, start - 1)["scripts"]
-        out: dict[str, Any] = {"status": "ok", "scripts": page, "scripts_total": len(names),
-                               "from": start}
-        while len(dumps(out)) > RESULT_BYTES and len(page) > 1:
-            page.pop()
-        shown = names.index(page[-1]["name"]) + 1 if page else \
-            min(len(names), start - 1 + SCRIPT_LIST_CAP)
-        if shown < len(names):
-            out["more"] = f"scripts {shown + 1} to {len(names)} not listed: script_list with " \
-                          f"start {shown + 1}"
-        return out
+        await self._backfill_probes(PROBE_BACKFILL)
+        prefix, surface, near = self._list_filters(args)
+        recs = listing.select(self._scripts().records(), prefix, surface, near,
+                              listing.script_near)
+        out: dict[str, Any] = {"status": "ok", "count": len(recs)}
+        if not _given(args, "start") and not (prefix or surface or near):
+            out.update(listing.families([r["name"] for r in recs]))
+            top = sorted(recs, key=lambda r: (-blocks.placed_count(r),
+                                              -(r.get("saved_tick") or 0), r["name"]))
+            out["top"] = [listing.script_row(r) for r in top[:listing.SUMMARY_TOP]]
+            one_offs = sum(1 for r in recs if (r.get("probe") or {}).get("block") is False
+                           and r.get("kind") != "one-off")
+            if one_offs:
+                out["one_offs"] = one_offs
+            if len(recs) > listing.SUMMARY_TOP:
+                out["more"] = "rows: prefix, near {x, y, r}, surface or start"
+            return out
+        start = self._whole(args, "start", 1, max(1, len(recs)), 1)
+        out["from"] = start
+        return self._rows_page([listing.script_row(r) for r in recs], start, SCRIPT_LIST_CAP,
+                               "scripts", out)
 
     async def _script_delete(self, args: dict) -> dict:
         name = self._script_name(args)
+        try:
+            in_book = self._scripts().load(name).get("book")
+        except KeyError:
+            in_book = None
         deleted = self._scripts().delete(name)
+        out: dict[str, Any] = {"status": "ok", "name": name, "deleted": deleted}
         if deleted:
             self.run_record.timeline.record("script_deleted", name=name)
-        return {"status": "ok", "name": name, "deleted": deleted}
+        if deleted and in_book:
+            res = self._action_result(await self.game.run_command(
+                protocol.BLUEPRINT_REMOVE, {"prefix": f"{name} v"}, **self._wait_kwargs()))
+            removed = (res.get("report") or {}).get("removed")
+            if removed:
+                out["book_removed"] = removed
+        return out
+
+    async def _place_block(self, args: dict) -> dict:
+        """place_block: a stored block's blueprint from the Components book as ghosts, its
+        origin at x, y (actions/blueprints.lua blueprint_place); one more copy when any ghost
+        was placed."""
+        name = self._script_name(args)
+        rec = self._load_script(name)
+        version = self._whole(args, "version", 1, 10 ** 6, int(rec.get("version") or 1)) \
+            if _given(args, "version") else int(rec.get("version") or 1)
+        x, y = _number(args, "x"), _number(args, "y")
+        label = self.book_label(name, version)
+        res = self._action_result(await self.game.run_command(
+            protocol.BLUEPRINT_PLACE, {"label": label, "x": x, "y": y}, **self._wait_kwargs()))
+        rep = res.get("report") if isinstance(res.get("report"), dict) else {}
+        if rep.get("ghost_count"):
+            with contextlib.suppress(KeyError):
+                self._scripts().record_placement(name, f"blueprint:{label}@{blocks.fmt_num(x)},{blocks.fmt_num(y)}",
+                                                 label, self.game.last_tick, [x, y])
+        if isinstance(rep, dict):
+            _lists(rep, "placed", "skipped", "failed")
+        return shaping.drop_trivial_events(res)
+
+    async def orientation(self) -> str:
+        """What a fresh planner session reads first (live runs 2026-12-14: notes_read,
+        observe_self, spm, research and area_status took the first ~4 calls after each handoff),
+        read here by the same handlers and shaped as their results are, for the session's first
+        message: the notebook as text, the rest as compact JSON, each part bounded
+        (ORIENT_NOTES_CHARS, ORIENT_PART_BYTES). What it carried counts as seen
+        (_elide_unchanged): reading it again says unchanged. A part that fails says why."""
+        parts = []
+        for name in ORIENT_TOOLS:
+            if name not in self._allowed:
+                continue
+            try:
+                r = await self._handlers[name]({})
+                if name in shaping.SNAPSHOT_TOOLS:
+                    r = self._snapshots.apply(name, {}, r)
+                r = compact.apply(name, r)
+            except ArgError as e:
+                r = error_result(e.reason, e.detail)
+            except GameError as e:
+                r = error_result(e.code, e.detail)
+            except RconUnavailable as e:
+                r = error_result("game_unreachable", str(e))
+            if name == "notes_read" and r.get("status") == "ok":
+                parts.append(self._orient_notes(r))
+                continue
+            if r.get("status") == "ok":
+                self._elide_unchanged(name, r)  # nothing seen yet: this marks it seen
+                r = {k: v for k, v in r.items() if k != "status"}
+            label = "area_status (the whole factory)" if name == "area_status" else name
+            parts.append(f"## {label}\n{dumps(_trim(r, ORIENT_PART_BYTES))}")
+        return "\n\n".join(parts)
+
+    def _orient_notes(self, r: dict) -> str:
+        notes = r.get("notes") or ""
+        head = f"## notebook (notes_read){' - goal line: ' + r['goal'] if r.get('goal') else ''}"
+        total = r.get("notes_chars", len(notes))
+        if len(notes) > ORIENT_NOTES_CHARS or total > len(notes):
+            shown = notes[:ORIENT_NOTES_CHARS]
+            return (f"{head}\n{shown}\n[characters {len(shown)} to {total} not shown: "
+                    f"notes_read with from_char {len(shown)}]")
+        self._seen_notes(notes)
+        return f"{head}\n{notes if notes.strip() else '(empty)'}"
+
+    def _seen_notes(self, notes: str) -> None:
+        """This session has the notebook as `notes` (it wrote it, or the session's first message
+        carried it): a notes_read of the same first page says UNCHANGED (_elide_unchanged)."""
+        self.__dict__.setdefault("_last_blocks", {})["notes"] = notes[:NOTES_PAGE]
 
     async def _notes_read(self, args: dict) -> dict:
         notes = self.run_record.notes_read()
@@ -4752,7 +5138,14 @@ class FactorioServer(MCPServer):
                            "problems and next steps: keep them, and drop only what is no longer "
                            "true. If you really mean to replace it, pass replace: true.")
         self.run_record.notes_write(text)
-        out = {"status": "ok", "chars": len(text), "bytes": size}
+        stored = self.run_record.notes_read()
+        out: dict[str, Any] = {"status": "ok", "chars": len(stored), "bytes": size,
+                               "sha1": hashlib.sha1(stored.encode("utf-8")).hexdigest()[:10]}
+        headings = [ln.strip()[:60] for ln in stored.splitlines() if ln.startswith("#")]
+        if headings:
+            out["headings"] = headings[:NOTES_HEADINGS]
+        out["stored"] = "exactly the text you wrote: no need to read it back"
+        self._seen_notes(stored)
         if size > NOTES_WARN_BYTES:
             out["warning"] = (f"the notebook is {size} bytes; it is read in every session, so "
                               f"keep it under {NOTES_WARN_BYTES}: summarise, drop history")
@@ -4995,6 +5388,10 @@ def _fit(result: dict) -> dict:
 
 # ------------------------------------------------------------------ what Claude sees
 
+ListStart = Annotated[int | None, Field(description="First row (1-based).")]
+ListPrefix = Annotated[str | None, Field(description="Name prefix.")]
+ListNear = Annotated[dict[str, float] | None, Field(description="{x, y, r}.")]
+ListSurface = Annotated[str | None, Field(description="Surface name.")]
 Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
                                        "Required, not blank.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
@@ -6715,8 +7112,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("area_notes", {"text": text, "notes": notes}))
 
     async def continue_command(why: Why) -> str:
-        """Resume your last command after it yielded (the real-time cap per call, about 2
-        minutes). The game runs until it ends or yields again."""
+        """Resume your last command after it yielded (about 2 minutes a call), or wait up to 5
+        minutes for a delegated session's report (less on an alert: woken)."""
         return dumps(await server.dispatch("continue_command", {"why": why}))
 
     async def cancel(why: Why) -> str:
@@ -7070,13 +7467,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                          if v is not None}))
 
     async def plan_list(
-        start: Annotated[int | None, Field(
-            description="List from this plan on (1-based, in name order; default 1).")] = None,
+        start: ListStart = None, prefix: ListPrefix = None, near: ListNear = None,
+        surface: ListSurface = None,
     ) -> str:
-        """Your stored plans in this game, in name order: name, entries, entities, bbox, ok
-        (its check when stored), saved_tick, script (when one of your scripts made it). count
-        is how many you have; a page lists at most 50 (more says where to go on)."""
-        args = {"start": start}
+        """Your stored plans: count, families and recent; with a filter or start, rows
+        (50 a page) of name, size, at (top-left), script, ok false."""
+        args = {"start": start, "prefix": prefix, "near": near, "surface": surface}
         return dumps(await server.dispatch("plan_list", {k: v for k, v in args.items()
                                                          if v is not None}))
 
@@ -7170,12 +7566,14 @@ SCRIPT_SAVE_DOC = (
     "plankit (below); no names or attributes starting with _, no format / format_map, no "
     "open, eval, exec, compile, getattr, setattr, type, object, id or hash; no async, await "
     "or yield. The same code, params and game data always give the same plan. "
-    + _script_limits() + " Returns saved, replaced, code_sha256, params (the schema's names) "
-    "and gate.\nplankit reference: ")
+    + _script_limits() + " A block is run at its defaults and with its origin params moved: "
+    "its plan must move whole. Returns saved, replaced, version, code_sha256, params, gate, "
+    "and block {origin, size, makes} or one_off (why), similar (scripts it may repeat)."
+    "\nplankit reference: ")
 
 SCRIPT_RUN_DOC = (
-    "Run one of your stored scripts (name), or code given here (a trial, not stored), in the "
-    "sandbox and get its plan; no game time passes, nothing is built. params are checked "
+    "Run a stored script or trial code in the sandbox and get its plan. Give name (one of "
+    "your scripts) or code (a trial, not stored). No game time passes, nothing is built. params are checked "
     "against the script's params_schema (defaults filled, unknown names refused); without a "
     "schema they pass as given. The returned plan is put on the 0.5 grid and checked as "
     "build_plan's format. Then, unless check is false, it is checked as plan_check checks it "
@@ -7215,9 +7613,36 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
                         "pass through as given.")] = None,
         doc: Annotated[str | None, Field(
             description="Your own note on the script, at most 300 characters.")] = None,
+        interface: Annotated[dict[str, Any] | None, Field(
+            description="A block's inputs and outputs: {in: [{item, at: [dx, dy] from the "
+                        "origin, rate? per second per copy}], out: [...]}, at most 8 each.")
+        ] = None,
+        kind: Annotated[str | None, Field(
+            description="\"one-off\" for a layout built once (no origin, no block note); "
+                        "default \"block\".")] = None,
     ) -> str:
         return dumps(await call("script_save", {"name": name, "code": code,
-                                                "params_schema": params_schema, "doc": doc}))
+                                                "params_schema": params_schema, "doc": doc,
+                                                "interface": interface, "kind": kind}))
+
+    async def script_edit(
+        name: Annotated[str, Field(description="One of your stored scripts.")],
+        edits: Annotated[list[dict[str, str]], Field(
+            description="[{old, new}]: each old must occur exactly once; all or none.")],
+        save_as: Annotated[str | None, Field(
+            description="Save the result as a new script; default: a new version of name.")
+        ] = None,
+        doc: Annotated[str | None, Field(description="A new doc (default: kept).")] = None,
+        params_schema: Annotated[dict[str, Any] | None, Field(
+            description="A new params_schema (default: kept).")] = None,
+        interface: Annotated[dict[str, Any] | None, Field(
+            description="A new interface (default: kept).")] = None,
+    ) -> str:
+        """Replace text in a stored script and save it. Saves as script_save does (same
+        checks and block note): change a few lines without sending the script whole."""
+        return dumps(await call("script_edit", {
+            "name": name, "edits": edits, "save_as": save_as, "doc": doc,
+            "params_schema": params_schema, "interface": interface}))
 
     async def script_run(
         name: Annotated[str | None, Field(
@@ -7253,21 +7678,22 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
             description="At most this many lines (default: as many as fit in one reply; more "
                         "says where to go on).")] = None,
     ) -> str:
-        """One of your stored scripts: name, doc, code_sha256, saved_tick, params_schema, runs
+        """One stored script in full. Its name, signature, doc, code_sha256, saved_tick, params_schema, runs
         (the last 5: params, plan_sha256, entities, check_ok, saved_as, tick), lines_total and
         the code itself from from_line, as far as fits in one reply."""
         return dumps(await call("script_show", {"name": name, "from_line": from_line,
                                                 "lines": lines}))
 
     async def script_list(
-        start: Annotated[int | None, Field(
-            description="List from this script on (1-based, in name order; default 1).")
-        ] = None,
+        start: ListStart = None, prefix: ListPrefix = None, near: ListNear = None,
+        surface: ListSurface = None,
     ) -> str:
-        """Your stored scripts in this game, in name order: name, doc, bytes, params (the
-        schema's names), last_run_tick. scripts_total is how many you have; a page lists at
-        most 20 (more says where to go on)."""
-        return dumps(await call("script_list", {"start": start}))
+        """Your block library: a summary, or rows. Summary: count, families, top (most placed),
+        one_offs. With a filter or start, rows: name, v, makes, io (in / out item@dx,dy from
+        the origin, rate per copy), size, origin, placed, one_off. Look here before writing a
+        script; script_show has one in full."""
+        return dumps(await call("script_list", {"start": start, "prefix": prefix,
+                                                "near": near, "surface": surface}))
 
     async def script_delete(
         name: Annotated[str, Field(description="One of your stored scripts.")],
@@ -7275,9 +7701,24 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
         """Delete one of your stored scripts (plans saved from it stay)."""
         return dumps(await call("script_delete", {"name": name}))
 
+    async def place_block(
+        name: Annotated[str, Field(description="One of your stored blocks.")],
+        x: Annotated[float, Field(description="Where its origin goes (map tiles).")],
+        y: Annotated[float, Field(description="See x.")],
+        why: Why,
+        version: Annotated[int | None, Field(
+            description="Its blueprint's version (default: the latest).")] = None,
+    ) -> str:
+        """Place a block's blueprint as ghosts at x, y. From your Components blueprint book,
+        its origin at x, y; construction robots build it. A saved block is also stored there as the blueprint
+        "<name> v<version>". Reports as build_plan as_ghosts."""
+        return dumps(await call("place_block", {"name": name, "x": x, "y": y, "why": why,
+                                                "version": version}))
+
     script_save.__doc__ = SCRIPT_SAVE_DOC + plan_script.reference_text()
     script_run.__doc__ = SCRIPT_RUN_DOC
-    return [script_save, script_run, script_show, script_list, script_delete]
+    return [script_save, script_edit, script_run, script_show, script_list, script_delete,
+            place_block]
 
 
 def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,

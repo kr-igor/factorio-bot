@@ -53,7 +53,7 @@ async def test_script_copy_two_sizes_built_and_the_same_plan_next_session(
     run, calls, entries = calls_of(dsettings, run_id)
     assert [c["tool"] for c in calls] == [s["call"] for s in first]
     listed, saved, run_a, run_b, build_a, build_b, area = (c["result"] for c in calls)
-    assert listed["scripts"] == [] and listed["scripts_total"] == 0   # a fresh map
+    assert listed["top"] == [] and listed["count"] == 0   # a fresh map
     assert saved["status"] == "ok" and saved["saved"] == SCRIPT_COPY_NAME, saved
     params = script_copy_params(X0, Y0)
     for r, key in ((run_a, "a"), (run_b, "b")):
@@ -79,8 +79,8 @@ async def test_script_copy_two_sizes_built_and_the_same_plan_next_session(
     run2, calls2, _ = calls_of(dsettings, run_id2)
     assert run2.scripts_dir == run.scripts_dir
     listed2, again = (c["result"] for c in calls2)
-    assert listed2["scripts_total"] == 1
-    assert [s["name"] for s in listed2["scripts"]] == [SCRIPT_COPY_NAME]
+    assert listed2["count"] == 1
+    assert [s["name"] for s in listed2["top"]] == [SCRIPT_COPY_NAME]
     assert again["status"] == "ok" and again["plan_sha256"] == run_a["plan_sha256"], again
     assert "differs_from_last" not in again
 
@@ -95,4 +95,4 @@ async def test_script_copy_two_sizes_built_and_the_same_plan_next_session(
                          "list my scripts")
     run3, calls3, _ = calls_of(dsettings, run_id3)
     assert run3.scripts_dir != run.scripts_dir
-    assert calls3[0]["result"]["scripts"] == [] and calls3[0]["result"]["scripts_total"] == 0
+    assert calls3[0]["result"]["top"] == [] and calls3[0]["result"]["count"] == 0

@@ -241,6 +241,7 @@ class ActiveRun:
 
 HANDOFF_HARD_MARGIN = 40_000  # tokens past the handoff threshold at which the process is stopped
 HANDOFF_REPEAT_CALLS = 15  # tool calls after a notice before it is repeated
+ORIENT_TIMEOUT_S = 30.0  # the reads a new session's first message carries (_oriented)
 
 
 def run_pauses(run: Run) -> bool:
@@ -723,6 +724,7 @@ class Daemon:
         if exec_settings is not None or s.specialists:
             a.delegation = delegate.Delegation(
                 timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
+                continue_s=s.delegate_continue_s,
                 grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
                 executor=exec_settings is not None,
                 starter=lambda d, brief: self._start_executor(
@@ -766,6 +768,10 @@ class Daemon:
                                     usage=a.guard.usage())
             resume_text = launcher.resume_prompt(**{k: (resume_from or {}).get(k) for k in
                                                     ("reason", "cap", "checkpoint", "check", "text")})
+            if resume_session:
+                resume_text = await self._oriented(a, server, resume_text)
+            elif first_text:
+                first_text = await self._oriented(a, server, first_text)
             argv = launcher.claude_argv(s, config_path, prompt_path, run.objective,
                                         resume_session, resume_text,
                                         lessons.prompt_section(
@@ -789,6 +795,23 @@ class Daemon:
             return
         a.session_id = resume_session
         log.info("run %s: Claude Code playing; run dir %s", run.dir_name, run.dir)
+
+    async def _oriented(self, a: ActiveRun, server: Any, text: str) -> str:
+        """A handoff or resume prompt with the state the session would read first (notebook,
+        character, spm, research, factory overview: tools.FactorioServer.orientation), when the
+        prompt asks for those reads; the prompt as it is if the reads fail or take too long."""
+        if launcher.READ_AND_OBSERVE not in text:
+            return text
+        t0 = time.monotonic()
+        try:
+            status = await asyncio.wait_for(server.orientation(), ORIENT_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001 - the session reads them itself, as before
+            log.warning("run %s: no orientation for the new session: %s", a.run.dir_name, e)
+            a.run.timeline.record("orientation", ok=False, error=f"{type(e).__name__}: {e}")
+            return text
+        a.run.timeline.record("orientation", ok=True, chars=len(status),
+                              duration_s=round(time.monotonic() - t0, 3))
+        return launcher.oriented(text, status)
 
     async def _start_executor(self, a: ActiveRun, es: Settings, game: GameClient,
                               d: delegate.Delegation, brief: str) -> delegate.ExecutorSession:

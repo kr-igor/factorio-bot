@@ -89,4 +89,53 @@ def listed(name: str, description: str, schema: dict) -> tuple[str, dict]:
 
 def full_help(name: str, description: str, schema: dict) -> dict:
     return {"status": "ok", "name": name, "tier": tier_of(name), "description": description,
-            "schema": schema}
+            "schema": schema, "example": example(name, schema)}
+
+
+# ------------------------------------------------------------------ examples
+
+# A correct call of the tools refused most as bad_args or looked up with tool_help in the live
+# runs (2026-12-14: platform_build, belt_line, route, do, place_ghost, trace, plan_rates, ...);
+# a bad_args refusal and tool_help carry it. Other tools get one made from the schema (example).
+EXAMPLES: dict[str, dict] = {
+    "platform_build": {"platform": "science-1",
+                       "tiles": [{"x1": -2, "y1": -8, "x2": 3, "y2": -4}],
+                       "entities": [{"name": "asteroid-collector", "x": 0, "y": -6,
+                                     "direction": "north"}], "why": "..."},
+    "route": {"kind": "belt", "start": {"x": 10.5, "y": 20.5, "direction": "east"},
+              "goal": {"join": {"x": 40.5, "y": 22.5}, "lane": "left"},
+              "tier": "fast-transport-belt", "save_as": "iron_feed"},
+    "belt_line": {"x": -92.5, "y": 291.5},
+    "do": {"steps": [{"tool": "place", "args": {"item": "wooden-chest", "x": 1.5, "y": 2.5}},
+                     {"tool": "insert", "args": {"unit_number": {"unit_number_of": 1},
+                                                 "item": "coal", "count": 5}}], "why": "..."},
+    "place_ghost": {"name": "assembling-machine-2", "x": 10.5, "y": 20.5, "direction": "north",
+                    "recipe": "iron-gear-wheel", "why": "..."},
+    "trace": {"item": "iron-gear-wheel", "x": 10, "y": 20},
+    "plan_rates": {"plan_name": "smelter", "inputs": {"-320.5,95.5": {"iron-ore": 30}}},
+    "script_run": {"name": "smelter_v1", "params": {"furnaces": 24}, "save_as": "smelter_a"},
+    "supply": {"items": ["iron-plate"], "x1": -300, "y1": 260, "x2": -100, "y2": 330},
+    "lesson": {"text": "One short sentence: the fact.",
+               "evidence": {"tool": "place", "tick": 1200, "result_quote": "..."}},
+    "delegate": {"task": "...", "done_when": "...", "max_calls": 40},
+}
+_SAMPLE = {"string": "...", "number": 0, "integer": 1, "boolean": True, "array": [],
+           "object": {}}
+
+
+def example(name: str, schema: dict) -> dict:
+    """A correct call of `name`: EXAMPLES, or its required parameters with a sample of each type
+    (an enum's first value)."""
+    if name in EXAMPLES:
+        return EXAMPLES[name]
+    props = schema.get("properties") or {}
+    out: dict[str, Any] = {}
+    for k in schema.get("required") or []:
+        p = props.get(k) if isinstance(props.get(k), dict) else {}
+        if p.get("enum"):
+            out[k] = p["enum"][0]
+            continue
+        t = p.get("type") or next((x.get("type") for x in p.get("anyOf") or []
+                                   if isinstance(x, dict) and x.get("type")), "string")
+        out[k] = _SAMPLE.get(t, "...")
+    return out

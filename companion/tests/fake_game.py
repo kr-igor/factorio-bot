@@ -63,7 +63,8 @@ KINDS = ("walk_to", "ride", "pave", "mine", "craft", "place", "pickup", "insert"
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
          "attack_base", "use_item", "grid_insert", "grid_remove", "rocket_silo",
          "platform_create", "platform_schedule", "platform_requests", "landing_pad_requests",
-         "platform_build")
+         "platform_build", "blueprint_store", "blueprint_remove", "blueprint_list",
+         "blueprint_place")
 
 
 def _encode(req_id: int, ptype: int, body: bytes) -> bytes:
@@ -125,6 +126,7 @@ class FakeGame:
         self.health = 250.0
         self.alive = True
         self.inventory: dict[str, int] = {"wood": 0, "iron-plate": 8, "burner-mining-drill": 1}
+        self.book: dict[str, dict] = {}  # the Components blueprint book (blueprint_store)
         self.entities: list[dict] = [
             # (real trees and rocks have no unit_number; scan leaves it out for them, and the
             # fake's mine finds them by it)
@@ -768,6 +770,37 @@ class FakeGame:
             if args.get("recipe"):
                 ghost["recipe"] = args["recipe"]
             cmd["report"].setdefault("ghost", ghost)
+        elif kind == "blueprint_store":
+            # the Components book: label -> {origin-relative entities, lines, description, icon}
+            bp = self.book.get(args["label"]) if args.get("append") else None
+            if bp is None:
+                bp = self.book[args["label"]] = {"entities": [], "lines": [],
+                                                 "description": args.get("description"),
+                                                 "icon": args.get("icon")}
+            o = args["origin"]
+            for e in args.get("entities") or []:
+                bp["entities"].append({**e, "x": e["x"] - o["x"], "y": e["y"] - o["y"]})
+            bp["lines"] += args.get("lines") or []
+            cmd["report"].setdefault("label", args["label"])
+            cmd["report"].setdefault("entities", len(bp["entities"]))
+        elif kind == "blueprint_remove":
+            gone = [k for k in self.book if k == args.get("label") or (
+                args.get("prefix") and k.startswith(args["prefix"]))]
+            for k in gone:
+                del self.book[k]
+            cmd["report"].setdefault("removed", gone)
+        elif kind == "blueprint_place":
+            bp = self.book.get(args.get("label"))
+            placed = []
+            for e in (bp or {}).get("entities", []):
+                unit = max([x.get("unit_number", 0) for x in self.entities] + [100]) + 1
+                pos = {"x": e["x"] + args["x"], "y": e["y"] + args["y"]}
+                self.entities.append({"unit_number": unit, "name": e["name"],
+                                      "type": "entity-ghost", "position": pos,
+                                      "direction": e.get("direction", "north")})
+                placed.append({"name": e["name"], "position": pos})
+            cmd["report"].setdefault("ghost_count", len(placed))
+            cmd["report"].setdefault("placed", placed)
         elif kind == "cancel_ghosts" and all(_num(args.get(k)) for k in ("x1", "y1", "x2", "y2")):
             gone = [e for e in self.entities if e["type"] == "entity-ghost" and
                     args["x1"] <= e["position"]["x"] <= args["x2"] and

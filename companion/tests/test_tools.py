@@ -32,7 +32,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "ride", "pave", "min
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
              "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill",
              "rebuild_list", "rebuild_plan"}
-ALL_TOOLS |= {"tool_help", "script_save", "script_run", "script_show", "script_list", "script_delete"}
+ALL_TOOLS |= {"tool_help", "script_save", "script_edit", "place_block", "script_run", "script_show", "script_list", "script_delete"}
 
 
 def _tool_calls(run):
@@ -254,7 +254,7 @@ async def test_continue_command_resumes_after_cap(tools, fake_game, settings, ru
 
 async def test_continue_without_command(tools):
     r = await tools.call("continue_command", {"why": "x"})
-    assert r["status"] == "error" and r["reason"] == "no_command"
+    assert r["status"] == "ok" and r["running"] is False and "nothing is running" in r["detail"]
 
 
 async def test_cancel_yielded_command(tools, fake_game, settings):
@@ -1297,7 +1297,7 @@ async def test_notes_round_trip(tools, run):
     assert (await tools.call("notes_read"))["notes"] == ""
     r = await tools.call("notes_write", {"text": "trees to the east"})
     assert r["status"] == "ok"
-    assert (await tools.call("notes_read"))["notes"] == "trees to the east"
+    assert (await tools.call("notes_read"))["notes"] == "unchanged since you last saw it"
     assert run.notes_read() == "trees to the east"
     assert [e["tool"] for e in _tool_calls(run)] == ["notes_read", "notes_write", "notes_read"]
     r = await tools.call("notes_write", {"text": 5})
@@ -1416,7 +1416,8 @@ async def test_notes_write_too_long_is_refused(tools, run):
     assert r["reason"] == "notes_too_long" and "Summarise" in r["detail"]
     assert run.notes_read() == ""
     r = await tools.call("notes_write", {"text": "x" * 3000})
-    assert r == {"status": "ok", "chars": 3000, "bytes": 3000}
+    assert {k: r[k] for k in ("status", "chars", "bytes")} == {"status": "ok", "chars": 3000,
+                                                                "bytes": 3000}
     r = await tools.call("notes_write", {"text": "x" * 6000})
     assert r["status"] == "ok" and "summarise" in r["warning"]
     # a long notebook from before the cap may be condensed, not grown
@@ -2042,11 +2043,22 @@ async def test_an_unchanged_block_is_sent_once_a_session(tools, fake_game):
 
 async def test_an_unchanged_notebook_is_sent_once_until_a_compaction(tools, fake_game):
     from autopilot import tools as tools_mod
-    await tools.call("notes_write", {"text": "plan: more iron"})
+    tools.server.run_record.notes_write("plan: more iron")
     assert (await tools.call("notes_read", {}))["notes"] == "plan: more iron"
     assert (await tools.call("notes_read", {}))["notes"] == tools_mod.UNCHANGED
     tools.server.forget_seen()
     assert (await tools.call("notes_read", {}))["notes"] == "plan: more iron"
+
+
+async def test_notes_write_confirms_what_is_stored_and_a_read_back_is_unchanged(tools, fake_game):
+    from autopilot import tools as tools_mod
+    text = "# State\niron 30/s\n# Next\n- copper\n"
+    w = await tools.call("notes_write", {"text": text})
+    assert w["status"] == "ok" and w["chars"] == len(text) and w["headings"] == ["# State", "# Next"]
+    assert len(w["sha1"]) == 10 and "stored" in w
+    assert (await tools.call("notes_read", {}))["notes"] == tools_mod.UNCHANGED
+    tools.server.forget_seen()  # after a compaction the text comes back in full
+    assert (await tools.call("notes_read", {}))["notes"] == text
 
 
 async def test_stock_rows_are_lists_in_stock_row_order():

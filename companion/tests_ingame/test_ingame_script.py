@@ -81,7 +81,7 @@ def _script_copy(h, tmp_path, x0, y0):
         run = Run.create(settings.runs_dir, "ingame-script", "test", setup, {})
         server = build_server(game, run, settings)
         listed = await call(server, "script_list", {})
-        assert listed["scripts"] == [] and listed["scripts_total"] == 0, listed
+        assert listed["top"] == [] and listed["count"] == 0, listed
         saved = await call(server, "script_save", {"name": SCRIPT_COPY_NAME,
                                                    "code": SCRIPT_COPY_CODE,
                                                    "params_schema": SCRIPT_COPY_SCHEMA})
@@ -140,7 +140,7 @@ def _script_copy(h, tmp_path, x0, y0):
         assert run2.scripts_dir == run.scripts_dir
         server = build_server(game, run2, settings)
         listed = await call(server, "script_list", {})
-        assert [s["name"] for s in listed["scripts"]] == [SCRIPT_COPY_NAME], listed
+        assert [s["name"] for s in listed["top"]] == [SCRIPT_COPY_NAME], listed
         again = await call(server, "script_run", {"name": SCRIPT_COPY_NAME,
                                                   "params": params["a"]})
         assert again["status"] == "ok" and again["plan_sha256"] == out["a"], again
@@ -150,7 +150,7 @@ def _script_copy(h, tmp_path, x0, y0):
                            {**setup2, "lineage_id": "freshmap0123456789abcdef"}, {})
         assert other.scripts_dir != run.scripts_dir
         fresh = await call(build_server(game, other, settings), "script_list", {})
-        assert fresh["scripts"] == [] and fresh["scripts_total"] == 0, fresh
+        assert fresh["top"] == [] and fresh["count"] == 0, fresh
         await client.close()
 
     asyncio.run(second())
