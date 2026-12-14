@@ -282,7 +282,14 @@ class Settings:
     # at a handoff cost of about 3 calls per session (notes_read, observe_self, goal; 7% of 44
     # turns) plus the notebook's 1 to 1.5k tokens. Lower thresholds lose more to handoffs than
     # they save (70000: 28 turns, 11% in handoff calls, 45k per turn).
-    handoff_tokens: int = 100_000
+    # 80000 since the planner's tools load on demand (planner_tool_search): its fixed part F fell
+    # from ~32k to ~15k, so at 80000 a session has more room than before at 100000 and
+    # re-reads ~47k per turn instead of ~66k (live run 2026-12-13: 506 turns, 66k mean).
+    handoff_tokens: int = 80_000
+    # The planner's game tools load on demand too (AUTOPILOT_PLANNER_TOOL_SEARCH).
+    planner_tool_search: bool = True
+    # An executor is told to report past this many context tokens (AUTOPILOT_EXECUTOR_CONTEXT).
+    executor_context_tokens: int = 60_000
     autocompact_tokens: int = 180_000
     # Claude Code's --effort (low, medium, high, xhigh, max); None: its default
     # (AUTOPILOT_EFFORT).
@@ -501,7 +508,10 @@ class Settings:
             "unreachable_give_up_s": float(env.get("AUTOPILOT_UNREACHABLE_GIVE_UP_S", "5")),
             "claude_bin": env.get("AUTOPILOT_CLAUDE_BIN", "claude"),
             "claude_model": env.get("AUTOPILOT_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL,
-            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 100_000)),
+            "handoff_tokens": int(_non_negative(env, "AUTOPILOT_HANDOFF_TOKENS", 80_000)),
+            "planner_tool_search": _flag(env, "AUTOPILOT_PLANNER_TOOL_SEARCH", True),
+            "executor_context_tokens": int(_non_negative(env, "AUTOPILOT_EXECUTOR_CONTEXT",
+                                                         60_000)),
             "autocompact_tokens": int(env.get("AUTOPILOT_AUTOCOMPACT_TOKENS", "180000")),
             "effort": _effort(env.get("AUTOPILOT_EFFORT")),
             "max_wall_s": _positive(env, "AUTOPILOT_MAX_WALL_S", float),

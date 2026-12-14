@@ -13,7 +13,7 @@ from autopilot.runs import Run
 from test_fake_claude_judges import kinds, step_until
 
 OBJ = "Walk to the nearest tree and chop it down"
-HIGH = 135_000
+HIGH = 100_000   # past the 80k handoff threshold, under the 120k hard stop
 DONE = "OBJECTIVE COMPLETE"
 
 

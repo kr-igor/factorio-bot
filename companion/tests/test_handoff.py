@@ -5,7 +5,7 @@ from autopilot.runs import Run
 from test_fake_claude_judges import kinds, step_until
 
 OBJ = "Walk to the nearest tree and chop it down"
-LOW, HIGH, HARD = 50_000, 135_000, 175_000
+LOW, HIGH, HARD = 50_000, 100_000, 135_000   # threshold 80k, hard stop at 120k
 DONE = "OBJECTIVE COMPLETE"
 
 
@@ -75,5 +75,31 @@ async def test_a_verdict_wins_over_handoff(daemon, fake_game, fake_claude, dsett
 
 def test_settings():
     from autopilot.config import Settings
-    assert Settings.from_env({}).handoff_tokens == 100_000
+    assert Settings.from_env({}).handoff_tokens == 80_000
     assert Settings.from_env({"AUTOPILOT_HANDOFF_TOKENS": "0"}).handoff_tokens == 0
+
+
+async def test_the_planners_tools_load_on_demand(daemon, fake_game, fake_claude, dsettings):
+    fake_claude.set(steps=[call(LOW)], result=DONE)
+    await play(daemon, fake_game, dsettings)
+    rec = fake_claude.launches()[0]
+    argv = rec["argv"]
+    assert "ToolSearch" in argv[argv.index("--tools") + 1]
+    assert rec["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
+
+async def test_planner_tool_search_can_be_turned_off(daemon, fake_game, fake_claude, dsettings):
+    dsettings.planner_tool_search = False
+    fake_claude.set(steps=[call(LOW)], result=DONE)
+    await play(daemon, fake_game, dsettings)
+    rec = fake_claude.launches()[0]
+    assert rec["argv"][rec["argv"].index("--tools") + 1] == ""
+    assert rec["env"]["ENABLE_TOOL_SEARCH"] is None
+
+
+def test_executor_context_is_its_own_setting():
+    from autopilot.config import Settings
+    assert Settings.from_env({}).executor_context_tokens == 60_000
+    assert Settings.from_env({"AUTOPILOT_EXECUTOR_CONTEXT": "50000"}).executor_context_tokens \
+        == 50_000
+    assert Settings.from_env({"AUTOPILOT_PLANNER_TOOL_SEARCH": "0"}).planner_tool_search is False

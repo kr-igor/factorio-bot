@@ -104,7 +104,6 @@ EXECUTOR_MCP_FILE = "mcp-executor.json"
 EXECUTOR_PROMPT_FILE = "system-prompt-executor.md"
 EXECUTOR_TRANSCRIPT_FILE = "transcript-executor.jsonl"
 EXECUTOR_STDERR_FILE = "executor-stderr.log"
-EXECUTOR_CONTEXT_FRACTION = 0.6  # of handoff_tokens: past it the executor is told to report
 SERVER_STOP_TIMEOUT_S = 3.0
 USAGE_SEND_S = 30.0  # the window's token line (ap_usage) this often while a run is live
 USAGE_RECORD_S = 300.0  # a timeline `usage` entry this often
@@ -765,9 +764,13 @@ class Daemon:
                                             run.adjustments_path, "planner",
                                             _places_in_play(run))
                                         + mistakes.prompt_section(run.timeline.path),
-                                        first_text=first_text)
+                                        first_text=first_text,
+                                        tool_search=s.planner_tool_search)
+            env = launcher.claude_env(s)
+            if s.planner_tool_search:
+                env["ENABLE_TOOL_SEARCH"] = "true"
             a.claude = await launcher.ClaudeProcess.start(
-                argv, launcher.claude_env(s), cwd, run.dir / TRANSCRIPT_FILE,
+                argv, env, cwd, run.dir / TRANSCRIPT_FILE,
                 stderr_path=run.dir / STDERR_FILE,
                 on_event=lambda event: self._on_claude_event(a, event))
         except Exception as e:  # noqa: BLE001 - Claude can't be started: end the run cleanly
@@ -804,7 +807,7 @@ class Daemon:
 
         def notice() -> str | None:
             limit = (es.specialist_context_tokens if d.area
-                     else int(es.handoff_tokens * EXECUTOR_CONTEXT_FRACTION))
+                     else es.executor_context_tokens)
             if limit and session.context >= limit:
                 return "your context is nearly full: reply with your report now and stop"
             return None
