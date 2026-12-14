@@ -3,7 +3,8 @@
 -- is running, for the run's force, on every surface it has buildings on (surfaces.lua); every event
 -- carries `surface` (its name). Only what the force has charted (honesty.sight): Claude sees only
 -- what its map shows. The map scan (resources, enemies, pollution) is of the home surface, the
--- character's when the run started; defences, construction, trains, supply and contamination
+-- character's when the run started, and of the planet the character stands on when that is
+-- another one (it landed there: resources and enemies only, kept per planet); defences, construction, trains, supply and contamination
 -- are checked on every surface, each with its own state, one other surface per tick in turn.
 --
 --   resources_charted      newly charted chunks hold ore patches not seen before:
@@ -132,6 +133,34 @@ local function data()
   return d
 end
 
+-- The chart scan's state of a planet other than home that the character landed on (the same
+-- fields as the home's, which are in storage.watch itself): storage.watch.scans[name].
+local function scan_state(d, name)
+  d.scans = d.scans or {}
+  local s = d.scans[name]
+  if s == nil then
+    s = {queue = {}, head = 1, tail = 0, queued = {}, scanned = {}, patches = {}, next_patch = 1,
+         chunk_patch = {}, pending_patches = {}, enemies_known = {}, spawners = {},
+         pending_enemies = {}, away = true}
+    d.scans[name] = s
+  end
+  return s
+end
+watch.scan_state = scan_state
+
+-- The planet's surface the character stands on when it is not the home surface; nil at home, on
+-- a platform or in flight.
+local function away_planet(character, home)
+  local ok, s, planet = pcall(function()
+    local sf = character.surface
+    return sf, sf.planet
+  end)
+  if not ok or s == nil or planet == nil or s == home then return nil end
+  local okp, pod = pcall(function() return character.cargo_pod end)
+  if okp and pod ~= nil then return nil end
+  return s
+end
+
 -- The run's force, its home surface and character, or nil. The home surface is the character's
 -- surface when the run started (nauvis): the map scan, the enemy bases and the pollution check
 -- stay on it however far the character travels. The other checks follow the force's buildings
@@ -161,22 +190,35 @@ end
 
 -- on_chunk_charted: queue the chunk of the run's force and surface.
 function watch.on_chunk_charted(ev)
-  local force, surface = context()
+  local force, surface, character = context()
   if force == nil or ev.position == nil then return end
   local ok, same = pcall(function()
     return (ev.force == nil or ev.force == force or ev.force.name == force.name) and
            (ev.surface_index == nil or surface.index == nil or ev.surface_index == surface.index)
   end)
-  if not ok or not same then return end
-  enqueue(data(), ev.position.x, ev.position.y, false)
+  if ok and same then
+    enqueue(data(), ev.position.x, ev.position.y, false)
+    return
+  end
+  -- the planet the character landed on
+  local away = away_planet(character, surface)
+  local ok2, there = pcall(function()
+    return (ev.force == nil or ev.force == force or ev.force.name == force.name) and
+           ev.surface_index == away.index
+  end)
+  if away ~= nil and ok2 and there then
+    enqueue(scan_state(data(), away.name), ev.position.x, ev.position.y, false)
+  end
 end
 
 -- The test interface's marks (control.lua dev_chart): the chunks cx1..cx2 x cy1..cy2 count as
 -- charted just now.
-function watch.test_charted(cx1, cy1, cx2, cy2)
-  local force = context()
+function watch.test_charted(cx1, cy1, cx2, cy2, surface)
+  local force, home = context()
   if force == nil or cx1 == nil then return end
   local d = data()
+  local name = surface ~= nil and (type(surface) == "string" and surface or surface.name) or nil
+  if name ~= nil and name ~= home.name then d = scan_state(d, name) end
   for cy = cy1, cy2 do
     for cx = cx1, cx2 do enqueue(d, cx, cy, false) end
   end
@@ -516,7 +558,8 @@ local function baseline_step(d, force, surface)
   local last = math.min(b.i + watch.BASELINE_PER_TICK - 1, #b.list)
   for i = b.i, last do
     local c = b.list[i]
-    if sight.charted(c[1], c[2]) then enqueue(d, c[1], c[2], true) end
+    -- (a planet landed on: what was charted there before the character came is news too)
+    if sight.charted(c[1], c[2]) then enqueue(d, c[1], c[2], not d.away) end
   end
   b.i = last + 1
   if b.i > #b.list then b.done, b.list = true, nil end
@@ -565,10 +608,9 @@ local function other_surface_tick(d, force, home)
 end
 local other_surface = perf.wrap("tick_other_surfaces", other_surface_tick)
 
-function watch.on_tick()
-  local force, surface = context()
-  if force == nil then return end
-  local d = data()
+-- The chart scan of one surface (d: its state): the already charted chunks queued once
+-- (baseline), a few queued chunks read per tick, news reported once settled.
+local function scan_tick(d, force, surface)
   if d.baseline == nil or not d.baseline.done then baseline_step(d, force, surface) end
   -- queued chunks, a few per tick
   local n = 0
@@ -582,11 +624,20 @@ function watch.on_tick()
     n = n + 1
   end
   if d.head > d.tail then d.queue, d.head, d.tail = {}, 1, 0 end
-  local t = game.tick
-  if t % 60 == 0 then
+  if game.tick % 60 == 0 then
     if next(d.pending_patches) ~= nil then report_resources(d, force, surface) end
     if #d.pending_enemies > 0 then report_enemies(d, force, surface) end
   end
+end
+
+function watch.on_tick()
+  local force, surface, character = context()
+  if force == nil then return end
+  local d = data()
+  scan_tick(d, force, surface)
+  local away = away_planet(character, surface)
+  if away ~= nil then scan_tick(scan_state(d, away.name), force, away) end
+  local t = game.tick
   local push = surface_push(surface.name)
   d.supply = d.supply or supply.new_state()
   supply.tick(d.supply, force, surface, push)

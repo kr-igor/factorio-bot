@@ -22,7 +22,7 @@
 -- same stage; it is forgotten when the group's minutes rise above REARM_MINUTES (new drills on
 -- a fresh part, a patch read again). Patches come from watch.lua's chart scan (honesty: what
 -- the force has charted, amounts as of the last time a chunk was charted), which covers the
--- home surface; elsewhere the note says to read the map.
+-- home surface and the planets the character landed on; elsewhere the note says to read the map.
 
 local sweep = require("scripts.sweep")
 local overview = require("scripts.overview")
@@ -152,9 +152,17 @@ end
 
 -- The nearest charted patches of `name` from `centre` no drill stands on (watch.lua's chart
 -- scan of the home surface), or nil when this surface has none tracked.
-local function untouched(name, centre, surface, mined)
+-- The chart scan's state of `surface` (watch.lua: the home's, or a landed planet's), or nil.
+local function scan_of(surface)
   local w = storage.watch
-  if w == nil or w.patches == nil or w.home ~= surface.name then return nil end
+  if w == nil then return nil end
+  if w.home == surface.name then return w end
+  return w.scans and w.scans[surface.name] or nil
+end
+
+local function untouched(name, centre, surface, mined)
+  local w = scan_of(surface)
+  if w == nil or w.patches == nil then return nil end
   local list = {}
   for id, p in pairs(w.patches) do
     if p.name == name and (p.count or 0) > 0 and (p.amount or 0) > 0 and not mined[id] then
@@ -177,8 +185,8 @@ function depletion.report(st, tick, push, no, sidx, surface, sweep_ticks)
   sweep.prune(st.units, no, sidx)
   local by, names = {}, {}
   local mined = {}
-  local w = storage.watch
-  local cp = w and w.home == surface.name and w.chunk_patch or nil
+  local w = scan_of(surface)
+  local cp = w and w.chunk_patch or nil
   for _, u in pairs(st.units) do
     if (u.s == nil or u.s == sidx) and u.amt ~= nil then
       if by[u.res] == nil then by[u.res] = {}; names[#names + 1] = u.res end
