@@ -62,7 +62,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from autopilot.planning import plans
+from autopilot.planning import blocks, plans
 from autopilot.planning.geometry import DIRECTIONS
 from autopilot.planning.sandbox import gate
 
@@ -944,6 +944,7 @@ LIST_CAP = 20             # scripts listed by listing() (then scripts_total)
 RUN_KEYS = ("params", "params_sha256", "plan_sha256", "entities", "check_ok", "saved_as", "tick",
             "code_sha256", "facts_sha256", "runner_version")
 HASH_KEYS = ("code_sha256", "facts_sha256", "runner_version")  # what can change a plan
+PLACED_KEPT = 200         # built copies remembered per script (blocks.placed_count)
 
 
 class ScriptStore:
@@ -986,11 +987,12 @@ class ScriptStore:
         os.replace(tmp, path)
 
     def save(self, name: str, code: str, params_schema: Any = None, doc: Any = None,
-             saved_tick: int | None = None) -> tuple[dict, bool]:
-        """Store a script under `name`, replacing one of that name (its runs are kept, so a
-        re-run after an edit can tell its plan changed). Returns (record, replaced). Raises
-        ValueError for a bad name, code (not UTF-8 text, over the code limit, a NUL byte),
-        params_schema or doc."""
+             saved_tick: int | None = None, **extra: Any) -> tuple[dict, bool]:
+        """Store a script under `name`, replacing one of that name (its runs and placements are
+        kept, so a re-run after an edit can tell its plan changed; its version goes up by one).
+        `extra` holds the block's fields (blocks.py: interface, kind, probe, shape), None ones
+        left out. Returns (record, replaced). Raises ValueError for a bad name, code (not UTF-8
+        text, over the code limit, a NUL byte), params_schema or doc."""
         self.check_name(name)
         code, err = _check_inputs(code, {}, self.limits)
         if err:
@@ -1005,9 +1007,42 @@ class ScriptStore:
         rec = {"name": name, "code": code, "params_schema": schema, "doc": doc,
                "code_sha256": sha256_text(code), "saved_tick": saved_tick,
                "runner_version": runner_version(),
+               "version": (int(old.get("version") or 1) + 1) if old else 1,
                "runs": list(old["runs"]) if old else []}
+        if old and isinstance(old.get("placed"), list):
+            rec["placed"] = old["placed"]
+        elif not old:
+            rec["placed"] = []
+        rec.update({k: v for k, v in extra.items() if v is not None})
         self._write(rec)
         return rec, old is not None
+
+    def update(self, name: str, **fields: Any) -> dict:
+        """Set fields of a stored record (a None value removes the field). KeyError when there
+        is no such script."""
+        rec = self.load(name)
+        for k, v in fields.items():
+            if v is None:
+                rec.pop(k, None)
+            else:
+                rec[k] = v
+        self._write(rec)
+        return rec
+
+    def record_placement(self, name: str, plan_sha256: str, plan_name: str | None = None,
+                         tick: int | None = None) -> bool:
+        """One more copy of `name` built: a plan of it (by its plan_sha256) that build_plan
+        built; the same plan again is not counted twice (a build goes on in chunks). Keeps the
+        last PLACED_KEPT. Returns whether it was new; KeyError when there is no such script."""
+        rec = self.load(name)
+        placed = rec.get("placed") if isinstance(rec.get("placed"), list) else []
+        if any(isinstance(p, dict) and p.get("plan_sha256") == plan_sha256 for p in placed):
+            return False
+        entry = {"plan_sha256": plan_sha256, "plan": plan_name, "tick": tick}
+        rec["placed"] = (placed + [{k: v for k, v in entry.items() if v is not None}]
+                         )[-PLACED_KEPT:]
+        self._write(rec)
+        return True
 
     def load(self, name: str) -> dict:
         """The record of `name`; KeyError when there is none (or it is unreadable)."""
@@ -1043,9 +1078,19 @@ class ScriptStore:
         self._write(rec)
         return rec
 
+    def records(self) -> list[dict]:
+        """Every readable record, in name order."""
+        out = []
+        for name in self.names():
+            try:
+                out.append(self.load(name))
+            except (KeyError, OSError):
+                continue
+        return out
+
     def listing(self, cap: int = LIST_CAP, start: int = 0) -> dict:
-        """{scripts: [{name, doc, bytes, params (the schema's names, or None without one),
-        last_run_tick}] for `cap` names from the `start`-th (0-based, in name order);
+        """{scripts: [blocks.signature + params (the schema's names, or the names the code
+        reads without one)] for `cap` names from the `start`-th (0-based, in name order);
         scripts_total when there are more than one page}."""
         names = self.names()
         out = []
@@ -1054,12 +1099,11 @@ class ScriptStore:
                 rec = self.load(name)
             except (KeyError, OSError):
                 continue
-            runs = rec["runs"]
             schema = rec.get("params_schema")
-            out.append({"name": name, "doc": rec.get("doc"),
-                        "bytes": len(rec["code"].encode("utf-8")),
-                        "params": list(schema) if isinstance(schema, dict) else None,
-                        "last_run_tick": runs[-1].get("tick") if runs else None})
+            row = blocks.signature(rec)
+            row["params"] = list(schema) if isinstance(schema, dict) else \
+                sorted(blocks.param_defaults(rec["code"]))[:12]
+            out.append(row)
         res: dict[str, Any] = {"scripts": out}
         if start > 0 or len(names) > cap:
             res["scripts_total"] = len(names)

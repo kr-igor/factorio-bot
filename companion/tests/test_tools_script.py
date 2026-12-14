@@ -470,3 +470,115 @@ async def test_the_script_tools_are_listed_with_factual_descriptions(tools):
             assert prop.get("description"), (name, pname)
     assert set(save.input_schema["required"]) == {"name", "code"}
     assert run_.input_schema.get("required", []) == []
+
+
+# ------------------------------------------------------------------ blocks (the library)
+
+BLOCK = """
+def layout(params):
+    ox, oy, n = params["ox"], params["oy"], params["n"]
+    return {"entities": [{"name": "wooden-chest", "x": ox + i + 0.5, "y": oy + 0.5}
+                         for i in range(n)],
+            "lines": [{"item": "transport-belt", "from": {"x": ox + 0.5, "y": oy + 1.5},
+                       "to": {"x": ox + n - 0.5, "y": oy + 1.5}, "direction": "east"}]}
+"""
+BLOCK_SCHEMA = {"ox": {"type": "int", "default": 0}, "oy": {"type": "int", "default": 0},
+                "n": {"type": "int", "default": 3, "min": 1}}
+FIXED = """
+def layout(params):
+    return {"entities": [{"name": "wooden-chest", "x": 40.5 + i, "y": 7.5} for i in range(3)]}
+"""
+
+
+async def test_save_says_block_or_one_off(tools, world_game, run):
+    r = await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA})
+    assert r["status"] == "ok" and r["version"] == 1, r
+    assert r["block"]["origin"] == ["ox", "oy"] and r["block"]["size"] == "3x2"
+    assert "interface" in r["block"] and "one_off" not in r      # not declared yet
+    iface = {"in": [{"item": "iron-plate", "at": [0.5, 1.5], "rate": 7.5}],
+             "out": [{"item": "iron-plate", "at": [2.5, 1.5], "rate": 7.5}]}
+    r = await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA, "interface": iface})
+    assert r["version"] == 2 and r["block"] == {"origin": ["ox", "oy"], "size": "3x2"}
+
+    r = await tools.call("script_save", {"name": "fixed", "code": FIXED})
+    assert r["one_off"].startswith("no origin parameter (ox, oy): a one-off, not a block")
+    r = await tools.call("script_save", {"name": "row", "code": ROW, "params_schema": ROW_SCHEMA})
+    assert "no x origin" in r["one_off"]                         # y only
+    r = await tools.call("script_save", {"name": "fixed", "code": FIXED, "kind": "one-off"})
+    assert "one_off" not in r and "block" not in r
+
+    listed = {s["name"]: s for s in (await tools.call("script_list"))["scripts"]}
+    assert listed["chests"] == {"name": "chests", "v": 2, "makes": ["iron-plate"],
+                                "in": ["iron-plate@0.5,1.5 7.5/s"],
+                                "out": ["iron-plate@2.5,1.5 7.5/s"], "size": "3x2",
+                                "origin": ["ox", "oy"], "placed": 0,
+                                "params": ["ox", "oy", "n"]}
+    assert listed["fixed"]["kind"] == "one-off" and "one_off" not in listed["fixed"]
+    assert "no x origin" in listed["row"]["one_off"]
+
+
+@pytest.mark.parametrize("args, says", [
+    ({"interface": {"in": [{"item": "iron-plate"}]}}, "at must be"),
+    ({"interface": {"inputs": []}}, "interface must be"),
+    ({"kind": "oneoff"}, "kind must be"),
+])
+async def test_save_refuses_a_bad_interface_or_kind(tools, world_game, args, says):
+    r = await tools.call("script_save", {"name": "b", "code": BLOCK, **args})
+    assert r["status"] == "error" and r["reason"] == "bad_args" and says in r["detail"], r
+    assert (await tools.call("script_list"))["scripts_total"] == 0
+
+
+async def test_save_names_similar_scripts(tools, world_game):
+    await tools.call("script_save", {"name": "chests_v1", "code": BLOCK,
+                                     "params_schema": BLOCK_SCHEMA})
+    r = await tools.call("script_save", {"name": "chests_v2", "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA})
+    assert r["similar"] == ["chests_v1"] and "place a copy" in r["similar_ask"]
+
+
+async def test_building_a_scripts_plan_counts_a_placement(tools, world_game, run):
+    g = world_game
+    await tools.call("script_save", {"name": "chests", "code": BLOCK,
+                                     "params_schema": BLOCK_SCHEMA})
+    r = await tools.call("script_run", {"name": "chests", "save_as": "c1", "rates": True})
+    assert r["status"] == "ok", r
+    await tools.call("script_run", {"name": "chests", "params": {"ox": 10}, "save_as": "c2"})
+    assert (await tools.call("script_list"))["scripts"][0]["placed"] == 0  # saved, not built
+    g.inventory = {"wooden-chest": 6, "transport-belt": 6}
+    for plan in ("c1", "c1", "c2"):                                        # c1 again: no new copy
+        r = await tools.call("build_plan", {"plan_name": plan, "why": "copies"})
+        assert r["status"] in ("finished", "blocked"), r
+    rec = S.ScriptStore(run.scripts_dir).load("chests")
+    assert [p["plan"] for p in rec["placed"]] == ["c1", "c2"]
+    assert (await tools.call("script_list"))["scripts"][0]["placed"] == 2
+
+
+async def test_script_list_probes_scripts_saved_before_probes(tools, world_game, run):
+    store = S.ScriptStore(run.scripts_dir)
+    store.save("old", FIXED)                                     # no probe on the record
+    store.save("old_block", BLOCK, BLOCK_SCHEMA)
+    listed = {s["name"]: s for s in (await tools.call("script_list"))["scripts"]}
+    assert "no origin parameter" in listed["old"]["one_off"]
+    assert listed["old_block"]["origin"] == ["ox", "oy"] and listed["old_block"]["size"] == "3x2"
+    assert store.load("old")["probe"]["block"] is False
+
+
+async def test_the_retrospective_asks_to_merge_duplicate_blocks(tools, world_game, monkeypatch):
+    from autopilot import mistakes
+    monkeypatch.setattr(mistakes, "RETRO_EVERY", 2)
+    for name in ("chests_v1", "chests_v2"):
+        await tools.call("script_save", {"name": name, "code": BLOCK,
+                                         "params_schema": BLOCK_SCHEMA})
+    await tools.call("script_save", {"name": "fixed", "code": FIXED})
+    seen = []
+    for _ in range(10):
+        r = await tools.call("script_list")
+        if "retrospective" in r:
+            seen.append(r["retrospective"].get("blocks"))
+    first = seen[0]
+    assert first["duplicates"] == [["chests_v1", "chests_v2"]]
+    assert first["one_offs"] == ["fixed"] and "Merge" in first["ask"]
+    # unchanged, it comes back on the 3rd retrospective after it was shown
+    assert [x is not None for x in seen[1:4]] == [False, False, True]

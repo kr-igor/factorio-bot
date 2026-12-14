@@ -1,0 +1,6 @@
+{
+ "name": "stone_out_v1",
+ "code": "import plankit as pk\n\ndef layout(params):\n    # Stone outpost v1 at patch (149..170, 527..544). Belt A y=534.5 west, drills N row y=532.5 (face S),\n    # S row y=536.5 (face N), x=151.5..166.5. Output: west end (147.5,534.5) into trunk. 12 drills ~7/s.\n    Y = params.get('y', 534.5)\n    E = []\n    L = []\n    L.append(pk.line('transport-belt', [168.5, Y], [148.5, Y], 'west'))\n    for i in range(6):\n        x = 151.5 + 3 * i\n        E.append(pk.entity('electric-mining-drill', x, Y - 2, 'south'))\n        E.append(pk.entity('electric-mining-drill', x, Y + 2, 'north'))\n    for x in (152.5, 159.5, 165.5):\n        E.append(pk.entity('medium-electric-pole', x, Y - 4))\n        E.append(pk.entity('medium-electric-pole', x, Y + 4))\n    E.append(pk.entity('big-electric-pole', 146.0, 530.0))\n    return pk.plan(E, L)\n",
+ "params_schema": null,
+ "doc": null
+}

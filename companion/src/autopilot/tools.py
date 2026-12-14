@@ -52,7 +52,7 @@ from autopilot import areas, compact, delegate, modules as modules_mod, tiers, a
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
-from autopilot.planning import flow, geometry, plans, rail, rates, route, validate
+from autopilot.planning import blocks, flow, geometry, plans, rail, rates, route, validate
 from autopilot.planning import script as plan_script
 from autopilot.planning.gamedata import GameData
 from autopilot.protocol import GameError
@@ -256,6 +256,9 @@ PLAN_RESULT_TOOLS = ("plan_transform", "plan_tile", "route", "rail_line", "plan_
 # The script tools (plan_script Task 5): Claude's layout code, run in the sandbox
 # (planning/script.py). Planning tools: no game time passes.
 SCRIPT_TOOLS = ("script_save", "script_run", "script_show", "script_list", "script_delete")
+BLOCK_KINDS = ("block", "one-off")  # script_save kind: one-off silences the block note
+PROBE_BACKFILL = 5  # scripts saved before probes existed, probed per script_list / retrospective
+BLOCKS_RETRO_REPEAT = 3  # an unchanged `blocks` retrospective item comes back after 3
 PLANNING_TOOLS += SCRIPT_TOOLS
 PLAN_RESULT_TOOLS += ("script_run",)  # show_plan: a plan of up to 300 entries inline
 SCRIPT_LIST_CAP = plan_script.LIST_CAP  # scripts per script_list page
@@ -1084,6 +1087,9 @@ class FactorioServer(MCPServer):
                                 "groups": groups,
                                 "ask": "Join each group into one short lesson that keeps every "
                                        "fact: lesson(text, evidence, replaces=[its ids])."}
+                        item = await self._blocks_retro()
+                        if item:
+                            retro["blocks"] = item
                         result["retrospective"] = retro
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
@@ -1545,6 +1551,8 @@ class FactorioServer(MCPServer):
         if not total["failed_total"]:
             total.pop("failed")
             total.pop("failed_total")
+        if total["ghost_count"]:
+            self._count_placement(name)
         return {**last, "status": status, "reason": reason, "report": total}
 
     async def _pickup(self, args: dict) -> dict:
@@ -3747,6 +3755,7 @@ class FactorioServer(MCPServer):
             protocol.BUILD_PLAN, game_args, **self._wait_kwargs()))
         if result.get("status") == "error":
             return result
+        self._count_placement(name)
         state = {"command_id": self.game.current_command_id, "plan_name": name, "plan": plan,
                  "map": chunk["map"], "size": chunk["size"], "before": chunk["progress"],
                  "units": chunk["units"]}
@@ -4241,22 +4250,134 @@ class FactorioServer(MCPServer):
             if len(dumps(schema).encode("utf-8")) > MAX_SCHEMA_BYTES:
                 raise ArgError("bad_args", f"params_schema is over {MAX_SCHEMA_BYTES} bytes of "
                                "JSON: shorten its docs or choices")
+        try:
+            iface = blocks.check_interface(args.get("interface"))
+        except ValueError as e:
+            raise ArgError("bad_args", str(e)) from None
+        kind = args.get("kind")
+        if kind is not None and kind not in BLOCK_KINDS:
+            raise ArgError("bad_args", f"kind must be one of {', '.join(BLOCK_KINDS)}, got "
+                           f"{kind!r}")
         rejected = plan_script.gate_check(code, name)
         if rejected:
             err = rejected["error"]
             where = f"line {err['line']}: " if err.get("line") else ""
             return {"status": "error", "reason": "bad_args",
                     "detail": f"{where}{err.get('message')} (nothing stored)", "error": err}
+        found = await self._probe_script(code, schema, name)
         try:
-            rec, replaced = self._scripts().save(name, code, schema, args.get("doc"),
-                                                 saved_tick=self.game.last_tick)
+            rec, replaced = self._scripts().save(
+                name, code, schema, args.get("doc"), saved_tick=self.game.last_tick,
+                interface=iface, kind=kind, probe=found.get("probe"), shape=found.get("shape"))
         except ValueError as e:
             raise ArgError("bad_args", str(e)) from None
         self.run_record.timeline.record("script_saved", name=name, bytes=size,
                                         code_sha256=rec["code_sha256"])
-        return {"status": "ok", "saved": name, "replaced": replaced,
-                "code_sha256": rec["code_sha256"],
-                "params": list(schema) if schema is not None else None, "gate": "ok"}
+        out: dict[str, Any] = {"status": "ok", "saved": name, "replaced": replaced,
+                               "version": rec["version"], "code_sha256": rec["code_sha256"],
+                               "params": list(schema) if schema is not None else None,
+                               "gate": "ok"}
+        out.update(self._block_note(rec))
+        return out
+
+    async def _probe_script(self, code: str, schema: dict | None, name: str) -> dict:
+        """{probe, shape}: blocks.probe of the script (run at its defaults and with its origin
+        moved) and the shape of its plan at its defaults; {} when the sandbox or the game data
+        can't be had (the save goes on without)."""
+        try:
+            gd = await self.gamedata()
+            facts = plan_script.facts(gd)
+            params = plan_script.check_params(schema, {}) if schema is not None else {}
+        except Exception:  # noqa: BLE001 - a probe never stops a save
+            return {}
+
+        async def run(p: dict) -> dict | None:
+            try:
+                p = plan_script.check_params(schema, p) if schema is not None else p
+                res = await plan_script.run(code, p, facts, name=name)
+                if res.get("status") != "ok":
+                    return None
+                return plan_script.canonical_plan(res["plan"])
+            except (ValueError, KeyError, TypeError):
+                return None
+
+        try:
+            found = await blocks.probe(code, schema, params, run)
+        except Exception:  # noqa: BLE001
+            return {}
+        plan, used = found.pop("plan", None), found.pop("params", None) or params
+        out: dict[str, Any] = {"probe": found}
+        if plan is not None:
+            with contextlib.suppress(Exception):
+                origin = blocks.origin_of(blocks.origin_params(code, schema), used)
+                out["shape"] = blocks.shape(gd, plan, origin)
+        return out
+
+    def _block_note(self, rec: dict) -> dict:
+        """What script_save says of a script as a block: block {origin, size, makes} and what
+        it still lacks, one_off (why, what to do), and similar (scripts it may duplicate)."""
+        probe = rec.get("probe") or {}
+        shape = rec.get("shape") or {}
+        out: dict[str, Any] = {}
+        if rec.get("kind") != "one-off":
+            if probe.get("block"):
+                out["block"] = {"origin": probe.get("origin"),
+                                **{k: shape[k] for k in ("size", "makes") if shape.get(k)}}
+                if not rec.get("interface"):
+                    out["block"]["interface"] = ("not declared: give interface {in, out} "
+                                                 "(item, at [dx, dy] from the origin, rate)")
+            elif probe.get("block") is False:
+                out["one_off"] = f"{probe.get('why')}: {blocks.NOTE_ONE_OFF}"
+            elif probe.get("why"):
+                out["block_unchecked"] = probe["why"]
+        others = [r for r in self._scripts().records() if r["name"] != rec["name"]]
+        for group in blocks.duplicates([rec] + others, limit=50):
+            if rec["name"] in group:
+                out["similar"] = [n for n in group if n != rec["name"]][:6]
+                out["similar_ask"] = ("one block written again? place a copy or save a version "
+                                      "with a parameter instead of a new script")
+                break
+        return out
+
+    async def _backfill_probes(self, limit: int) -> None:
+        """Probe up to `limit` stored scripts saved before probes existed (no probe field)."""
+        store = self._scripts()
+        done = 0
+        for rec in store.records():
+            if done >= limit:
+                break
+            if "probe" in rec:
+                continue
+            found = await self._probe_script(rec["code"], rec.get("params_schema"), rec["name"])
+            if not found:
+                return
+            with contextlib.suppress(KeyError):
+                store.update(rec["name"], probe=found.get("probe"), shape=found.get("shape"))
+            done += 1
+
+    async def _blocks_retro(self) -> dict | None:
+        """The retrospective's `blocks` item (blocks.retro_item), shown when it changed since
+        it was last shown or every BLOCKS_RETRO_REPEAT-th retrospective."""
+        await self._backfill_probes(PROBE_BACKFILL)
+        item = blocks.retro_item(self._scripts().records())
+        if item is None:
+            return None
+        key = dumps({k: item.get(k) for k in ("duplicates", "one_offs")})
+        self._blocks_quiet = getattr(self, "_blocks_quiet", 0) + 1
+        if key == getattr(self, "_blocks_shown", None) and \
+                self._blocks_quiet < BLOCKS_RETRO_REPEAT:
+            return None
+        self._blocks_shown, self._blocks_quiet = key, 0
+        return item
+
+    def _count_placement(self, plan_name: str) -> None:
+        """A stored plan that a script made was built (some of it): one more copy of that
+        script, counted once per plan_sha256."""
+        with contextlib.suppress(Exception):
+            src = plans.source_of(self._load(plan_name))
+            if src:
+                self._scripts().record_placement(src["script"], src["plan_sha256"], plan_name,
+                                                 self.game.last_tick)
 
     async def _script_check(self, gd: GameData, plan: dict, tiled: tuple | None,
                             inputs: Any) -> dict:
@@ -4407,6 +4528,14 @@ class FactorioServer(MCPServer):
                     "changed": plan_script.changed_hashes(before, now) or ["none recorded"]}
             try:
                 self._scripts().record_run(name, now)
+                rate = (out.get("rates") or {}).get("outputs") if want_rates else None
+                if rate:  # the rate per copy script_list shows: the last rates run's outputs
+                    top = sorted(rate.items(), key=lambda kv: -kv[1])[:3]
+                    self._scripts().update(name, rate={k: v for k, v in top if v > 0} or None)
+                if not rec.get("shape"):
+                    with contextlib.suppress(Exception):
+                        origin = blocks.origin_of(blocks.origin_params(code, schema), params)
+                        self._scripts().update(name, shape=blocks.shape(gd, plan, origin))
             except KeyError:
                 pass
         for k in ("printed", "printed_cut", "cpu_ms"):
@@ -4458,6 +4587,7 @@ class FactorioServer(MCPServer):
         return out
 
     async def _script_list(self, args: dict) -> dict:
+        await self._backfill_probes(PROBE_BACKFILL)
         store = self._scripts()
         names = store.names()
         start = self._whole(args, "start", 1, max(1, len(names)), 1)
@@ -6902,8 +7032,10 @@ SCRIPT_SAVE_DOC = (
     "plankit (below); no names or attributes starting with _, no format / format_map, no "
     "open, eval, exec, compile, getattr, setattr, type, object, id or hash; no async, await "
     "or yield. The same code, params and game data always give the same plan. "
-    + _script_limits() + " Returns saved, replaced, code_sha256, params (the schema's names) "
-    "and gate.\nplankit reference: ")
+    + _script_limits() + " A block is run at its defaults and with its origin params moved: "
+    "its plan must move whole. Returns saved, replaced, version, code_sha256, params, gate, "
+    "and block {origin, size, makes} or one_off (why), similar (scripts it may repeat)."
+    "\nplankit reference: ")
 
 SCRIPT_RUN_DOC = (
     "Run one of your stored scripts (name), or code given here (a trial, not stored), in the "
@@ -6947,9 +7079,17 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
                         "pass through as given.")] = None,
         doc: Annotated[str | None, Field(
             description="Your own note on the script, at most 300 characters.")] = None,
+        interface: Annotated[dict[str, Any] | None, Field(
+            description="A block's inputs and outputs: {in: [{item, at: [dx, dy] from the "
+                        "origin, rate? per second per copy}], out: [...]}, at most 8 each.")
+        ] = None,
+        kind: Annotated[str | None, Field(
+            description="\"one-off\" for a layout built once (no origin, no block note); "
+                        "default \"block\".")] = None,
     ) -> str:
         return dumps(await call("script_save", {"name": name, "code": code,
-                                                "params_schema": params_schema, "doc": doc}))
+                                                "params_schema": params_schema, "doc": doc,
+                                                "interface": interface, "kind": kind}))
 
     async def script_run(
         name: Annotated[str | None, Field(
@@ -6996,9 +7136,11 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
             description="List from this script on (1-based, in name order; default 1).")
         ] = None,
     ) -> str:
-        """Your stored scripts in this game, in name order: name, doc, bytes, params (the
-        schema's names), last_run_tick. scripts_total is how many you have; a page lists at
-        most 20 (more says where to go on)."""
+        """Your block library, in name order, one signature each: name, v (saves), makes,
+        in / out (item@dx,dy from the origin, rate per copy; edge_in / edge_out: belt ends on
+        its edge when none is declared), rate (the last rates run), size, origin, placed (copies
+        built), one_off (why), params, doc. Look here before writing a new script. A page
+        lists at most 20 (more says where to go on)."""
         return dumps(await call("script_list", {"start": start}))
 
     async def script_delete(
