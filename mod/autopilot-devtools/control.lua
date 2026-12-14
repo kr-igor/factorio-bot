@@ -3592,6 +3592,68 @@ handlers.dev_roboport = function(args)
   return out
 end
 
+-- {x, y}: test tooling (item modules): the module rule of claude-autopilot's module_slots.lua
+-- (the check for machines not built yet: ghosts, blueprints, plans) against the game's own
+-- module inventory can_insert, for every module and every machine with module slots, with no
+-- recipe and with each of a few recipes the machine takes. Machines are created at x, y and
+-- destroyed again. Returns {checked, mismatches = [{machine, recipe?, module, game, rule}]}.
+local module_rule_ok, module_rule_lib = pcall(require, "__claude-autopilot__.scripts.module_slots")
+handlers.dev_module_rule = function(args)
+  if not module_rule_ok then return {ok = false, error = "no_module_slots", detail = tostring(module_rule_lib)} end
+  local ms = module_rule_lib
+  local s = game.surfaces["nauvis"]
+  local mods = {}
+  for name, _ in pairs(prototypes.get_item_filtered{{filter = "type", type = "module"}}) do
+    mods[#mods + 1] = name
+  end
+  table.sort(mods)
+  local RECIPES = {"iron-gear-wheel", "transport-belt", "electronic-circuit", "plastic-bar",
+                   "sulfuric-acid", "speed-module", "casting-iron", "superconductor",
+                   "advanced-oil-processing", "iron-plate", "steel-plate"}
+  local out = {checked = 0, mismatches = {}, machines = {}}
+  local x = args.x or 150
+  for _, t in ipairs(ms.TYPES) do
+    for name, p in pairs(prototypes.get_entity_filtered{{filter = "type", type = t}}) do
+      if ms.slots(p) > 0 and p.items_to_place_this and #p.items_to_place_this > 0 then
+        local e = s.create_entity{name = name, position = {x = x, y = args.y or 150},
+                                  force = "player"}
+        if e then
+          out.machines[#out.machines + 1] = name
+          local tries = {false}
+          if t == "assembling-machine" then
+            for _, r in ipairs(RECIPES) do tries[#tries + 1] = r end
+          end
+          for _, r in ipairs(tries) do
+            local set = true
+            if r then
+              set = pcall(function() e.set_recipe(r) end)
+              local got = set and e.get_recipe()
+              set = got ~= nil and got.name == r
+            end
+            if set then
+              local inv = e.get_module_inventory()
+              inv.clear()
+              local rp = r and prototypes.recipe[r] or nil
+              for _, m in ipairs(mods) do
+                local g = inv.can_insert{name = m} == true
+                local rule = ms.allowed(p, rp, m) == true
+                out.checked = out.checked + 1
+                if g ~= rule and #out.mismatches < 30 then
+                  out.mismatches[#out.mismatches + 1] = {machine = name, recipe = r or nil,
+                                                         module = m, game = g, rule = rule}
+                end
+              end
+            end
+          end
+          e.destroy()
+          x = x + 12
+        end
+      end
+    end
+  end
+  return out
+end
+
 require("combat_dev")(handlers, test_character)
 
 for name, fn in pairs(handlers) do
