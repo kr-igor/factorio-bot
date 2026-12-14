@@ -373,5 +373,6 @@ def apply(name: str, result: dict, detail: bool = False, limit: int | None = Non
     fn = _SUMMARIES.get(name)
     if fn is not None:
         result = fn(result, detail, limit)
-    result = slim(result)
+    if name not in CAP_TOOL:  # (these keep their empty lists: callers rely on the keys)
+        result = slim(result)
     return cap(result, CAP_DETAIL if detail else CAP_TOOL.get(name, CAP_DEFAULT))
