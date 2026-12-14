@@ -322,6 +322,23 @@
 --     ap_platforms / ap_landing_pad commands and the platform_trouble and rocket_ready alerts)
 --     write nothing; space.lua's `force.platforms`, `platform.hub`, `get_schedule`, `get_records`,
 --     `get_logistic_sections` and surface counts are reads.
+--     Travel, actions/space_travel.lua (ride_rocket, drop_to_planet), measured on 2.1.25: riding
+--     up is the player's enter key by a silo whose rocket stands ready, the platform picked in
+--     the silo's window and Launch: `silo.launch_rocket({type = station, station = hub},
+--     character)`, the API's own form of the player's launch with the character aboard, only
+--     when the silo's status is rocket_ready, the character within its prototype's
+--     enter_vehicle_distance of the silo's box (as entering a vehicle, item 28), the force's
+--     unlock_travel_to_space_platforms set (the game locks player travel until then) and the
+--     hub of a built platform stopped over the silo's planet (the window offers only those).
+--     The game flies the rocket and its cargo pod (~2000 ticks) and seats the character in the
+--     hub with its inventory; nothing is created, moved or given by the mod. In the hub the
+--     runner refuses what a player cannot do there (runner.IN_HUB: walking, mining, building by
+--     hand, ...; in a flight only wait). Dropping is the hub window's drop-to-planet button:
+--     `player.land_on_planet()`, only from a hub whose platform is stopped over a planet; the
+--     game sends the cargo pod down to the planet's cargo landing pad, else to the ground, and
+--     the character keeps what it carries (items from the hub only by take, item 6). The test
+--     server's player-less character cannot leave a hub by any script call, so there devtools'
+--     drop_test_character (test tooling, not this mod) stands in for the button.
 -- 25. Combat and the armor grid (numbered 25: 24 is taken by the rocket / platform lane; the merge
 --     keeps both). combat.lua (the gun), actions/combat.lua (shoot, attack_base, use_item), the
 --     runner's automatic self-defence, and actions/grid.lua (grid_insert, grid_remove).
@@ -799,7 +816,7 @@ end
 -- burnt_result; a burner drill fuel and burnt_result; a chest chest; a lab lab_input; an assembler
 -- crafter_input / crafter_output). Classes: fuel (fuel, burnt_result), input (*_input, *_source),
 -- output (*_output, *_result except burnt_result), chest (chest, car_trunk, spider_trunk,
--- cargo_wagon), ammo (the ammo slots a player fills by hand: turret_ammo of a gun / rocket turret,
+-- cargo_wagon; a space platform hub's and a cargo landing pad's main inventory), ammo (the ammo slots a player fills by hand: turret_ammo of a gun / rocket turret,
 -- car_ammo of a car / tank, artillery_turret_ammo, artillery_wagon_ammo, spider_ammo; the game's
 -- insert puts only ammo the guns take there), trash (*_trash, *_dump: what a recipe change
 -- pushed out). Modules are not listed (not taken here). The character's own inventories are not
@@ -811,10 +828,12 @@ local INVENTORY_CLASS = {
   crafter_output = "output", furnace_result = "output", assembling_machine_output = "output",
   rocket_silo_output = "output",
   chest = "chest", car_trunk = "chest", spider_trunk = "chest", cargo_wagon = "chest",
+  hub_main = "chest", cargo_landing_pad_main = "chest",
   turret_ammo = "ammo", car_ammo = "ammo", artillery_turret_ammo = "ammo",
   artillery_wagon_ammo = "ammo", spider_ammo = "ammo",
   crafter_trash = "trash", assembling_machine_dump = "trash", furnace_trash = "trash",
   assembling_machine_trash = "trash", lab_trash = "trash",
+  hub_trash = "trash", cargo_landing_pad_trash = "trash",
 }
 
 -- The entity's player-accessible inventories: a list of {class, name, inventory}, in index order.

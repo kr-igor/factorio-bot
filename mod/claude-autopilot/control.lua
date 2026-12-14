@@ -55,6 +55,7 @@ for kind, act in pairs(require("scripts.actions.trains").actions) do runner.regi
 for kind, act in pairs(require("scripts.actions.grid").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.combat").actions) do runner.register(kind, act) end
 for kind, act in pairs(require("scripts.actions.space").actions) do runner.register(kind, act) end
+for kind, act in pairs(require("scripts.actions.space_travel").actions) do runner.register(kind, act) end
 runner.register("set_research", require("scripts.actions.research"))
 runner.register("place_line", require("scripts.actions.place_line"))
 runner.register("build_plan", require("scripts.actions.build_plan"))
@@ -1291,7 +1292,7 @@ if script.active_mods["autopilot-devtools"] then
     chart = function(surface, cx1, cy1, cx2, cy2, clear)
       map.forget(surface, cx1, cy1, cx2, cy2, clear)
       local marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)
-      if not clear then watch.test_charted(cx1, cy1, cx2, cy2) end
+      if not clear then watch.test_charted(cx1, cy1, cx2, cy2, surface) end
       return {marked = marked}
     end,
     -- devtools' respawn emulation (the test server has no player, so the game respawns no

@@ -1966,7 +1966,7 @@ follow_chart = function(force_now)
   local c = test_character()
   if not r or not c then return end
   local cx, cy = math.floor(c.position.x / CHUNK), math.floor(c.position.y / CHUNK)
-  local key = cx .. "," .. cy
+  local key = c.surface.name .. ":" .. cx .. "," .. cy
   if not force_now and storage.dev_chart_last == key then return end
   storage.dev_chart_last = key
   chart_box(c.surface, (cx - r) * CHUNK, (cy - r) * CHUNK, (cx + r + 1) * CHUNK,
@@ -1975,12 +1975,13 @@ follow_chart = function(force_now)
 end
 
 -- {x1, y1, x2, y2} (tiles) | {radius, x? = 0, y? = 0} (a square of that half-side): chart that
--- area for the run's force. {follow = n}: from now on also chart n chunks around the test
+-- area for the run's force (surface?: its name, default nauvis). {follow = n}: from now on also chart n chunks around the test
 -- character's chunk whenever it enters another chunk (0 or false: stop). {clear = true}: forget
 -- every chunk charted through here first (and stop following unless follow is given). Returns
 -- {marked (chunks now counted as charted), follow}.
 handlers.dev_chart = function(args)
-  local surface = game.surfaces["nauvis"]
+  local surface = game.surfaces[args.surface or "nauvis"]
+  if surface == nil then return {ok = false, error = "bad_args", detail = "no surface " .. tostring(args.surface)} end
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
   local marked = nil
   if args.clear then
@@ -2144,6 +2145,32 @@ local function craft_watch(count)
 end
 
 remote.add_interface("autopilot-devtools", {
+  -- claude-autopilot's drop_to_planet for the player-less test character: what the hub window's
+  -- drop-to-planet button (LuaPlayer.land_on_planet) does for a player. The game keeps a
+  -- character with no player in the hub for good (set_passenger, teleport and driving = false
+  -- leave it there: measured on 2.1.25, 2026-12-14), so the stand-in puts a copy of it (its
+  -- inventory and all) into a cargo pod of the hub and removes the one in the hub; the pod
+  -- flies down by the game's rules (to a cargo landing pad if the planet has one, else to the
+  -- ground) and the copy is the test character from now on. Test tooling only.
+  drop_test_character = function(character, planet)
+    if character == nil or not character.valid or character ~= test_character() then return false end
+    local hub = character.hub
+    if hub == nil then return false end
+    local pl = game.planets[planet]
+    if pl == nil then return false end
+    local surface = pl.surface or pl.create_surface()
+    local pod = hub.create_cargo_pod()
+    if pod == nil then return false end
+    local copy = character.clone{position = hub.position, surface = hub.surface, force = character.force}
+    if copy == nil then pod.destroy() return false end
+    pod.set_passenger(copy)
+    if pod.get_passenger() ~= copy then copy.destroy() pod.destroy() return false end
+    character.destroy()
+    storage.test_character = copy
+    if autopilot_interface() then remote.call(AUTOPILOT, "set_character", copy) end
+    pod.cargo_pod_destination = {type = defines.cargo_destination.surface, surface = surface}
+    return true
+  end,
   -- claude-autopilot's craft action, around its own changes to a character's crafting queue.
   crafting_queue_changing = function(character, phase)
     if character == nil or character ~= test_character() then return end

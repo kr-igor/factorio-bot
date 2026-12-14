@@ -16,6 +16,7 @@ local equipment = require("scripts.equipment")
 local building_settings = require("scripts.actions.settings")
 local contamination = require("scripts.contamination")
 local module_slots = require("scripts.module_slots")
+local space_travel = require("scripts.actions.space_travel")
 local MODULE_TYPES = {}
 for _, t in ipairs(module_slots.TYPES) do MODULE_TYPES[t] = true end
 
@@ -101,6 +102,9 @@ function observe.self(player, character)
   return {
     position = {x = pos.x, y = pos.y},
     surface = sname ~= "nauvis" and sname or nil,
+    -- in a platform's hub ({where = "hub", platform = {index, name, state, location}}) or in
+    -- a rocket's / cargo pod's flight ({where = "pod", pod_state}); nil on the ground
+    space = alive and space_travel.describe(character) or nil,
     health = alive and character.health or 0,
     alive = alive,
     inventory = inventory_of(ctl),

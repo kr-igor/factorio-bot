@@ -773,6 +773,61 @@ def test_service_of_a_building_on_another_surface(rt):
     assert "vulcanus" in r["detail"]
 
 
+SPACE = r"""
+local silo = world.add_entity({ name = "rocket-silo", type = "rocket-silo", x = 0, y = 30,
+                                unit_number = 95, half = 4.5 })
+defines.rocket_silo_status = { building_rocket = 2, rocket_ready = 13 }
+defines.cargo_destination = { orbit = 1, space_platform = 2, station = 3 }
+defines.space_platform_state = { on_the_path = 2, waiting_at_station = 6 }
+silo.rocket_silo_status = 13
+silo.launches = {}
+silo.launch_rocket = function(d, c) silo.launches[#silo.launches + 1] = d return true end
+world.surface.planet = { name = "nauvis" }
+world.force.unlock_travel_to_space_platforms = true
+local surface = { name = "platform-1", valid = true }
+local hub = world.add_entity({ name = "space-platform-hub", type = "space-platform-hub", x = 0,
+                               y = 0, unit_number = 96, half = 3, surface = surface })
+local p = { valid = true, index = 1, name = "Alpha", state = 6, hub = hub, surface = surface,
+            space_location = { name = "nauvis" }, force = world.force,
+            get_schedule = function() return { records = {}, current = 1,
+              get_records = function() return {} end } end }
+surface.platform = p
+world.force.platforms = { p }
+return silo
+"""
+
+
+def test_ride_a_rocket_from_afar_or_locked_and_drop_without_a_hub(rt):
+    """Riding up needs the character by the silo (enter_vehicle_distance of its box), a ready
+    rocket and the travel unlock; dropping needs a seat in a hub: else refused, nothing changes,
+    no rocket launches."""
+    silo = rt.lua.execute(SPACE)
+    refused(rt, "ride_rocket", {"unit_number": 95}, "out_of_reach", cid="far")
+    at(rt, 0, 23)
+    rt.world.force.unlock_travel_to_space_platforms = False
+    refused(rt, "ride_rocket", {"unit_number": 95}, "locked", cid="locked")
+    rt.world.force.unlock_travel_to_space_platforms = True
+    silo.rocket_silo_status = 2
+    refused(rt, "ride_rocket", {"unit_number": 95}, "not_ready", cid="notready")
+    assert len(silo.launches) == 0
+    refused(rt, "drop_to_planet", {}, "not_in_hub", cid="drop")
+
+
+def test_in_a_hub_no_walking_mining_or_building(rt):
+    """In a platform's hub a player cannot walk, mine or build by hand: refused before anything
+    runs."""
+    rt.lua.execute(SPACE)
+    rt.character.hub = rt.world.force.platforms[1].hub
+    give(rt, wooden_chest=1)
+    before = snapshot(rt)
+    for kind, args in [("walk_to", {"x": 9, "y": 9}), ("place", {"item": "wooden-chest", "x": 2,
+                                                                  "y": 2}),
+                       ("mine", {"x": 1, "y": 1, "name": "rock-big"}), ("pickup", {"unit_number": 96})]:
+        r = rt.act("c-" + kind, kind, args)
+        assert r["ok"] is False and r["error"] == "in_hub", (kind, r)
+    assert snapshot(rt) == before and rt.game.tick_paused is True
+
+
 def test_service_typed_in_chat_is_rcon_only(rt):
     give(rt, coal=10)
     furnace(rt)
@@ -971,6 +1026,10 @@ CALLS = [
     r"\badd_section\b", r"\bclear_slot\b", r"\bset_slot\b",
     r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b", r"\bremove_record\b",
     r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b",
+    # space travel: the rocket, the hub's drop button, cargo pods
+    r"\blaunch_rocket\b", r"\bland_on_planet\b", r"\benter_space_platform\b",
+    r"\bleave_space_platform\b", r"\bcreate_cargo_pod\b", r"\bcargo_pod_destination\s*=(?!=)",
+    r"\bcreate_space_platform\b", r"\bapply_starter_pack\b",
     # honesty.lua's own movers (their bodies are marked too; every caller must be)
     r"\b(?:take_items|give_items|insert_into|take_from|pick_up_ground_items)\s*\(",
     r"\bhonesty\.spill\s*\(",

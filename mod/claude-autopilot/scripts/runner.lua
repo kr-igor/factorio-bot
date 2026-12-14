@@ -75,6 +75,29 @@ function runner.resolve()
   return player, character
 end
 
+-- Where a living character sits apart from the ground: "hub" (inside a space platform's hub,
+-- after riding a rocket up), "pod" (in a rocket's or a cargo pod's flight), else nil. A player
+-- there can do only what the hub's window and remote view offer (actions marked in_hub) or
+-- nothing but wait (in_flight).
+function runner.inside(character)
+  if character == nil or not character.valid then return nil end
+  local ok, hub = pcall(function() return character.hub end)
+  if ok and hub ~= nil then return "hub" end
+  local ok2, pod = pcall(function() return character.cargo_pod end)
+  if ok2 and pod ~= nil then return "pod" end
+  return nil
+end
+
+-- What a player sitting in a hub can do: the hub's window (its inventory with the character's:
+-- take, insert), the character's own inventory, crafting and armour, remote view's ghosts and
+-- the platform and research windows, the drop-to-planet button, and letting time pass.
+runner.IN_HUB = {drop_to_planet = true, wait = true, take = true, insert = true, craft = true,
+                 craft_cancel = true, equip = true, unequip = true, grid_insert = true,
+                 grid_remove = true, set_research = true, platform_create = true,
+                 platform_schedule = true, platform_requests = true, platform_build = true}
+-- ... and in a flight: only wait.
+runner.IN_FLIGHT = {wait = true}
+
 -- Whether the run's character is dead and waiting to respawn: nil while it lives (or when there
 -- is no character for another reason), else {ticks_to_respawn, surface, force}. A player's death
 -- is the game's own: the run's player is connected, has no character and the game has scheduled
@@ -329,6 +352,14 @@ function runner.act(command_id, kind, args)
     if dead == nil then refuse("no_character", "the run's player has no character") end
     if not module.while_dead then refuse("dead", runner.dead_detail(dead)) end
     dead_start = true
+  end
+  local inside = runner.inside(character)
+  if inside == "hub" and not runner.IN_HUB[kind] then
+    refuse("in_hub", "you sit in a space platform's hub (no walking, mining or building by hand "
+           .. "there); here: drop_to_planet when the platform stops over a planet, take / insert "
+           .. "with the hub, craft, equip, platform_build ghosts, platform_* settings, research, wait")
+  elseif inside == "pod" and not runner.IN_FLIGHT[kind] then
+    refuse("in_flight", "you are flying in a rocket or cargo pod: wait until it lands")
   end
 
   local cmd = {command_id = command_id, kind = kind, args = args, status = "running",
