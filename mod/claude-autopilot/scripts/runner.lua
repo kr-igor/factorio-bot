@@ -275,6 +275,15 @@ local function halt(character)
   if ms and ms.mining then
     character.mining_state = {mining = false}  -- audit: 3
   end
+  -- a car driven by ride keeps the last riding_state: the brake
+  local ok, car = pcall(function()
+    local v = character.vehicle
+    return v ~= nil and v.type == "car"
+  end)
+  if ok and car then
+    character.riding_state = {acceleration = defines.riding.acceleration.braking,  -- audit: 3
+                              direction = defines.riding.direction.straight}
+  end
 end
 
 local function end_with(cmd, res, ctx)
@@ -436,8 +445,22 @@ local function idle_defence()
   if not ok then log("[claude-autopilot] idle defence failed: " .. tostring(err)) end
 end
 
+-- fn(character): run every tick while a run is running, before the command's tick (ride.lua: a
+-- car left while it still rolled is braked to a stop and then left).
+local every_tick = {}
+function runner.every_tick(fn) every_tick[#every_tick + 1] = fn end
+
 function runner.on_tick()
   local cmd = data().live
+  if #every_tick > 0 and run.state() == "running" then
+    local _, character = runner.resolve()
+    if character ~= nil and character.valid then
+      for _, fn in ipairs(every_tick) do
+        local ok, err = pcall(fn, character)
+        if not ok then log("[claude-autopilot] every_tick failed: " .. tostring(err)) end
+      end
+    end
+  end
   if cmd == nil or cmd.status ~= "running" then
     idle_defence()
     return

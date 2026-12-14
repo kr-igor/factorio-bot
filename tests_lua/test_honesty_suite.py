@@ -969,7 +969,7 @@ CALLS = [
     r"\bserver_save\b", r"\bauto_save\b",
     r"\bconnect_to\b", r"\bdisconnect_from\b", r"\bdisconnect_all\b",
     r"\badd_section\b", r"\bclear_slot\b", r"\bset_slot\b",
-    r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b",
+    r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b", r"\bremove_record\b",
     r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b",
     # honesty.lua's own movers (their bodies are marked too; every caller must be)
     r"\b(?:take_items|give_items|insert_into|take_from|pick_up_ground_items)\s*\(",
@@ -981,7 +981,7 @@ FIELDS = [
     r"\.(?:walking_state|mining_state|selected|cursor_ghost|tick_paused|research_queue|"
     r"current_research|researched|research_progress|direction|health|active|operable|minable|"
     r"destructible|speed|enabled|riding_state|shooting_state|selected_gun_index|picking_state|"
-    r"repair_state|amount|orientation|last_user|backer_name|crafting_progress|"
+    r"repair_state|amount|orientation|driving|last_user|backer_name|crafting_progress|"
     r"mining_progress|character_\w+|manual_\w+)\s*=(?!=)",
     r"\bstack\.count\s*=(?!=)",
     r"(?<!out)\.(?:inserter_filter_mode|storage_filter|splitter_filter|splitter_input_priority|"
@@ -1052,7 +1052,7 @@ def test_every_world_change_is_on_the_audit_list():
 
 def test_every_audit_item_is_used_or_writes_nothing():
     items = audit_items()
-    assert set(items) == {str(i) for i in range(1, 28)} | {"G", "P", "R"}
+    assert set(items) == {str(i) for i in range(1, 30)} | {"G", "P", "R"}
     used = set()
     for p in SCAN_FILES:
         for line in p.read_text().splitlines():

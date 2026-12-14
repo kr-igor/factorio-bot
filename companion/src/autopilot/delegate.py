@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 # `do` batch, `wait` with until included); the planner keeps notes, goal, decide, research,
 # lessons, plans and scripts that are written, and the space and combat strategy tools.
 EXECUTOR_TOOLS = (
-    "do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
+    "do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line",
     "build_plan", "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service", "equip", "unequip",
     "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules", "wire",
     "set_circuit", "set_combinator", "configure", "wait", "continue_command", "cancel",
