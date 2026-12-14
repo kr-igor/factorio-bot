@@ -21,7 +21,9 @@ import json
 from typing import Any
 
 COMPACT_TOOLS = ("area_status", "scan", "research", "observe_self", "build_plan", "wait",
-                 "walk_to", "do", "belt_line")
+                 "walk_to", "do", "belt_line", "bottlenecks", "calc_rates")
+CAP_TOOL = {"bottlenecks": 3072, "calc_rates": 3072}  # default caps other than CAP_DEFAULT
+TOP_ENTRIES = 6           # bottlenecks entries; calc_rates recipes and items (default)
 CAP_DEFAULT = 2048
 CAP_DETAIL = 8192
 SCAN_NEAREST = 1          # nearest entities listed per name (scan `limit`, default)
@@ -46,6 +48,8 @@ DETAIL_HELP = {
     "build_plan": _MORE, "wait": _MORE, "walk_to": _MORE, "do": _MORE,
     "belt_line": "true: one row per inserter in entries / exits (default: grouped by machine "
                  "and recipe) and up to 8 KB.",
+    "bottlenecks": "true: all entries, not 6.",
+    "calc_rates": "true: all recipes, items, notes.",
 }
 LIMIT_HELP = "Entities per name, nearest first, 1 to 200 (default 1; types 10; detail 5)."
 
@@ -203,8 +207,45 @@ def _observe_self(r: dict, detail: bool, limit: int | None) -> dict:
     return r
 
 
+def _bottlenecks(r: dict, detail: bool, limit: int | None) -> dict:
+    """The TOP_ENTRIES largest gaps (the mod lists them largest first); entries_total counts
+    all."""
+    ents = r.get("entries")
+    if isinstance(ents, list) and not detail and len(ents) > TOP_ENTRIES:
+        r.setdefault("entries_total", len(ents))
+        r["entries"] = ents[:TOP_ENTRIES]
+    return r
+
+
+def _calc_rates(r: dict, detail: bool, limit: int | None) -> dict:
+    """Totals stay (targets, raw, drills, power, fuel, what to choose or unlock); recipes: the
+    TOP_ENTRIES with the most machines, without the inserter figures; items: the TOP_ENTRIES
+    biggest flows; the fixed notes, pollution and inserter speeds only with detail."""
+    if detail:
+        return r
+    for k in ("notes", "pollution_per_min", "inserter"):
+        r.pop(k, None)
+    recipes = r.get("recipes")
+    if isinstance(recipes, list):
+        keep = sorted((g for g in recipes if isinstance(g, dict)),
+                      key=lambda g: -(g.get("machines") or 0))[:TOP_ENTRIES]
+        if len(recipes) > len(keep):
+            r["recipes_cut"] = (r.get("recipes_cut") or 0) + len(recipes) - len(keep)
+        r["recipes"] = [{k: v for k, v in g.items() if k != "inserters"} for g in keep]
+    items = r.get("items")
+    if isinstance(items, dict):
+        keep_i = sorted(items, key=lambda k: -((items[k] or {}).get("per_s") or 0)
+                        if isinstance(items[k], dict) else 0)[:TOP_ENTRIES]
+        if len(items) > len(keep_i):
+            r["items_cut"] = (r.get("items_cut") or 0) + len(items) - len(keep_i)
+        r["items"] = {k: {x: y for x, y in items[k].items() if x != "lanes"}
+                      if isinstance(items[k], dict) else items[k] for k in keep_i}
+    return r
+
+
 _SUMMARIES = {"research": _research, "scan": _scan, "area_status": _area_status,
-              "observe_self": _observe_self, "belt_line": _belt_line}
+              "observe_self": _observe_self, "belt_line": _belt_line,
+              "bottlenecks": _bottlenecks, "calc_rates": _calc_rates}
 
 
 # ------------------------------------------------------------------ game events
@@ -333,4 +374,4 @@ def apply(name: str, result: dict, detail: bool = False, limit: int | None = Non
     if fn is not None:
         result = fn(result, detail, limit)
     result = slim(result)
-    return cap(result, CAP_DETAIL if detail else CAP_DEFAULT)
+    return cap(result, CAP_DETAIL if detail else CAP_TOOL.get(name, CAP_DEFAULT))

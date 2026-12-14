@@ -482,3 +482,25 @@ async def test_producers_idle_on_inputs_wake_the_specialist_with_the_trace(daemo
     assert "`trace` of the item" in brief and "producers_idle_inputs" in brief
     assert '"state":"starved"' in brief
     assert kinds(run, "specialist_alert") and not kinds(run, "specialist_triage")
+
+
+async def test_planner_alerts_are_capped_and_elided_when_unchanged(game, run, spec):
+    from autopilot import tools as tools_mod
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    server = build_server(game, run, spec, delegation=d)
+    w = server.watch
+    for i in range(8):
+        w.for_planner[("supply", "supply_short", f"i{i}")] = {
+            "area": "supply", "alert": {"event": "supply_short", "item": f"i{i}"},
+            "note": f"{i} min ago"}
+    r = await server.dispatch("observe_self", {})
+    assert len(r["area_alerts"]) == 6 and r["area_alerts"][-1] == {"more": 3}
+    for i in range(8):
+        w.for_planner[("supply", "supply_short", f"i{i}")] = {
+            "area": "supply", "alert": {"event": "supply_short", "item": f"i{i}"},
+            "note": f"{i + 1} min ago"}
+    r = await server.dispatch("observe_self", {})
+    assert r["area_alerts"] == tools_mod.UNCHANGED
+    w.needs += [{"item": f"n{i}", "verdict": "no_producer"} for i in range(7)]
+    r = await server.dispatch("observe_self", {})
+    assert len(r["needs_production"]) == 6 and r["needs_production"][-1] == {"more": 2}

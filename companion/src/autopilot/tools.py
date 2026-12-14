@@ -134,6 +134,8 @@ def facts_topics() -> dict[str, str]:
 # blocks sent as UNCHANGED when this session's last copy is the same (None: from any tool)
 UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "production_drop": None,
+    "area_alerts": None,
+    "needs_production": None,
     "fine": frozenset({"area_status"}),  # the overview's fine modules (overview.py)
     "equipment": frozenset({"observe_self"}),
     "personal_network": frozenset({"observe_self"}),
@@ -145,7 +147,10 @@ UNCHANGED = "unchanged since you last saw it"
 ALL_SURFACES = "all"  # area_status / power surface: every surface, a line each
 ALL_SURFACES_PAGES = 5  # pages of the surfaces read (20 rows each) an "all" read goes through
 # blocks compared by a projection, not whole (the rest of a changed-looking block is noise)
-UNCHANGED_SAME: dict[str, Callable[[Any], Any]] = {"production_drop": drops.projection}
+UNCHANGED_SAME: dict[str, Callable[[Any], Any]] = {
+    "production_drop": drops.projection,
+    "area_alerts": lambda v: _alert_keys(v), "needs_production": lambda v: _alert_keys(v)}
+PLANNER_ALERTS_MAX = 5  # area_alerts / needs_production entries listed, the rest counted
 DECIDE_OPTIONS_MAX = 8
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
@@ -1079,7 +1084,7 @@ class FactorioServer(MCPServer):
         if self.role == "planner" and self.watch is not None:
             quiet = self.watch.take_for_planner()  # the executor's alerts too (one watch)
             if quiet:
-                result["area_alerts"] = quiet
+                result["area_alerts"] = _capped_list(quiet)
         drop = await self._production_drop()
         if drop is not None:
             result = {"production_drop": drop, **result}
@@ -1119,7 +1124,9 @@ class FactorioServer(MCPServer):
                 result["specialist"] = woke
             need = self.watch.take_needs()
             if need is not None:
-                result["needs_production"] = need
+                result["needs_production"] = _capped_list(need) if isinstance(need, list) \
+                    else need
+                self._elide_unchanged(name, result, ("needs_production",))
         if self.role == "planner" and name == "observe_self" and result.get("status") == "ok":
             robots = await self._robots_note(result)
             if robots:
@@ -2353,10 +2360,13 @@ class FactorioServer(MCPServer):
         """After a context compaction: send every block in full again."""
         self._last_blocks = {}
 
-    def _elide_unchanged(self, name: str, result: dict) -> None:
-        """A block this session already got, unchanged, becomes UNCHANGED (UNCHANGED_KEYS)."""
+    def _elide_unchanged(self, name: str, result: dict, keys: tuple | None = None) -> None:
+        """A block this session already got, unchanged, becomes UNCHANGED (UNCHANGED_KEYS;
+        `keys`: only these)."""
         last = self.__dict__.setdefault("_last_blocks", {})
         for key, tools in UNCHANGED_KEYS.items():
+            if keys is not None and key not in keys:
+                continue
             if key not in result or (tools is not None and name not in tools):
                 continue
             value = result[key]
@@ -5323,6 +5333,29 @@ def look_result(r: dict) -> dict:
     return out
 
 
+def _capped_list(rows: list) -> list:
+    """The first PLANNER_ALERTS_MAX rows, then {more: n} for the rest."""
+    if len(rows) <= PLANNER_ALERTS_MAX:
+        return rows
+    return rows[:PLANNER_ALERTS_MAX] + [{"more": len(rows) - PLANNER_ALERTS_MAX}]
+
+
+def _alert_keys(v: Any) -> Any:
+    """What a planner alert or need is, for elision: its area, module, event and item or
+    verdict, not its text (minutes ago change every call)."""
+    rows = v if isinstance(v, list) else [v]
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            out.append(r)
+            continue
+        a = r.get("alert") if isinstance(r.get("alert"), dict) else {}
+        out.append((r.get("area"), r.get("module"), a.get("event"),
+                    a.get("item") or a.get("technology"), r.get("item"), r.get("verdict"),
+                    r.get("more")))
+    return tuple(out)
+
+
 def _compact_options(name: str, args: dict) -> tuple[bool | None, int | None]:
     """`detail` (a bool) and `limit` (an integer, scan only) of a compact tool's call."""
     detail, limit = args.get("detail"), args.get("limit")
@@ -6649,8 +6682,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         surface: Surface = None,
     ) -> str:
         """The measured limit of each machine group, belt run and inserter group in an area, and
-        what the next unlocked tier would change; no game time passes. entries (at most 12, the
-        largest gap_s first; entries_total counts all), each with kind:
+        what the next unlocked tier would change; no game time passes. Entries: at most 12 (6
+        without detail), the largest gap_s first, entries_total counts all; each with kind:
         machine {name, recipe, count, limit: speed (working with input buffered: it runs flat
         out) / input (starved: an upgrade does nothing) / output (full_output) / depleted /
         other, affected, counts, lacks, next {name, crafting_speed, from_speed, item, now_s,

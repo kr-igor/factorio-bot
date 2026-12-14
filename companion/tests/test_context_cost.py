@@ -268,3 +268,28 @@ async def test_under_attack_notice_is_not_repeated_in_a_streak(tools, fake_game,
 def test_handoff_notice_asks_for_a_short_notebook():
     from autopilot import launcher
     assert "short" in launcher.HANDOFF_NOTICE and "3 KB" in launcher.HANDOFF_NOTICE
+
+
+def test_bottlenecks_default_is_the_six_largest_gaps():
+    r = {"status": "ok", "entries": [{"kind": "machine", "gap_s": 20 - i, "name": f"m{i}"}
+                                     for i in range(12)], "entries_total": 15}
+    out = compact.apply("bottlenecks", json.loads(json.dumps(r)))
+    assert [e["name"] for e in out["entries"]] == [f"m{i}" for i in range(6)]
+    assert out["entries_total"] == 15
+    assert len(compact.apply("bottlenecks", json.loads(json.dumps(r)), True)["entries"]) == 12
+
+
+def test_calc_rates_default_keeps_totals_and_the_biggest_recipes_and_items():
+    r = {"status": "ok", "targets": {"x": 1}, "raw_per_s": {"iron-ore": 9}, "power": {"kw": 5},
+         "recipes": [{"recipe": f"r{i}", "machine": "am", "machines": i, "machines_ceil": i,
+                      "inserters": {"in": 1}} for i in range(10)],
+         "items": {f"i{i}": {"per_s": i, "belts": 0.1, "lanes": "one lane"} for i in range(9)},
+         "notes": ["a"], "pollution_per_min": {"a": 1}, "inserter": {"name": "inserter"}}
+    out = compact.apply("calc_rates", json.loads(json.dumps(r)))
+    assert [g["recipe"] for g in out["recipes"]] == ["r9", "r8", "r7", "r6", "r5", "r4"]
+    assert all("inserters" not in g for g in out["recipes"]) and out["recipes_cut"] == 4
+    assert set(out["items"]) == {f"i{i}" for i in range(3, 9)} and out["items_cut"] == 3
+    assert "lanes" not in out["items"]["i8"] and out["raw_per_s"] and out["power"]
+    assert "notes" not in out and "inserter" not in out
+    full = compact.apply("calc_rates", json.loads(json.dumps(r)), True)
+    assert len(full["recipes"]) == 10 and full["notes"] == ["a"]
