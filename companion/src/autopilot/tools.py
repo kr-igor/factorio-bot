@@ -62,7 +62,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("do", "walk_to", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
+ACTION_TOOLS = ("do", "walk_to", "ride", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service",
                 "equip", "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
@@ -776,7 +776,8 @@ class FactorioServer(MCPServer):
         self._thinking_sent: int | None = None
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
-            "walk_to": self._walk_to, "mine": self._mine, "mine_area": self._mine_area,
+            "walk_to": self._walk_to, "ride": self._ride, "mine": self._mine,
+            "mine_area": self._mine_area,
             "pickup_many": self._pickup_many, "upgrade": self._upgrade, "craft": self._craft,
             "craft_cancel": self._craft_cancel,
             "place": self._place, "place_line": self._place_line,
@@ -1261,8 +1262,30 @@ class FactorioServer(MCPServer):
         game_args: dict[str, Any] = {"x": x, "y": y}
         if _is_number(args.get("tolerance")):
             game_args["tolerance"] = args["tolerance"]
+        if _given(args, "car"):
+            if not isinstance(args["car"], bool):
+                raise ArgError("bad_args", f"car must be true or false, got {args['car']!r}")
+            game_args["car"] = args["car"]
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.WALK_TO, game_args, **self._wait_kwargs())))
+
+    async def _ride(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {}
+        if _given(args, "station"):
+            station = args["station"]
+            if not isinstance(station, str) or not 1 <= len(station) <= 200:
+                raise ArgError("bad_args", "station must be a train stop's name")
+            if _given(args, "x") or _given(args, "y"):
+                raise ArgError("bad_args", "give station or x, y, not both")
+            game_args["station"] = station
+        else:
+            game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
+        if _given(args, "vehicle"):
+            if not _is_int(args["vehicle"]) or args["vehicle"] < 1:
+                raise ArgError("bad_args", "vehicle must be a unit_number")
+            game_args["vehicle"] = args["vehicle"]
+        return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.RIDE, game_args, **self._wait_kwargs())))
 
     async def _mine(self, args: dict) -> dict:
         game_args = _target_args(args, "e.g. iron-ore")
@@ -4881,7 +4904,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             args["y"] = y
         return dumps(await server.dispatch("scan", args))
 
-    async def walk_to(x: Coord, y: Coord, why: Why) -> str:
+    async def walk_to(x: Coord, y: Coord, why: Why, car: Annotated[bool | None, Field(
+            description="false: always walk (else 100+ tiles ride a fuelled car within 24 "
+                        "tiles: report.via).")] = None) -> str:
         """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
         tile of it. Game time passes while you walk. finished: report.position,
         distance_walked. blocked: goal_uncharted (the point is in ungenerated or uncharted land;
@@ -4890,7 +4915,31 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         (something is in the way: walk around it in shorter legs). Paths go only through land
         your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
         walk to the edge of what your map shows and go on from there."""
-        return dumps(await server.dispatch("walk_to", {"x": x, "y": y, "why": why}))
+        args = {"x": x, "y": y, "why": why, "car": car}
+        return dumps(await server.dispatch("walk_to", {k: v for k, v in args.items()
+                                                       if v is not None}))
+
+    async def ride(
+        why: Why,
+        x: Annotated[float | None, Field(description="Drive a car here (with y).")] = None,
+        y: Annotated[float | None, Field(description="With x.")] = None,
+        station: Annotated[str | None, Field(
+            description="Take a train to the train stop of this name.")] = None,
+        vehicle: Annotated[int | None, Field(
+            description="The car's or carriage's unit_number (default: the nearest within 32 "
+                        "tiles).")] = None,
+    ) -> str:
+        """Ride a car to (x, y), or a train to a stop by name: faster than walking on long trips.
+        You walk to the vehicle (yours, within 32 tiles), get in, travel, get out; the car stays
+        parked near the goal and you walk the last tiles. A car needs fuel (insert coal) and
+        drives around obstacles on a path the game finds. A train gets a temporary stop and goes
+        on with its own schedule after you leave; a manual train stays at the stop. finished:
+        report.position, vehicle, driven / travelled tiles. blocked (nothing changed):
+        no_vehicle, no_fuel, occupied, no_path, unknown_station; on the way: stuck (the car;
+        you get out), stalled (the train stood still; its schedule restored)."""
+        args = {"x": x, "y": y, "station": station, "vehicle": vehicle, "why": why}
+        return dumps(await server.dispatch("ride", {k: v for k, v in args.items()
+                                                    if v is not None}))
 
     async def mine(
         why: Why,
@@ -4969,7 +5018,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         max: Annotated[int | None, Field(description="At most this many (default all).")] = None,
     ) -> str:
-        """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`, nearest
+        """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`. Nearest
         first, walking as needed: each is a place over it (same position and direction, settings
         kept, the old item comes back to your inventory). from and to must be a fast-replace pair
         (inserter -> fast-inserter, transport-belt -> fast-transport-belt, assembling-machine-1 ->
@@ -5691,7 +5740,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="route (default: stances nearest first, several targets per stance) "
                         "or given (the list's order, one stance per target).")] = None,
     ) -> str:
-        """Fill and / or empty many of your buildings in one call: you walk a route and insert /
+        """Fill and / or empty many of your buildings in one call. You walk a route and insert /
         take at each, exactly as insert and take do (reach 10 tiles to a building's edge, the
         same slot rules and the one-stack-per-slot cap), one transfer per game tick, walking at
         walking speed between stances; game time passes. The route groups targets into stances:
@@ -6868,7 +6917,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, trace, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
-            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, mine, mine_area, craft, craft_cancel,
+            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, ride, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
             pickup, pickup_many, belt_clear, upgrade,

@@ -39,7 +39,8 @@
 --     unpause. Not a world change a player makes: it only stops or starts time. Without the
 --     pause, a yielded command is not driven, and runner.lua's halt sets the character's
 --     `walking_state = {walking = false}` / `mining_state = {mining = false}` (what releasing the
---     movement and mine keys does; a character with no player keeps the last written state).
+--     movement and mine keys does; a character with no player keeps the last written state), and
+--     in a car `riding_state = {braking}` (the brake key: a car keeps the last riding state).
 --  4. actions/place.lua, the checked fallback (no player attached: the test server; or the player
 --     has the map open; or the cursor holds an item with data that can't be put back exactly; or
 --     an underground belt with a type, input / output: the cursor can't choose the end):
@@ -216,6 +217,20 @@
 --     One belt holding items per TICKS_PER_BELT game ticks (a tile walked at the character's
 --     running speed). Nothing goes on the ground or is lost: belt + character sums are equal
 --     before and after (tests). Belts out of reach are only counted.
+-- 28. actions/ride.lua (ride, and walk_to's car mode): a player's enter key, driving keys and train
+--     window. Getting in: `vehicle.set_driver(character)` only when the character is within its
+--     prototype's enter_vehicle_distance of the vehicle's box (the walk there is walk.lua's, item
+--     1), the vehicle of the character's force and without a driver; getting out:
+--     `character.driving = false` (the game puts the character beside the vehicle where there is
+--     room). A car: `character.riding_state = {acceleration, direction}` every tick (accelerate /
+--     brake / reverse, left / straight / right: the keys a player holds); the game's physics
+--     moves it (fuel, speed, collisions with what it hits). A train: its schedule's `add_record`
+--     of one temporary stop (passenger_not_present) before its current record, `go_to_station`
+--     and `manual_mode = false`, the clicks of a player who boards and picks a station on the
+--     map; the train drives by the game's rules. Undone when the ride ends without arriving
+--     (`remove_record` of that stop, `manual_mode`, `go_to_station` of the record it had); a
+--     train that was manual is set back to manual at the station. Nothing is created or moved
+--     by the mod.
 --  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
 --     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
 --     orders a player gives with the cursor and the planner, from anywhere the force's map is
