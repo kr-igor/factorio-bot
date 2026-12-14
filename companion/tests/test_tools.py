@@ -170,7 +170,7 @@ async def test_scan_patches_trees_and_counts(tools, fake_game):
     r = await tools.call("scan", {"radius": 20})
     assert [(p["name"], p["tiles"], p["amount"]) for p in r["resources"]] == [
         ("iron-ore", 2, 500)]
-    assert all(g["type"] != "corpse" for g in r["entities"].values())
+    assert "tree-07-stump" not in r["entities"]
     assert r["entity_counts"] == {"container": 1}
 
 
@@ -2033,3 +2033,20 @@ async def test_an_unchanged_block_is_sent_once_a_session(tools, fake_game):
     r3 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": {"x": 2}}
     server._elide_unchanged("observe_self", r3)
     assert r3["equipment"] == tools_mod.UNCHANGED and r3["production_drop"] == {"x": 2}
+
+
+async def test_an_unchanged_notebook_is_sent_once_until_a_compaction(tools, fake_game):
+    from autopilot import tools as tools_mod
+    await tools.call("notes_write", {"text": "plan: more iron"})
+    assert (await tools.call("notes_read", {}))["notes"] == "plan: more iron"
+    assert (await tools.call("notes_read", {}))["notes"] == tools_mod.UNCHANGED
+    tools.server.forget_seen()
+    assert (await tools.call("notes_read", {}))["notes"] == "plan: more iron"
+
+
+async def test_stock_rows_are_lists_in_stock_row_order():
+    from autopilot import compact
+    r = compact.stock({"status": "ok", "items": {"coal": {"total": 5, "buildings": 1, "nearest": [
+        {"unit_number": 7, "name": "iron-chest", "x": 1.5, "y": 2.5, "count": 5,
+         "inventory": "chest", "distance": 3.2}]}}})
+    assert r["items"]["coal"]["nearest"] == [[7, "iron-chest", 1.5, 2.5, 5, "chest", 3.2]]

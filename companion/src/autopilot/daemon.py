@@ -901,6 +901,8 @@ class Daemon:
                       if k not in ("type", "message", "content", "summary", "uuid")}
             a.run.timeline.record("compaction", **fields)
             log.info("run %s: Claude Code compacted its history", a.run.dir_name)
+            if a.server is not None:
+                a.server.forget_seen()  # blocks sent as unchanged are gone from its context
         elif etype == "assistant":
             message = event.get("message")
             if isinstance(message, dict):

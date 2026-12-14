@@ -24,7 +24,7 @@ COMPACT_TOOLS = ("area_status", "scan", "research", "observe_self", "build_plan"
                  "walk_to", "do", "belt_line")
 CAP_DEFAULT = 2048
 CAP_DETAIL = 8192
-SCAN_NEAREST = 3          # nearest entities listed per name (scan `limit`, default)
+SCAN_NEAREST = 1          # nearest entities listed per name (scan `limit`, default)
 SCAN_NAMES = 14           # names listed in a scan's entity groups, most numerous first
 AREA_GROUPS = 6           # problem groups listed by area_status
 AREA_AT = 3               # places per problem group
@@ -47,7 +47,7 @@ DETAIL_HELP = {
     "belt_line": "true: one row per inserter in entries / exits (default: grouped by machine "
                  "and recipe) and up to 8 KB.",
 }
-LIMIT_HELP = "Entities per name, nearest first, 1 to 200 (default 3; types 10; detail 5)."
+LIMIT_HELP = "Entities per name, nearest first, 1 to 200 (default 1; types 10; detail 5)."
 
 
 def _size(v: Any) -> int:
@@ -91,7 +91,7 @@ def _at(e: dict) -> list:
 
 
 def _scan(r: dict, detail: bool, limit: int | None) -> dict:
-    """Entity groups {name: {count, type, at: [[unit_number, x, y], ...] nearest first}}: the
+    """Entity groups {name: {count, at: [[unit_number, x, y], ...] nearest first}}: the
     most numerous names first, `limit` per name (default SCAN_NEAREST), at most SCAN_NAMES names
     (with detail: every name, `nearest` rows {unit_number, position, distance}). A scan with
     `types` (a list of rows) is grouped the same way, SCAN_TYPES_AT per name; with detail it
@@ -123,7 +123,8 @@ def _scan(r: dict, detail: bool, limit: int | None) -> dict:
                 g = {k: v for k, v in g.items() if k != "nearest"}
                 if detail:
                     g["nearest"] = rows
-                else:
+                else:  # the type is in entity_counts' keys; types / detail give it per name
+                    g.pop("type", None)
                     g["at"] = [_at(e) for e in rows if isinstance(e, dict)]
             out[n] = g
         if len(keep) < len(names):
@@ -275,6 +276,21 @@ def cap(result: dict, limit: int) -> dict:
             for k in list(biggest)[keep:]:
                 del biggest[k]
         result["truncated"] = dict(cut)
+    return result
+
+
+STOCK_ROW = ("unit_number", "name", "x", "y", "count", "inventory", "distance")
+
+
+def stock(result: dict) -> dict:
+    """stock's rows as lists in STOCK_ROW order (the keys once, not on every row)."""
+    items = result.get("items")
+    if not isinstance(items, dict):
+        return result
+    for it in items.values():
+        rows = it.get("nearest") if isinstance(it, dict) else None
+        if isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
+            it["nearest"] = [[r.get(k) for k in STOCK_ROW] for r in rows]
     return result
 
 

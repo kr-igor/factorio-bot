@@ -108,13 +108,15 @@ def _scan_result(names=60, per=30):
             "tick": 1}
 
 
-def test_scan_default_lists_nearest_three_and_is_bounded_on_a_big_base():
+def test_scan_default_lists_the_nearest_and_is_bounded_on_a_big_base():
     r = compact.apply("scan", _scan_result())
     assert cr.size(r) <= compact.CAP_DEFAULT
     assert len(r["entities"]) <= compact.SCAN_NAMES
     assert all(len(g["at"]) <= compact.SCAN_NEAREST for g in r["entities"].values())
-    assert r["entities"]["thing-0"]["at"][1] == [1, 1, 0]  # [unit_number, x, y]
+    assert "type" not in r["entities"]["thing-0"]
     assert r["names_not_listed"] >= 40
+    r = compact.apply("scan", _scan_result(), limit=3)
+    assert r["entities"]["thing-0"]["at"][1] == [1, 1, 0]  # [unit_number, x, y]
     r = compact.apply("scan", _scan_result(), limit=1)
     assert all(len(g["at"]) == 1 for g in r["entities"].values())
     r = compact.apply("scan", _scan_result(), detail=True)

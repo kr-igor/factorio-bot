@@ -122,6 +122,7 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "equipment": frozenset({"observe_self"}),
     "personal_network": frozenset({"observe_self"}),
     "robots": frozenset({"observe_self"}),
+    "notes": frozenset({"notes_read"}),   # the notebook as this session last read it
 }
 UNCHANGED = "unchanged since you last saw it"
 DECIDE_OPTIONS_MAX = 8
@@ -941,6 +942,8 @@ class FactorioServer(MCPServer):
                         name, {**args, **({"since": arguments["since"]} if since_given else {})},
                         result)
                 result = compact.apply(name, result, bool(detail), limit)
+                if name == "stock" and result.get("status") == "ok":
+                    result = compact.stock(result)
             finally:
                 if name in ACTION_TOOLS:
                     self.game.display_why = None
@@ -2177,6 +2180,10 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"{given[0]} must be a name like \"iron-gear-wheel\" "
                            f"(lowercase, dashes), got {name!r}")
         return self._ok(await self.game.data({given[0]: name}))
+
+    def forget_seen(self) -> None:
+        """After a context compaction: send every block in full again."""
+        self._last_blocks = {}
 
     def _elide_unchanged(self, name: str, result: dict) -> None:
         """A block this session already got, unchanged, becomes UNCHANGED (UNCHANGED_KEYS)."""
@@ -4654,10 +4661,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
           distance}} (counted within the radius). Mine any tile of a patch by x, y and name.
         - trees / rocks: {count, nearest: up to 10 {name, position, distance}}; mine them by
           position and name (they have no unit_number).
-        - entities: everything else, grouped by name, the most numerous first {count, type, at:
-          [[unit_number, x, y], ...] nearest first} (3 per name; with `types` 10; `limit` sets
-          it); detail: true gives every name with rows {unit_number, position, distance} (with
-          `types`: one row per entity). entity_counts has the totals per type.
+        - entities: everything else, grouped by name, the most numerous first {count, at:
+          [[unit_number, x, y], ...] nearest first} (1 per name; with `types` 10 and the type;
+          `limit` sets it); detail: true gives every name with rows {unit_number, position,
+          distance} (with `types`: one row per entity). entity_counts has the totals per type.
         - truncated: true when the reply hit its size limit: use a smaller radius or `types`.
         Only charted chunks show anything but your buildings; uncharted_chunks counts the
         radius's uncharted chunks (unknown land, not empty)."""
@@ -5668,7 +5675,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     ) -> str:
         """Where items are already stored: your chests, vehicles and finished-output slots
         (furnace results, assembler outputs) on this surface that hold each item. Per item:
-        total, buildings, nearest [{unit_number, name, x, y, count, distance, inventory}],
+        total, buildings, nearest [[unit_number, name, x, y, count, inventory, distance]],
         nearest to the character first. Check it before mining, smelting or crafting something
         by hand: take it from storage when it is there. No game time passes."""
         args: dict[str, Any] = {"items": items}
