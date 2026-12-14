@@ -48,7 +48,7 @@ def test_store_saves_loads_lists_and_deletes(tmp_path):
     assert oct((tmp_path / "plans").stat().st_mode)[-3:] == "700"
 
 
-@pytest.mark.parametrize("name", ["", "Big", "../x", "a/b", "a.json", "x" * 65, 5, None, "-a"])
+@pytest.mark.parametrize("name", ["", "B g", "../x", "a/b", "a.json", "x" * 65, 5, None, "-a"])
 def test_store_refuses_bad_names(tmp_path, name):
     with pytest.raises(ValueError):
         P.PlanStore(tmp_path).save(name, {"plan": grid(1, 1)})
@@ -267,7 +267,7 @@ async def test_plan_save_show_list_delete(tools, world_game, run):
     ("plan_check", {"plan": grid(1, 1), "plan_name": "x"}, "exactly one"),
     ("plan_check", {"plan_name": "Bad Name"}, "plan_name"),
     ("plan_save", {"name": "../x", "plan": grid(1, 1)}, "name"),
-    ("plan_tile", {"plan": grid(1, 1), "copies": 2, "dx": 1, "dy": 0, "save_as": "A"},
+    ("plan_tile", {"plan": grid(1, 1), "copies": 2, "dx": 1, "dy": 0, "save_as": "a b"},
      "save_as"),
     ("plan_show", {"name": "nope"}, "no stored plan"),
     ("build_plan", {"plan_name": "x", "entities": [chest(0, 0)], "why": "w"}, "leave out"),

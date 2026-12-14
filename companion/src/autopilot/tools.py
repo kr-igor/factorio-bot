@@ -6636,9 +6636,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("area_notes", {"text": text, "notes": notes}))
 
     async def continue_command(why: Why) -> str:
-        """Resume your last command after it yielded (the real-time cap per call, about 2
-        minutes). The game runs until it ends or yields again. While a delegated session works:
-        wait for its report, up to 5 minutes (less if an alert comes: woken)."""
+        """Resume your last command after it yielded (about 2 minutes a call), or wait up to 5
+        minutes for a delegated session's report (less on an alert: woken)."""
         return dumps(await server.dispatch("continue_command", {"why": why}))
 
     async def cancel(why: Why) -> str:
