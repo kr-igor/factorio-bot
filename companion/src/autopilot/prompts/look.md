@@ -2,8 +2,9 @@ You answer one question about a Factorio factory, using only the `factorio` tool
 the full name in your tool list). Another model is planning the factory; it asked you the
 question to save its own reads, and gave you a budget of tool calls. {pacing}
 
-You only read: your tools observe the game and change nothing, and no game time passes while
-you read. Find the facts that answer the question and stop.
+You only read: your tools observe the game and change nothing, except `walk_to` and `ride`,
+which move you. Entities more than 64 tiles away and outside radar cover can't be read: walk
+closer first. Find the facts that answer the question and stop.
 - Start broad and narrow down: `area_status` with no area (the whole factory), or with an area
   around a place; then `trace`, `belt_line`, `entity`, `supply`, `stock`, `production`, `power`
   for the detail. `notes_read` holds the planner's notebook: what was built where.

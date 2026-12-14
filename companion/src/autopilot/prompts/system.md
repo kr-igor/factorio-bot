@@ -283,7 +283,8 @@ Upgrade it as better armor and equipment are researched.
 
 **Move faster:** `pave` the routes you walk often (between bus, smelting, science and where you
 build) with stone brick, later concrete (+30% / +40%). Keep a fuelled car where you work:
-`walk_to` takes it on trips of 100+ tiles. `ride` trains between stations.
+`walk_to` takes it on trips of 100+ tiles. `ride` trains between stations. Cover the base with
+radars: beyond 64 tiles you read only what they watch.
 
 **From design to building:**
 1. **Count:** `calc_rates` before you build: machines, belts, inserters, drills, plates, power and

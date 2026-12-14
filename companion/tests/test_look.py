@@ -4,7 +4,7 @@ import pytest
 
 from autopilot import delegate, launcher
 from autopilot.config import Settings
-from autopilot.delegate import LOOK_TOOLS, Delegation
+from autopilot.delegate import LOOK_MOVE_TOOLS, LOOK_TOOLS, Delegation
 from autopilot.tools import ACTION_TOOLS, build_server, look_result
 from test_delegate import DONE, play, planner_results
 from test_fake_claude_judges import kinds
@@ -36,8 +36,9 @@ def test_setting_and_prompt():
 
 
 def test_look_tools_are_reads_only():
-    assert not set(LOOK_TOOLS) & set(ACTION_TOOLS)
-    for banned in ("walk_to", "do", "notes_write", "plan_save", "script_save", "script_run",
+    assert not (set(LOOK_TOOLS) - set(LOOK_MOVE_TOOLS)) & set(ACTION_TOOLS)
+    assert set(LOOK_MOVE_TOOLS) <= set(LOOK_TOOLS)   # reads beyond 64 tiles need a walk
+    for banned in ("do", "notes_write", "plan_save", "script_save", "script_run",
                    "route", "delegate", "look", "set_research"):
         assert banned not in LOOK_TOOLS, banned
 
@@ -121,7 +122,7 @@ async def test_an_action_never_reaches_the_game_from_a_look(game, run, split, fa
     d = Delegation(timeline=run.timeline, game=game, starter=None)
     server = build_server(game, run, split, role="look", delegation=d)
     sent = len(fake_game.received)
-    for name, args in (("walk_to", {"x": 1, "y": 1, "why": "w"}), ("place", {"why": "w"})):
+    for name, args in (("place", {"why": "w"}), ("mine", {"why": "w"})):   # moving is allowed
         with pytest.raises(Exception, match="Unknown tool"):
             await server.call_tool(name, args)
     assert len(fake_game.received) == sent

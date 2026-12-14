@@ -71,7 +71,11 @@ LOOK_TOOLS = (
     "efficiency", "supply", "bottlenecks", "power", "finished", "belt_line", "trace", "map",
     "data", "research", "pollution", "network", "trains", "enemies", "surfaces", "rocket_silos",
     "platforms", "landing_pad", "notes_read", "plan_show", "plan_list", "script_show",
-    "script_list", "calc_rates", "tool_help")
+    "script_list", "calc_rates", "tool_help") + (
+    # Moving only (live run 2026-12-14: 59 of a look's reads were refused as farther than 64
+    # tiles and outside radar cover). Sessions run one at a time: the character is free.
+    "walk_to", "ride")
+LOOK_MOVE_TOOLS = ("walk_to", "ride")
 MAX_QUESTION_CHARS = 800
 LOOK_DEFAULT_CALLS = 12
 LOOK_MAX_CALLS = 30
