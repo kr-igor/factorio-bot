@@ -56,7 +56,7 @@ PASSWORD = "test-password"
 # the suite quick. Split replies are sent back to back unless packet_gap_s is set.
 TEST_QUIET_S = 0.005
 
-KINDS = ("walk_to", "ride", "mine", "craft", "place", "pickup", "insert", "take", "configure",
+KINDS = ("walk_to", "ride", "pave", "mine", "craft", "place", "pickup", "insert", "take", "configure",
          "set_research", "place_line", "build_plan", "wait", "mine_area", "pickup_many", "upgrade", "belt_clear",
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
          "set_requests", "insert_modules", "remove_modules", "wire", "set_circuit", "set_combinator", "place_ghost", "deconstruct_mark",

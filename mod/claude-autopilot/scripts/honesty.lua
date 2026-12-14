@@ -231,6 +231,15 @@
 --     (`remove_record` of that stop, `manual_mode`, `go_to_station` of the record it had); a
 --     train that was manual is set back to manual at the station. Nothing is created or moved
 --     by the mod.
+-- 29. actions/pave.lua: a player laying floor tiles from the cursor (stone brick, concrete): one
+--     tile per game tick, each within the character's build_distance of the tile (box distance;
+--     walk.lua's steps, item 1, bring the rest in reach). `surface.set_tiles{one tile}` (correct
+--     tiles, abort_on_collision, raise_event, the run's player) only on ground the item's
+--     placement condition allows (not water) and not already as fast to walk on; then
+--     `take_items(item, 1)` once the tile is there, and the floor it replaced (a stone path under
+--     concrete) back as its mined item (`give_items`, refused first when it would not fit). The
+--     game keeps the ground below as the hidden tile. Known difference from a player's build:
+--     script_raised_set_tiles fires instead of on_player_built_tile.
 --  G. Ghosts and deconstruction orders (ghosts.lua, driven by actions/ghost_actions.lua,
 --     actions/build_plan_ghosts.lua and build_plan's as_ghosts): the build and deconstruction
 --     orders a player gives with the cursor and the planner, from anywhere the force's map is

@@ -7,7 +7,8 @@
 --     on each side (then with the vehicle's own box when that finds none), and the character
 --     steers along it with riding_state every tick (accelerate / brake, left / straight / right:
 --     the keys a player holds), slowing for turns and to stop. Parked within PARK tiles of the
---     goal, the character gets out (the vehicle stays there) and walks the rest (walk.lua).
+--     goal (FAR_PARK when no path gets that near, e.g. a goal inside a walled base), the
+--     character gets out (the vehicle stays there) and walks the rest (walk.lua).
 --     Stuck (no speed while accelerating for STUCK_TICKS): back up for BACKUP_TICKS, then on;
 --     after MAX_BACKUPS (or no progress for PROGRESS_TICKS) the character gets out: blocked stuck.
 --   station (a train stop's name): a train. The carriage (`vehicle`, else the nearest standing

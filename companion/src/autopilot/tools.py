@@ -62,7 +62,7 @@ from autopilot.runs import Run
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "factorio"
-ACTION_TOOLS = ("do", "walk_to", "ride", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
+ACTION_TOOLS = ("do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "craft_cancel", "place", "place_line", "build_plan",
                 "pickup", "pickup_many", "belt_clear", "upgrade", "insert", "take", "service",
                 "equip", "unequip", "set_filters", "set_splitter", "set_requests", "insert_modules", "remove_modules",
                 "wire", "set_circuit", "set_combinator",
@@ -227,6 +227,7 @@ CHECK_CONTEXTS = ("world",)  # plan_check's context (absent: the default)
 MAX_MINE_AREA_SIDE = 128  # mine_area: tiles per side (the mod's cap)
 MINE_AREA_KINDS = ("trees", "rocks")
 MAX_UPGRADE_SIDE = 64  # upgrade: the area, tiles per side (the mod's cap)
+MAX_PAVE_SIDE = 64  # pave: the area, tiles per side (the mod's cap)
 MAX_PICKUP_MANY = 200  # pickup_many: buildings per command (the mod's cap)
 MAX_SERVICE_TARGETS = 500  # service: buildings per call (the mod's result-size bound)
 MAX_SERVICE_SIDE = 256  # service: an area's tiles per side (the mod's cap)
@@ -776,7 +777,8 @@ class FactorioServer(MCPServer):
         self._thinking_sent: int | None = None
         self._handlers: dict[str, Callable[[dict], Awaitable[dict]]] = {
             "observe_self": self._observe_self, "scan": self._scan,
-            "walk_to": self._walk_to, "ride": self._ride, "mine": self._mine,
+            "walk_to": self._walk_to, "ride": self._ride, "pave": self._pave,
+            "mine": self._mine,
             "mine_area": self._mine_area,
             "pickup_many": self._pickup_many, "upgrade": self._upgrade, "craft": self._craft,
             "craft_cancel": self._craft_cancel,
@@ -1268,6 +1270,20 @@ class FactorioServer(MCPServer):
             game_args["car"] = args["car"]
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.WALK_TO, game_args, **self._wait_kwargs())))
+
+    async def _pave(self, args: dict) -> dict:
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if abs(area["x2"] - area["x1"]) > MAX_PAVE_SIDE or \
+                abs(area["y2"] - area["y1"]) > MAX_PAVE_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_PAVE_SIDE} tiles per side: "
+                           "split it")
+        item = args.get("item")
+        if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
+            raise ArgError("bad_args", "item must be a floor item: stone-brick, concrete, "
+                           f"refined-concrete, hazard-concrete, got {item!r}")
+        result = self._action_result(await self.game.run_command(
+            protocol.PAVE, {**area, "item": item}, **self._wait_kwargs()))
+        return shaping.drop_trivial_events(result)
 
     async def _ride(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -4919,6 +4935,20 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("walk_to", {k: v for k, v in args.items()
                                                        if v is not None}))
 
+    async def pave(
+        item: Annotated[str, Field(description="stone-brick (walking +30%), concrete (+40%), "
+                                               "refined-concrete (+50%) or a hazard kind.")],
+        x1: Coord, y1: Coord, x2: Coord, y2: Coord, why: Why,
+    ) -> str:
+        """Lay floor tiles on a line or area (at most 64 x 64 tiles): paved ground speeds walking.
+        As a player with the item in hand: one tile per game tick within build reach, walking
+        along the rows; one item per tile. Tiles already as fast (same or better floor) and water
+        are skipped; a floor replaced comes back to your inventory. A line: x1 = x2 or y1 = y2.
+        finished: report.laid, skipped {paved, water, blocked}. blocked no_item: you ran out,
+        report.short_of = tiles left unpaved."""
+        args = {"item": item, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "why": why}
+        return dumps(await server.dispatch("pave", args))
+
     async def ride(
         why: Why,
         x: Annotated[float | None, Field(description="Drive a car here (with y).")] = None,
@@ -6917,7 +6947,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     return [observe_self, surfaces, scan, research, entity, data, production, spm, stock, trace, area_status, power,
             supply, bottlenecks, efficiency, trains, enemies, rocket_silos, platforms, landing_pad, pollution, finished, map, can_place, network, calc_rates, calc_research, where, plan_transform,
             plan_tile, plan_footprint, plan_check, plan_rates, route, rail_line, plan_save, plan_show,
-            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, ride, mine, mine_area, craft, craft_cancel,
+            plan_list, plan_delete, plan_bill, rebuild_list, rebuild_plan, walk_to, ride, pave, mine, mine_area, craft, craft_cancel,
             place,
             place_line, build_plan, place_ghost, deconstruct_mark, cancel_mark, cancel_ghosts,
             pickup, pickup_many, belt_clear, upgrade,

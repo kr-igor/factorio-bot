@@ -12,7 +12,7 @@ from autopilot.rcon import RconClient
 from autopilot.tools import ACTION_TOOLS, OBSERVATION_TOOLS, PLANNING_TOOLS, build_server
 from fake_game import PASSWORD
 
-ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "ride", "mine", "craft", "craft_cancel",
+ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "ride", "pave", "mine", "craft", "craft_cancel",
              "place", "place_line",
              "build_plan", "pickup", "mine_area", "pickup_many", "belt_clear", "upgrade",
              "insert", "take", "service", "equip", "unequip", "set_filters", "set_splitter", "set_requests",
@@ -1327,7 +1327,8 @@ VALID = {
     "take": {"unit_number": 103}, "configure": {"unit_number": 103, "rotate": "cw"},
     "set_research": {"technology": "automation"}, "wait": {"ticks": 60},
     "mine_area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}, "pickup_many": {"unit_numbers": [103]},
-    "ride": {"station": "Iron"}, "belt_clear": {"unit_number": 103},
+    "ride": {"station": "Iron"},
+    "pave": {"item": "stone-brick", "x1": 0, "y1": 0, "x2": 10, "y2": 0}, "belt_clear": {"unit_number": 103},
     "upgrade": {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "from": "inserter",
                 "to": "fast-inserter"},
     "service": {"targets": [103], "insert": {"iron-plate": 2}},

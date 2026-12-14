@@ -44,3 +44,27 @@ async def test_walk_to_passes_car_false_and_refuses_a_non_boolean(tools, fake_ga
 async def test_walk_to_without_car_sends_no_car_argument(tools, fake_game):
     await tools.call("walk_to", {"x": 1, "y": 2, "why": "walk"})
     assert fake_game.acts == [("walk_to", {"x": 1, "y": 2})]
+
+
+# ------------------------------------------------------------------ pave
+
+PAVE = {"item": "stone-brick", "x1": 0, "y1": 5, "x2": 40, "y2": 5, "why": "a path to the bus"}
+
+
+def test_pave_is_a_second_tier_executor_action_tool():
+    assert "pave" in ACTION_TOOLS and "pave" in EXECUTOR_TOOLS and "pave" not in CORE_TOOLS
+
+
+async def test_pave_reaches_the_game(tools, fake_game):
+    r = await tools.call("pave", PAVE)
+    assert r["status"] == "finished", r
+    assert fake_game.acts == [("pave", {"item": "stone-brick", "x1": 0, "y1": 5, "x2": 40,
+                                        "y2": 5})]
+
+
+@pytest.mark.parametrize("patch", [{"item": "Stone Brick"}, {"item": 3}, {"x2": 70},
+                                   {"y1": -60}, {"x1": "a"}])
+async def test_pave_bad_args_are_refused_before_the_game(tools, fake_game, patch):
+    r = await tools.call("pave", {**PAVE, **patch})
+    assert r["status"] == "error" and r["reason"] == "bad_args", r
+    assert fake_game.acts == []
