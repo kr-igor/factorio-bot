@@ -21,6 +21,14 @@ def h(harness):
     end_any_run(harness)
     yield harness
     end_any_run(harness)
+    # leave no vehicles, rails or stops behind: later tests count the map's trains
+    harness.rcon_raw("/silent-command local s=game.surfaces.nauvis "
+                     "for _,c in pairs(s.find_entities_filtered{type='character'}) do "
+                     "c.driving=false end "
+                     "for _,e in pairs(s.find_entities_filtered{type={'car','locomotive',"
+                     "'cargo-wagon','fluid-wagon','straight-rail','curved-rail-a','curved-rail-b',"
+                     "'half-diagonal-rail','train-stop','rail-signal','rail-chain-signal'}}) do "
+                     "if e.valid then e.destroy() end end rcon.print('.')")
 
 
 def lua(h, code):
