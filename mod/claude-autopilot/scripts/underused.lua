@@ -18,6 +18,7 @@
 
 local observe = require("scripts.observe")
 local sweep = require("scripts.sweep")
+local module_slots = require("scripts.module_slots")
 local H = observe._h
 local get = H.get
 
@@ -87,6 +88,14 @@ function underused.visit(st, acc, e, reason, tick, no, sidx)
     st.units[n] = u
   end
   u.sw = no
+  -- module slots and how many hold a module (overview's coverage; a read of the module inventory)
+  local mi = module_slots.inventory(e)
+  if mi ~= nil then
+    u.ms = #mi
+    u.mf = #mi - (get(function() return mi.count_empty_stacks() end) or 0)
+  else
+    u.ms, u.mf = nil, nil
+  end
   if tick - u.half >= underused.HALF_TICKS then
     u.t1, u.w1, u.i1, u.m1 = u.t0, u.w0, u.i0, u.m0
     u.t0, u.w0, u.i0, u.m0 = 0, 0, nil, nil

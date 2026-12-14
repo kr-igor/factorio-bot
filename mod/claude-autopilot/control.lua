@@ -69,6 +69,7 @@ runner.register("mine_area", require("scripts.actions.mine_area"))
 runner.register("pickup_many", require("scripts.actions.pickup_many"))
 runner.register("belt_clear", require("scripts.actions.belt_clear"))
 runner.register("upgrade", require("scripts.actions.upgrade"))
+runner.register("insert_modules_area", require("scripts.actions.module_area"))
 runner.register("service",require("scripts.actions.service"))
 local checkpoint = require("scripts.checkpoint")
 local targets = require("scripts.target")
@@ -816,8 +817,8 @@ end)
 -- {surface?}: the factory's production modules at a glance, from the machine sweep's state
 -- (overview.read: no entity is read).
 bridge.register("ap_overview", function(args)
-  local _, _, surface = observer(args)
-  return overview.read(surface)
+  local _, force, surface = observer(args)
+  return overview.read(surface, force)
 end)
 
 -- {items?, x1, y1, x2, y2?}: per item produced / consumed / demanded per second and the shortest

@@ -74,7 +74,8 @@ API = {
     "machine": "(name)",
     "recipe": "(name)",
     "drill": "(name, direction='north')",
-    "entity": "(name, x, y, direction=None, recipe=None, type=None, item=None)",
+    "entity": "(name, x, y, direction=None, recipe=None, type=None, item=None, "
+              "module_items=None)",
     "line": "(item, start, end, direction=None, underground=None)",
     "plan": "(entities, lines=None)",
     "shift": "(entries, dx, dy)",

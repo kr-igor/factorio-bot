@@ -15,6 +15,9 @@ local crafting = require("scripts.crafting")
 local equipment = require("scripts.equipment")
 local building_settings = require("scripts.actions.settings")
 local contamination = require("scripts.contamination")
+local module_slots = require("scripts.module_slots")
+local MODULE_TYPES = {}
+for _, t in ipairs(module_slots.TYPES) do MODULE_TYPES[t] = true end
 
 local observe = {}
 
@@ -597,6 +600,30 @@ local function sorted_keys(t)
   return out
 end
 
+-- Module facts (the machine window's and Factoriopedia's): a recipe's productivity flag (true
+-- only: the absent field is false), a machine's allowed effects, a module's effects.
+local function allows_productivity(p)
+  local eff = get(function() return p.allowed_effects end)
+  if eff ~= nil and eff.productivity == true then return true end
+  return nil
+end
+
+local function allowed_effects(p)
+  local eff = get(function() return p.allowed_effects end)
+  if eff == nil then return nil end
+  return sorted_keys(eff)
+end
+
+local function module_facts(p, out)
+  local fx = {}
+  for k, v in pairs(get(function() return p.module_effects end) or {}) do
+    if type(v) == "number" and v ~= 0 then fx[k] = math.floor(v * 1000 + 0.5) / 1000 end
+  end
+  out.module_effects = fx
+  out.module_category = get(function() return p.category end)
+  out.module_tier = get(function() return p.tier end)
+end
+
 local function amounts(list)
   local out = {}
   for _, p in pairs(list or {}) do
@@ -650,7 +677,8 @@ function observe.recipe_data(force, character, name)
   return {name = name, kind = "recipe", seconds = p.energy, categories = cats,
           ingredients = amounts(p.ingredients), products = amounts(p.products),
           enabled = fr ~= nil and fr.enabled == true, hand_craftable = hand,
-          hidden = hidden(p) or nil, made_in = made_in(cats)}
+          hidden = hidden(p) or nil, made_in = made_in(cats),
+          allow_productivity = allows_productivity(p)}
 end
 
 -- An item's player-relevant fields; nil, why when unknown.
@@ -661,6 +689,7 @@ function observe.item_data(name)
                place_result = name_of(get(function() return p.place_result end)),
                subgroup = name_of(get(function() return p.subgroup end)),
                group = name_of(get(function() return p.group end))}
+  if p.type == "module" then module_facts(p, out) end
   local fv = get(function() return p.fuel_value end) or 0
   if fv > 0 then
     out.fuel_value_mj = r2(fv / 1e6)
@@ -761,7 +790,10 @@ function observe.entity_data(name)
   local eu = get(function() return p.energy_usage end)
   if eu ~= nil and eu > 0 then out.energy_usage_kw = r1(eu * 60 / 1000) end
   local mods = get(function() return p.module_inventory_size end)
-  if mods ~= nil and mods > 0 then out.module_slots = mods end
+  if mods ~= nil and mods > 0 then
+    out.module_slots = mods
+    out.allowed_effects = allowed_effects(p)
+  end
   out.max_underground_distance = underground_distance(p)
   if p.type == "electric-pole" then
     out.wire_reach = get(function() return p.get_max_wire_distance() end)
@@ -878,12 +910,14 @@ local function dump_recipe(force, hand_cats, p)
   local fr = get(function() return force.recipes[p.name] end)
   return {name = p.name, seconds = p.energy, categories = cats,
           ingredients = amounts(p.ingredients), products = amounts(p.products),
-          enabled = fr ~= nil and fr.enabled == true, hand_craftable = hand}
+          enabled = fr ~= nil and fr.enabled == true, hand_craftable = hand,
+          allow_productivity = allows_productivity(p)}
 end
 
 local function dump_item(p)
   local out = {name = p.name, type = p.type, stack_size = p.stack_size,
                place_result = name_of(get(function() return p.place_result end))}
+  if p.type == "module" then module_facts(p, out) end
   local fv = get(function() return p.fuel_value end) or 0
   if fv > 0 then
     out.fuel_value_mj = fv / 1e6
@@ -1000,7 +1034,10 @@ local function dump_entity(p)
     out.burner_effectivity = get(function() return bp.effectivity end)
   end
   local mods = get(function() return p.module_inventory_size end)
-  if mods ~= nil and mods > 0 then out.module_slots = mods end
+  if mods ~= nil and mods > 0 then
+    out.module_slots = mods
+    out.allowed_effects = allowed_effects(p)
+  end
   if p.type == "character" then
     out.main_inventory_size = get(function()
       return p.get_inventory_size(defines.inventory.character_main)
@@ -1656,7 +1693,8 @@ local TILES_SKIP = {character = true, corpse = true, ["character-corpse"] = true
 --   obstacles: {name = [[x, y], ...]} trees and rocks (tile of their position);
 --   cliffs:    [{x, y, orientation}];
 --   entities:  [{name, type, x, y, direction?, belt_to_ground_type? (underground belts: input /
---              output), recipe? (assembling machines with one), force?}] everything else (force only when not
+--              output), recipe? (assembling machines with one), modules? ({module = n}: the
+--              force's machines holding any), force?}] everything else (force only when not
 --              `force`), sorted by y, x. An entity whose box reaches into the area is listed, so
 --              neighbouring areas may both list it.
 --   uncharted_chunks / uncharted: how many chunks touching the area the force has not charted,
@@ -1712,6 +1750,9 @@ function observe.tiles(force, surface, area)
         end
         if e.force and not (e.force == force or name_of(e.force) == name_of(force)) then
           d.force = name_of(e.force)
+        elseif MODULE_TYPES[t] then
+          local held = module_slots.contents(module_slots.inventory(e))
+          if next(held) ~= nil then d.modules = held end
         end
         ents[#ents + 1] = d
       end

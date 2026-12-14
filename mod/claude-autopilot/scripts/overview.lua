@@ -9,7 +9,10 @@
 --    tiles), working_pct? (the mean share of samples working, a down machine counting 0; nil
 --    while none was sampled), sampled (machines with samples), idle = {state = pct of the
 --    samples} (output_full, no_ingredients, ...), missing = {item = samples short of it} (at
---    most 3), down = {reason = count}}
+--    most 3), down = {reason = count}, module_fill? = {machines (with module slots), full (every
+--    slot holds a module), empty (none does)}: only when the force can make modules (a module
+--    recipe is enabled) or one of the group's machines holds any, so early-game groups carry
+--    nothing}
 -- worst first (machines x idle share, then size), at most MAX_GROUPS (groups_total counts all);
 -- with sweep_s (the last sweep's duration) and tick. `swept` is false before any sweep.
 
@@ -85,13 +88,19 @@ local function cluster(list)
   return out
 end
 
-local function summary(label, units)
+local function summary(label, units, modules_known)
   local g = {label = label, machines = {}, count = #units, sampled = 0}
+  local mf = {machines = 0, full = 0, empty = 0}
   local idle, miss, down = {}, {}, {}
   local share_sum, known, samples = 0, 0, 0
   local x1, y1, x2, y2
   for _, u in ipairs(units) do
     add(g.machines, u.name, 1)
+    if (u.ms or 0) > 0 then
+      mf.machines = mf.machines + 1
+      if (u.mf or 0) >= u.ms then mf.full = mf.full + 1 end
+      if (u.mf or 0) == 0 then mf.empty = mf.empty + 1 end
+    end
     local x, y = u.pos.x, u.pos.y
     x1 = x1 and math.min(x1, x) or x
     y1 = y1 and math.min(y1, y) or y
@@ -132,12 +141,28 @@ local function summary(label, units)
     for i = 1, math.min(#ranked, overview.MAX_MISSING) do g.missing[ranked[i][1]] = ranked[i][2] end
   end
   if next(down) ~= nil then g.down = down end
+  if mf.machines > 0 and (modules_known or mf.empty < mf.machines) then g.module_fill = mf end
   g._lost = g.count * (1 - (g.working_pct or 100) / 100)
   return g
 end
 
--- The modules on `surface`.
-function overview.read(surface)
+-- Can `force` make any module yet (a module item's recipe enabled)?
+local function modules_known(force)
+  if force == nil then return false end
+  local ok, list = pcall(function()
+    return prototypes.get_item_filtered{{filter = "type", type = "module"}}
+  end)
+  if not ok or list == nil then return false end
+  for name, _ in pairs(list) do
+    local r = force.recipes[name]
+    if r ~= nil and r.enabled then return true end
+  end
+  return false
+end
+
+-- The modules on `surface` (`force`: the run's, for module_fill).
+function overview.read(surface, force)
+  local known = modules_known(force)
   local idx = sweep.index(surface)
   local by_label, labels = {}, {}
   local swept, sweep_ticks = false, nil
@@ -151,7 +176,7 @@ function overview.read(surface)
       if (u.s == nil or u.s == idx) and u.label and u.pos then
         local dn = down_units[n]
         local row = {name = u.name, pos = u.pos, t0 = u.t0, t1 = u.t1, w0 = u.w0, w1 = u.w1,
-                     i0 = u.i0, i1 = u.i1, m0 = u.m0, m1 = u.m1,
+                     i0 = u.i0, i1 = u.i1, m0 = u.m0, m1 = u.m1, ms = u.ms, mf = u.mf,
                      down = dn and (dn.s == nil or dn.s == idx) and dn.reason or nil, n = n}
         if by_label[u.label] == nil then
           by_label[u.label] = {}
@@ -166,7 +191,7 @@ function overview.read(surface)
   for _, label in ipairs(labels) do
     local list = by_label[label]
     table.sort(list, function(a, b) return a.n < b.n end)
-    for _, units in ipairs(cluster(list)) do groups[#groups + 1] = summary(label, units) end
+    for _, units in ipairs(cluster(list)) do groups[#groups + 1] = summary(label, units, known) end
   end
   table.sort(groups, function(a, b)
     if a._lost ~= b._lost then return a._lost > b._lost end

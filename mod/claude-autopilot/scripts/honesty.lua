@@ -15,7 +15,7 @@
 -- every line in control.lua and scripts/ that calls a world-changing API (create_entity, insert,
 -- remove, teleport, set_recipe, research_queue =, destroy, spill_item_stack, walking_state =,
 -- begin_crafting, build_from_cursor, ...; the test holds the full pattern list) ends with a
--- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-27, G, P, R). The
+-- marker `-- audit: <key>[, <key>]` naming the item(s) below that cover it (1-31, G, P, R). The
 -- test fails on such a line without a marker, on a key not listed here, and on a key whose item
 -- does not name the line's file (an item in this file says "below"); an item no line points at
 -- must say it "writes nothing" / "changes nothing".
@@ -140,7 +140,8 @@
 --     (find_entities_filtered for the force's own building at the planned spot). An entry's
 --     recipe is set by configure.lua's own start (item 9: its reach, recipe and room checks, its
 --     set_recipe), right after that entity is placed or, for one already built, once the
---     character has walked within reach of it.
+--     character has walked within reach of it. An entry's module_items go in the same way
+--     through settings.fill (item 22: reach, the main inventory, the game's own check).
 -- 15. actions/wait.lua writes nothing at all: the game runs for it (item 3: the runner unpauses
 --     a paused game) and it
 --     only reads, once per tick, what it watches (the character's item count, a building's
@@ -195,7 +196,11 @@
 --     and recipe, module slots; what does not go in is `give_items` back); `remove` out of the
 --     module inventory and `give_items` into main (refused first when it does not fit). Nothing
 --     is created, lost or spilled: main + module slots stay equal (tests). Reads
---     (settings.read, shown by ap_entity) write nothing.
+--     (settings.read, shown by ap_entity) write nothing. settings.fill (the area insert, item
+--     31, and build_plan's module_items, item 14) makes the same moves for one machine within
+--     reach_entity: with replace, lower-tier modules of the same category are `remove`d and
+--     given to main first (only when they fit), and put back when the new module does not go
+--     in. scripts/module_slots.lua only reads (module slots, contents, the allowed rule).
 -- 26. actions/circuit.lua (wire, set_circuit, set_combinator): the wires a player draws by hand and
 --     the clicks of a building's circuit window, all at once in the command's start (instant, as
 --     clicks are), on buildings of the character's force within reach_entity (both ends of a wire).
@@ -240,12 +245,19 @@
 --     concrete) back as its mined item (`give_items`, refused first when it would not fit). The
 --     game keeps the ground below as the hidden tile. Known difference from a player's build:
 --     script_raised_set_tiles fires instead of on_player_built_tile.
+-- 31. actions/module_area.lua (insert_modules_area) writes nothing itself: for each machine of
+--     the force in the area, nearest first, walk.lua's steps (item 1: walking speed, never
+--     teleported) until it is within reach_entity, then settings.fill (item 22: the module
+--     moves of the machine's window, from the main inventory only). Its candidate checks (the
+--     module inventory's can_insert, module_slots.allowed, what a machine holds) only read.
 -- 30. actions/blueprints.lua (blueprint_store, blueprint_remove): the component library a player
 --     keeps in a blueprint book. Blueprint and blueprint-book items are free spawnables in 2.x
 --     (the shortcut bar hands them out; they hold no items and place nothing), so
 --     `inventory.insert{name = "blueprint-book" | "blueprint", count = 1}` into the character's
 --     main inventory (only when a slot is free) or into the book adds nothing a player could not
---     have. Then what a player's blueprint editing does: `label`, `set_blueprint_entities`,
+--     have. Then what a player's blueprint editing does: `label`, `set_blueprint_entities` (an
+--     entity's module requests as its `items` insert plan, as a blueprint of a machine with
+--     modules carries them),
 --     `blueprint_description`, `preview_icons` of that blueprint, and `clear()` of a blueprint
 --     the player throws away. No entity, item or tile of the world changes; blueprint_place
 --     places through build_plan_ghosts (item G).
@@ -263,7 +275,13 @@
 --     inventory), and `create_entity{name = "tile-ghost", inner_name}` for a platform's
 --     foundation after `can_place_entity` of the tile ghost passed. `ghost.set_recipe(recipe)` on an assembling machine's
 --     ghost after honesty.machine_recipe passed (researched, the machine's categories: what its
---     window offers). `entity.order_deconstruction(force, player)` and
+--     window offers). `ghost.insert_plan = {...}`: a ghost's module requests (what a blueprint
+--     with modules, or modules dropped on a ghost, give it), only modules module_slots.allowed
+--     lets into that machine and recipe, at most its slots; robots bring them when they build
+--     it. `create_entity{name = "item-request-proxy", target, modules}` for a built machine of
+--     the force lacking a plan's modules (what pasting a blueprint with modules over it makes),
+--     only into its free module slots, only allowed modules, never when a request already
+--     targets it; robots deliver them from the network's storage. `entity.order_deconstruction(force, player)` and
 --     `entity.cancel_deconstruction(force, player)` on the force's own buildings and on trees and
 --     rocks in charted chunks (what the deconstruction planner marks; never a ghost, resource or
 --     enemy), at most 500 per call, areas at most 64 tiles per side; `ghost.destroy()` on the

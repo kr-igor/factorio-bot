@@ -672,7 +672,7 @@ def reference_text() -> str:
 
 # --- the canonical plan ------------------------------------------------------------------------------
 
-ENTITY_KEYS = plans.ENTRY_KEYS                                   # build_plan's, plus recipe
+ENTITY_KEYS = plans.ENTRY_KEYS                  # build_plan's, plus recipe and module_items
 LINE_KEYS = ("item", "from", "to", "direction", "underground")    # build_plan's lines
 UG_TYPES = ("input", "output")                                    # an underground belt's end
 GRID_EPS = 1e-6           # a coordinate this close to the 0.5 grid is snapped onto it
@@ -742,6 +742,19 @@ def _canon_entity(e: dict, where: str) -> dict:
         out["type"] = e["type"]
     if e.get("recipe") is not None:
         out["recipe"] = _proto(e["recipe"], f"{where}.recipe", "a recipe")
+    if e.get("module_items") is not None:
+        mi = e["module_items"]
+        if not isinstance(mi, dict) or not mi:
+            raise BadResult(f"{where}.module_items must be a non-empty dict {{module: count}}, "
+                            f"got {_short(mi)}")
+        out["module_items"] = {}
+        for k in sorted(mi):
+            n = mi[k]
+            _proto(k, f"{where}.module_items key", "an item")
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                raise BadResult(f"{where}.module_items[{k}] must be a positive integer, got "
+                                f"{_short(n)}")
+            out["module_items"][k] = n
     return out
 
 

@@ -30,7 +30,7 @@ def _harness():
 # Fields that are lists: Lua's empty table comes back as {} (an object); made [] here.
 LIST_FIELDS = {"ingredients", "products", "categories", "placed_by", "crafting_categories",
                "resource_categories", "fuel_categories", "lab_inputs", "fluid_boxes",
-               "connections", "prerequisites", "unlocks"}
+               "connections", "prerequisites", "unlocks", "allowed_effects"}
 
 
 def normalise(v):

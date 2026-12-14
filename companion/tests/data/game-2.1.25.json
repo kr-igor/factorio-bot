@@ -185,6 +185,13 @@
    "type": "assembling-machine"
   },
   "assembling-machine-2": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -280,6 +287,13 @@
    "type": "assembling-machine"
   },
   "assembling-machine-3": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -399,6 +413,11 @@
    "type": "asteroid-collector"
   },
   "beacon": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -450,6 +469,13 @@
    "wire_reach": 32
   },
   "big-mining-drill": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -2.35,
@@ -588,6 +614,13 @@
    "type": "mining-drill"
   },
   "biochamber": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "burner_effectivity": 1,
    "collision_box": {
     "left_top": {
@@ -737,6 +770,12 @@
    "type": "assembling-machine"
   },
   "biolab": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -2.2,
@@ -1164,6 +1203,13 @@
    "type": "cargo-wagon"
   },
   "centrifuge": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -1233,6 +1279,13 @@
    "type": "character"
   },
   "chemical-plant": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -1427,6 +1480,13 @@
    "type": "construction-robot"
   },
   "crusher": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -0.7,
@@ -1459,6 +1519,13 @@
    "type": "assembling-machine"
   },
   "cryogenic-plant": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -2.4,
@@ -1755,6 +1822,13 @@
    "type": "display-panel"
   },
   "electric-furnace": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -1789,6 +1863,13 @@
    "type": "furnace"
   },
   "electric-mining-drill": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.35,
@@ -1903,6 +1984,13 @@
    "type": "mining-drill"
   },
   "electromagnetic-plant": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.7,
@@ -2420,6 +2508,13 @@
    "type": "fluid-wagon"
   },
   "foundry": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -2.2,
@@ -3348,6 +3443,12 @@
    "type": "plant"
   },
   "lab": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -3702,6 +3803,12 @@
    "type": "offshore-pump"
   },
   "oil-refinery": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -2.2,
@@ -4226,6 +4333,12 @@
    "type": "pump"
   },
   "pumpjack": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -1.2,
@@ -4431,6 +4544,12 @@
    "type": "ammo-turret"
   },
   "recycler": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "quality",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -0.7,
@@ -4513,6 +4632,12 @@
    "type": "roboport"
   },
   "rocket-silo": {
+   "allowed_effects": [
+    "consumption",
+    "pollution",
+    "productivity",
+    "speed"
+   ],
    "collision_box": {
     "left_top": {
      "x": -4.2,
@@ -6062,16 +6187,31 @@
    "type": "capsule"
   },
   "efficiency-module": {
+   "module_category": "efficiency",
+   "module_effects": {
+    "consumption": -0.3
+   },
+   "module_tier": 1,
    "name": "efficiency-module",
    "stack_size": 50,
    "type": "module"
   },
   "efficiency-module-2": {
+   "module_category": "efficiency",
+   "module_effects": {
+    "consumption": -0.4
+   },
+   "module_tier": 2,
    "name": "efficiency-module-2",
    "stack_size": 50,
    "type": "module"
   },
   "efficiency-module-3": {
+   "module_category": "efficiency",
+   "module_effects": {
+    "consumption": -0.5
+   },
+   "module_tier": 3,
    "name": "efficiency-module-3",
    "stack_size": 50,
    "type": "module"
@@ -6745,16 +6885,40 @@
    "type": "item"
   },
   "productivity-module": {
+   "module_category": "productivity",
+   "module_effects": {
+    "consumption": 0.4,
+    "pollution": 0.05,
+    "productivity": 0.04,
+    "speed": -0.05
+   },
+   "module_tier": 1,
    "name": "productivity-module",
    "stack_size": 50,
    "type": "module"
   },
   "productivity-module-2": {
+   "module_category": "productivity",
+   "module_effects": {
+    "consumption": 0.6,
+    "pollution": 0.07,
+    "productivity": 0.06,
+    "speed": -0.1
+   },
+   "module_tier": 2,
    "name": "productivity-module-2",
    "stack_size": 50,
    "type": "module"
   },
   "productivity-module-3": {
+   "module_category": "productivity",
+   "module_effects": {
+    "consumption": 0.8,
+    "pollution": 0.1,
+    "productivity": 0.1,
+    "speed": -0.15
+   },
+   "module_tier": 3,
    "name": "productivity-module-3",
    "stack_size": 50,
    "type": "module"
@@ -6788,16 +6952,34 @@
    "type": "item"
   },
   "quality-module": {
+   "module_category": "quality",
+   "module_effects": {
+    "quality": 0.01,
+    "speed": -0.05
+   },
+   "module_tier": 1,
    "name": "quality-module",
    "stack_size": 50,
    "type": "module"
   },
   "quality-module-2": {
+   "module_category": "quality",
+   "module_effects": {
+    "quality": 0.02,
+    "speed": -0.05
+   },
+   "module_tier": 2,
    "name": "quality-module-2",
    "stack_size": 50,
    "type": "module"
   },
   "quality-module-3": {
+   "module_category": "quality",
+   "module_effects": {
+    "quality": 0.025,
+    "speed": -0.05
+   },
+   "module_tier": 3,
    "name": "quality-module-3",
    "stack_size": 50,
    "type": "module"
@@ -7007,16 +7189,37 @@
    "type": "item"
   },
   "speed-module": {
+   "module_category": "speed",
+   "module_effects": {
+    "consumption": 0.5,
+    "quality": -0.01,
+    "speed": 0.2
+   },
+   "module_tier": 1,
    "name": "speed-module",
    "stack_size": 50,
    "type": "module"
   },
   "speed-module-2": {
+   "module_category": "speed",
+   "module_effects": {
+    "consumption": 0.6,
+    "quality": -0.015,
+    "speed": 0.3
+   },
+   "module_tier": 2,
    "name": "speed-module-2",
    "stack_size": 50,
    "type": "module"
   },
   "speed-module-3": {
+   "module_category": "speed",
+   "module_effects": {
+    "consumption": 0.7,
+    "quality": -0.025,
+    "speed": 0.5
+   },
+   "module_tier": 3,
    "name": "speed-module-3",
    "stack_size": 50,
    "type": "module"
@@ -7429,6 +7632,7 @@
    "seconds": 0.5
   },
   "advanced-carbonic-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -7462,6 +7666,7 @@
    "seconds": 5
   },
   "advanced-circuit": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "electromagnetics"
@@ -7496,6 +7701,7 @@
    "seconds": 6
   },
   "advanced-metallic-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -7529,6 +7735,7 @@
    "seconds": 5
   },
   "advanced-oil-processing": {
+   "allow_productivity": true,
    "categories": [
     "oil-processing"
    ],
@@ -7567,6 +7774,7 @@
    "seconds": 5
   },
   "advanced-oxide-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -7600,6 +7808,7 @@
    "seconds": 5
   },
   "advanced-thruster-fuel": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -7633,6 +7842,7 @@
    "seconds": 10
   },
   "advanced-thruster-oxidizer": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -7666,6 +7876,7 @@
    "seconds": 10
   },
   "agricultural-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -7732,6 +7943,7 @@
    "seconds": 10
   },
   "ammonia-rocket-fuel": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -7766,6 +7978,7 @@
    "seconds": 10
   },
   "ammoniacal-solution-separation": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -7823,6 +8036,7 @@
    "seconds": 0.5
   },
   "artificial-jellynut-soil": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -7856,6 +8070,7 @@
    "seconds": 2
   },
   "artificial-yumako-soil": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -8173,6 +8388,7 @@
    "seconds": 50
   },
   "automation-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -8201,6 +8417,7 @@
    "seconds": 5
   },
   "barrel": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -8224,6 +8441,7 @@
    "seconds": 1
   },
   "basic-oil-processing": {
+   "allow_productivity": true,
    "categories": [
     "oil-processing"
    ],
@@ -8247,6 +8465,7 @@
    "seconds": 5
   },
   "battery": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -8558,6 +8777,7 @@
    "seconds": 20
   },
   "bioflux": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -8629,6 +8849,7 @@
    "seconds": 10
   },
   "biolubricant": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -8652,6 +8873,7 @@
    "seconds": 3
   },
   "bioplastic": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -8680,6 +8902,7 @@
    "seconds": 2
   },
   "biosulfur": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -8885,6 +9108,7 @@
    "seconds": 2
   },
   "burnt-spoilage": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -9050,6 +9274,7 @@
    "seconds": 2
   },
   "carbon": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -9079,6 +9304,7 @@
    "seconds": 1
   },
   "carbon-fiber": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -9107,6 +9333,7 @@
    "seconds": 5
   },
   "carbonic-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -9267,6 +9494,7 @@
    "seconds": 1
   },
   "casting-copper": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9290,6 +9518,7 @@
    "seconds": 3.2
   },
   "casting-copper-cable": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9313,6 +9542,7 @@
    "seconds": 1
   },
   "casting-iron": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9336,6 +9566,7 @@
    "seconds": 3.2
   },
   "casting-iron-gear-wheel": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9359,6 +9590,7 @@
    "seconds": 1
   },
   "casting-iron-stick": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9382,6 +9614,7 @@
    "seconds": 1
   },
   "casting-low-density-structure": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9466,6 +9699,7 @@
    "seconds": 1
   },
   "casting-steel": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9565,6 +9799,7 @@
    "seconds": 5
   },
   "chemical-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -9669,6 +9904,7 @@
    "seconds": 8
   },
   "coal-liquefaction": {
+   "allow_productivity": true,
    "categories": [
     "oil-processing"
    ],
@@ -9712,6 +9948,7 @@
    "seconds": 5
   },
   "coal-synthesis": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -9816,6 +10053,7 @@
    "seconds": 10
   },
   "concrete-from-molten-iron": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -9905,6 +10143,7 @@
    "seconds": 0.5
   },
   "copper-bacteria": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -9934,6 +10173,7 @@
    "seconds": 1
   },
   "copper-bacteria-cultivation": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -9962,6 +10202,7 @@
    "seconds": 4
   },
   "copper-cable": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "electromagnetics"
@@ -9986,6 +10227,7 @@
    "seconds": 0.5
   },
   "copper-ore-melting": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -10014,6 +10256,7 @@
    "seconds": 32
   },
   "copper-plate": {
+   "allow_productivity": true,
    "categories": [
     "smelting"
    ],
@@ -10137,6 +10380,7 @@
    "seconds": 10
   },
   "cryogenic-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "cryogenics"
    ],
@@ -10461,6 +10705,7 @@
    "seconds": 60
   },
   "electric-engine-unit": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid"
    ],
@@ -10560,6 +10805,7 @@
    "seconds": 2
   },
   "electrolyte": {
+   "allow_productivity": true,
    "categories": [
     "electromagnetics"
    ],
@@ -10632,6 +10878,7 @@
    "seconds": 10
   },
   "electromagnetic-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "electromagnetics"
    ],
@@ -10670,6 +10917,7 @@
    "seconds": 10
   },
   "electronic-circuit": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "electromagnetics"
@@ -11012,6 +11260,7 @@
    "seconds": 10
   },
   "engine-unit": {
+   "allow_productivity": true,
    "categories": [
     "advanced-crafting"
    ],
@@ -11167,6 +11416,7 @@
    "seconds": 12
   },
   "explosives": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -11655,6 +11905,7 @@
    "seconds": 1.5
   },
   "fluoroketone": {
+   "allow_productivity": true,
    "categories": [
     "cryogenics"
    ],
@@ -11772,6 +12023,7 @@
    "seconds": 0.2
   },
   "flying-robot-frame": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -11930,6 +12182,7 @@
    "seconds": 30
   },
   "fusion-power-cell": {
+   "allow_productivity": true,
    "categories": [
     "cryogenics"
    ],
@@ -12311,6 +12564,7 @@
    "seconds": 0.2
   },
   "heavy-oil-cracking": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "organic"
@@ -12340,6 +12594,7 @@
    "seconds": 2
   },
   "holmium-plate": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid",
     "metallurgy"
@@ -12364,6 +12619,7 @@
    "seconds": 1
   },
   "holmium-solution": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -12397,6 +12653,7 @@
    "seconds": 10
   },
   "ice-melting": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -12481,6 +12738,7 @@
    "seconds": 0.5
   },
   "iron-bacteria": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -12510,6 +12768,7 @@
    "seconds": 1
   },
   "iron-bacteria-cultivation": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -12561,6 +12820,7 @@
    "seconds": 0.5
   },
   "iron-gear-wheel": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -12584,6 +12844,7 @@
    "seconds": 0.5
   },
   "iron-ore-melting": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -12612,6 +12873,7 @@
    "seconds": 32
   },
   "iron-plate": {
+   "allow_productivity": true,
    "categories": [
     "smelting"
    ],
@@ -12635,6 +12897,7 @@
    "seconds": 3.2
   },
   "iron-stick": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -12658,6 +12921,7 @@
    "seconds": 0.5
   },
   "jellynut-processing": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -12687,6 +12951,7 @@
    "seconds": 1
   },
   "kovarex-enrichment-process": {
+   "allow_productivity": true,
    "categories": [
     "centrifuging"
    ],
@@ -12926,6 +13191,7 @@
    "seconds": 0.2
   },
   "light-oil-cracking": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "organic"
@@ -13027,6 +13293,7 @@
    "seconds": 5
   },
   "lithium": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -13061,6 +13328,7 @@
    "seconds": 20
   },
   "lithium-plate": {
+   "allow_productivity": true,
    "categories": [
     "smelting"
    ],
@@ -13145,6 +13413,7 @@
    "seconds": 0.5
   },
   "logistic-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -13206,6 +13475,7 @@
    "seconds": 0.5
   },
   "low-density-structure": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -13239,6 +13509,7 @@
    "seconds": 15
   },
   "lubricant": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -13367,6 +13638,7 @@
    "seconds": 0.5
   },
   "metallic-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -13428,6 +13700,7 @@
    "seconds": 2
   },
   "metallurgic-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -13461,6 +13734,7 @@
    "seconds": 10
   },
   "military-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -13522,6 +13796,7 @@
    "seconds": 15
   },
   "molten-copper-from-lava": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -13555,6 +13830,7 @@
    "seconds": 16
   },
   "molten-iron-from-lava": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -13616,6 +13892,7 @@
    "seconds": 10
   },
   "nuclear-fuel": {
+   "allow_productivity": true,
    "categories": [
     "centrifuging"
    ],
@@ -13644,6 +13921,7 @@
    "seconds": 90
   },
   "nuclear-fuel-reprocessing": {
+   "allow_productivity": true,
    "categories": [
     "centrifuging"
    ],
@@ -13705,6 +13983,7 @@
    "seconds": 8
   },
   "nutrients-from-bioflux": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -13728,6 +14007,7 @@
    "seconds": 2
   },
   "nutrients-from-biter-egg": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -13776,6 +14056,7 @@
    "seconds": 2
   },
   "nutrients-from-spoilage": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -13800,6 +14081,7 @@
    "seconds": 2
   },
   "nutrients-from-yumako-mash": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -13894,6 +14176,7 @@
    "seconds": 8
   },
   "overgrowth-jellynut-soil": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid"
    ],
@@ -13937,6 +14220,7 @@
    "seconds": 10
   },
   "overgrowth-yumako-soil": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid"
    ],
@@ -13980,6 +14264,7 @@
    "seconds": 10
   },
   "oxide-asteroid-crushing": {
+   "allow_productivity": true,
    "categories": [
     "crushing"
    ],
@@ -14041,6 +14326,7 @@
    "seconds": 1
   },
   "parameter-0": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14052,6 +14338,7 @@
    "seconds": 0.5
   },
   "parameter-1": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14063,6 +14350,7 @@
    "seconds": 0.5
   },
   "parameter-2": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14074,6 +14362,7 @@
    "seconds": 0.5
   },
   "parameter-3": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14085,6 +14374,7 @@
    "seconds": 0.5
   },
   "parameter-4": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14096,6 +14386,7 @@
    "seconds": 0.5
   },
   "parameter-5": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14107,6 +14398,7 @@
    "seconds": 0.5
   },
   "parameter-6": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14118,6 +14410,7 @@
    "seconds": 0.5
   },
   "parameter-7": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14129,6 +14422,7 @@
    "seconds": 0.5
   },
   "parameter-8": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14140,6 +14434,7 @@
    "seconds": 0.5
   },
   "parameter-9": {
+   "allow_productivity": true,
    "categories": [
     "parameters"
    ],
@@ -14184,6 +14479,7 @@
    "seconds": 0.5
   },
   "pentapod-egg": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -14466,6 +14762,7 @@
    "seconds": 0.5
   },
   "plastic-bar": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -14637,6 +14934,7 @@
    "seconds": 2
   },
   "processing-unit": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid",
     "electromagnetics"
@@ -14671,6 +14969,7 @@
    "seconds": 10
   },
   "production-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -14844,6 +15143,7 @@
    "seconds": 2
   },
   "promethium-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "cryogenics"
    ],
@@ -15050,6 +15350,7 @@
    "seconds": 60
   },
   "quantum-processor": {
+   "allow_productivity": true,
    "categories": [
     "electromagnetics"
    ],
@@ -15621,6 +15922,7 @@
    "seconds": 4
   },
   "rocket-fuel": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid",
     "organic"
@@ -15650,6 +15952,7 @@
    "seconds": 15
   },
   "rocket-fuel-from-jelly": {
+   "allow_productivity": true,
    "categories": [
     "organic"
    ],
@@ -15716,6 +16019,7 @@
    "seconds": 10
   },
   "rocket-part": {
+   "allow_productivity": true,
    "categories": [
     "rocket-building"
    ],
@@ -16008,6 +16312,7 @@
    "seconds": 3
   },
   "simple-coal-liquefaction": {
+   "allow_productivity": true,
    "categories": [
     "oil-processing"
    ],
@@ -16203,6 +16508,7 @@
    "seconds": 10
   },
   "solid-fuel-from-ammonia": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -16232,6 +16538,7 @@
    "seconds": 0.5
   },
   "solid-fuel-from-heavy-oil": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -16255,6 +16562,7 @@
    "seconds": 1
   },
   "solid-fuel-from-light-oil": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -16278,6 +16586,7 @@
    "seconds": 1
   },
   "solid-fuel-from-petroleum-gas": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -16362,6 +16671,7 @@
    "seconds": 60
   },
   "space-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -16753,6 +17063,7 @@
    "seconds": 3
   },
   "steel-plate": {
+   "allow_productivity": true,
    "categories": [
     "smelting"
    ],
@@ -16776,6 +17087,7 @@
    "seconds": 16
   },
   "stone-brick": {
+   "allow_productivity": true,
    "categories": [
     "smelting"
    ],
@@ -16973,6 +17285,7 @@
    "seconds": 0.5
   },
   "sulfur": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -17002,6 +17315,7 @@
    "seconds": 1
   },
   "sulfuric-acid": {
+   "allow_productivity": true,
    "categories": [
     "chemistry",
     "cryogenics"
@@ -17064,6 +17378,7 @@
    "seconds": 0.2
   },
   "supercapacitor": {
+   "allow_productivity": true,
    "categories": [
     "electromagnetics"
    ],
@@ -17107,6 +17422,7 @@
    "seconds": 10
   },
   "superconductor": {
+   "allow_productivity": true,
    "categories": [
     "electromagnetics"
    ],
@@ -17330,6 +17646,7 @@
    "seconds": 10
   },
   "thruster-fuel": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -17358,6 +17675,7 @@
    "seconds": 2
   },
   "thruster-oxidizer": {
+   "allow_productivity": true,
    "categories": [
     "chemistry"
    ],
@@ -17481,6 +17799,7 @@
    "seconds": 0.5
   },
   "tree-seed": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"
@@ -17505,6 +17824,7 @@
    "seconds": 2
   },
   "tungsten-carbide": {
+   "allow_productivity": true,
    "categories": [
     "crafting-with-fluid"
    ],
@@ -17538,6 +17858,7 @@
    "seconds": 1
   },
   "tungsten-plate": {
+   "allow_productivity": true,
    "categories": [
     "metallurgy"
    ],
@@ -17727,6 +18048,7 @@
    "seconds": 12
   },
   "uranium-fuel-cell": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -17760,6 +18082,7 @@
    "seconds": 10
   },
   "uranium-processing": {
+   "allow_productivity": true,
    "categories": [
     "centrifuging"
    ],
@@ -17816,6 +18139,7 @@
    "seconds": 10
   },
   "utility-science-pack": {
+   "allow_productivity": true,
    "categories": [
     "crafting"
    ],
@@ -17900,6 +18224,7 @@
    "seconds": 0.5
   },
   "yumako-processing": {
+   "allow_productivity": true,
    "categories": [
     "crafting",
     "organic"

@@ -12,13 +12,14 @@ async def test_schemas_and_groups(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     for t in NEW:
         sch = listed[t].input_schema
-        assert {"unit_number", "why"} <= set(sch["required"])
+        assert {"unit_number", "why"} <= set(sch["required"]) or t == "insert_modules"
     assert set(listed["set_filters"].input_schema["properties"]) == {
         "unit_number", "items", "mode", "why"}
     assert set(listed["set_splitter"].input_schema["properties"]) == {
         "unit_number", "input_priority", "output_priority", "filter", "why"}
-    assert set(listed["insert_modules"].input_schema["required"]) == {
-        "unit_number", "module", "why"}
+    assert set(listed["insert_modules"].input_schema["required"]) == {"module", "why"}
+    assert {"unit_number", "x1", "y1", "x2", "y2", "entity", "recipe", "replace"} <= set(
+        listed["insert_modules"].input_schema["properties"])
 
 
 @pytest.mark.parametrize("tool,args", [
