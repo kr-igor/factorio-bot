@@ -336,3 +336,15 @@ def test_an_inserter_dropping_an_item_nobody_downstream_takes_is_a_risk(crt):
     (j,) = read(crt, 100)["junction_risks"]
     assert j["kind"] == "inserter" and j["unwanted"] == ["copper-plate"]
     assert j["joins_lane"] == "left" and "mixes_with" not in j
+
+
+def test_an_inserter_or_a_point_beside_a_belt_reads_that_belt(crt):
+    belts = line(crt, 5)
+    chest = crt.add_entity(name="wooden-chest", type="container", x=2.5, y=8, unit_number=300)
+    inserter(crt, 301, 2.5, 9.5, chest, belts[3])
+    start(crt)
+    r = crt.invoke("ap_belt_line", {"unit_number": 301})
+    assert r["line"]["belts"] == 5 and r["started_from"] == "inserter 301's drop belt"
+    r = crt.invoke("ap_belt_line", {"x": 3.5, "y": 11.5})      # one tile off the line
+    assert r["line"]["belts"] == 5 and r["started_from"] == "nearest belt, 1 tile away"
+    assert "started_from" not in crt.invoke("ap_belt_line", {"x": 2.5, "y": 10.5})

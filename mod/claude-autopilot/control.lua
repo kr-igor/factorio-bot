@@ -608,15 +608,39 @@ bridge.register("ap_belt_line", function(args)
                    surface = surface}
     end
   end
-  local e
+  local BELT_TYPES = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}
+  local e, started_from
   if args.unit_number ~= nil then
     local found = targets.find({character = character}, {unit_number = args.unit_number})
     if found ~= nil and found.valid and found.surface == character.surface then e = found end
+    -- an inserter's unit_number: the belt it drops on, else the one it picks from (live run
+    -- 2026-12-14: reads were refused for an inserter's number)
+    if e ~= nil and e.type == "inserter" and not belts.valid(e) then
+      local drop, pick = e.drop_target, e.pickup_target
+      if drop ~= nil and belts.valid(drop) then
+        e, started_from = drop, "inserter " .. args.unit_number .. "'s drop belt"
+      elseif pick ~= nil and belts.valid(pick) then
+        e, started_from = pick, "inserter " .. args.unit_number .. "'s pickup belt"
+      end
+    end
   elseif targets.finite(args.x) and targets.finite(args.y) then
     local found = character.surface.find_entities_filtered{
       area = {{args.x - 0.5, args.y - 0.5}, {args.x + 0.5, args.y + 0.5}},
-      type = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}, limit = 1}
+      type = BELT_TYPES, limit = 1}
     e = found[1]
+    if e == nil then   -- a point beside a belt: the nearest belt within 2 tiles
+      local best, bd = nil, nil
+      for _, b in pairs(character.surface.find_entities_filtered{
+          area = {{args.x - 2, args.y - 2}, {args.x + 2, args.y + 2}}, type = BELT_TYPES}) do
+        local d = geom.distance({x = args.x, y = args.y}, b.position)
+        if bd == nil or d < bd then best, bd = b, d end
+      end
+      if best ~= nil then
+        e = best
+        started_from = "nearest belt, " .. math.floor(bd + 0.5) .. " tile" ..
+                       (math.floor(bd + 0.5) == 1 and "" or "s") .. " away"
+      end
+    end
   end
   if e ~= nil and (not belts.valid(e) or not honesty.visible(character.force, character.surface, e)) then
     e = nil
@@ -645,6 +669,7 @@ bridge.register("ap_belt_line", function(args)
   local sight = honesty.sight(character.force, character.surface)
   local out = belt_line.read(character, e, max, function(b) return sight.entity(b) end)
   if remote_read then out.remote = "radar" end
+  if started_from ~= nil then out.started_from = started_from end
   out.tick = game.tick
   return out
 end)
