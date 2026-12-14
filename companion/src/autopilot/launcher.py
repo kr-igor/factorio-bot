@@ -106,6 +106,14 @@ LEAN_PARAGRAPH = ("You have no walking, mining, crafting, fetching or filling to
                   "them, batched into one task with what to bring where.")
 
 
+# Added to the planner's prompt when it has `look` (Settings.planner_look).
+LOOK_PARAGRAPH = (
+    "**Looking.** Leave digging to `look`: ask it a factual question (why a line is starved, "
+    "what a belt carries, where an item is short) and a cheaper read-only model answers in a "
+    "few lines. Read the overview (`area_status` with no area) yourself; a question that takes "
+    "more than two reads is a `look`. Decide from the answer: the design stays yours.")
+
+
 # Added to the planner's prompt when the run has area specialists (areas.py).
 SPECIALISTS_PARAGRAPH = (
     "Areas of the factory have their own specialists: {areas}. Each owns its area, may design "
@@ -126,7 +134,8 @@ SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low
 
 def render_system_prompt(objective: str, pause_while_thinking: bool = False,
                          split: bool = False, specialists: tuple = (),
-                         specialist_auto: bool = True, lean: bool = False) -> str:
+                         specialist_auto: bool = True, lean: bool = False,
+                         look: bool = False) -> str:
     # replace, not format: the objective and the prompt may contain braces (pacing first: the
     # objective is the player's text and is not looked into).
     pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
@@ -139,7 +148,15 @@ def render_system_prompt(objective: str, pause_while_thinking: bool = False,
         para = SPECIALISTS_PARAGRAPH.replace("{areas}", ", ".join(specialists)).replace(
             "{auto}", SPECIALISTS_AUTO if specialist_auto else "")
         text += f"\n\n**Specialists.** {para}\n"
+    if look:
+        text += f"\n\n{LOOK_PARAGRAPH}\n"
     return text
+
+
+def render_look_prompt(pause_while_thinking: bool = False) -> str:
+    pacing = PACING_PAUSED if pause_while_thinking else PACING_RUNNING
+    return ((resources.files("autopilot") / "prompts" / "look.md")
+            .read_text(encoding="utf-8").replace("{pacing}", pacing))
 
 
 def render_specialist_prompt(area: str, pause_while_thinking: bool = False) -> str:

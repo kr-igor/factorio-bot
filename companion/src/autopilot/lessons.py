@@ -84,6 +84,7 @@ SESSION_TOPICS: dict[str, frozenset[str]] = {
     "supply": frozenset({"belts", "inserters", "fluids", "production", "building", "character",
                          "logistics"}),
     "defence": frozenset({"combat", "building", "character"}),
+    "look": frozenset({"production", "belts", "inserters", "fluids", "logistics", "power"}),
 }
 # tools whose failures belong to a topic beyond the lessons that name them
 TOOL_TOPICS: dict[str, str] = {

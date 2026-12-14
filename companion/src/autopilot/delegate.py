@@ -24,6 +24,11 @@ The same object runs area specialists (areas.py): `start(..., area=..., brief=..
 for that session (the daemon's starter reads it: the specialist's prompt, tools and notes), its
 timeline entries and result carry `area`, and `on_end(area, status, report)` is called when it ends. One session
 at a time either way: there is one character.
+
+And `look` sessions (`start(..., look=True)`): the planner asks a factual question about the
+factory and a short read-only session answers it (role "look": LOOK_TOOLS only, which observe
+and change nothing; prompts/look.md; a small call budget and a short report). The planner keeps
+every decision; the look spares it the reads, each of which re-reads its whole context.
 """
 from __future__ import annotations
 
@@ -54,6 +59,21 @@ EXECUTOR_TOOLS = (
     "supply", "bottlenecks", "power", "can_place", "finished", "belt_line", "route", "where",
     "map", "data", "research", "pollution", "network", "trains", "surfaces", "notes_read",
     "plan_show", "plan_list", "tool_help")
+
+# What a look session can call: reads only (no action, no setting, no walking: every read here
+# works from where the character stands, and the planner's character stays where it is), the
+# notebook and the stored plans and scripts to read, and calc_rates (a calculation).
+LOOK_TOOLS = (
+    "observe_self", "scan", "entity", "circuit", "area_status", "production", "spm", "stock",
+    "efficiency", "supply", "bottlenecks", "power", "finished", "belt_line", "trace", "map",
+    "data", "research", "pollution", "network", "trains", "enemies", "surfaces", "rocket_silos",
+    "platforms", "landing_pad", "notes_read", "plan_show", "plan_list", "script_show",
+    "script_list", "calc_rates", "tool_help")
+MAX_QUESTION_CHARS = 800
+LOOK_DEFAULT_CALLS = 12
+LOOK_MAX_CALLS = 30
+LOOK_REPORT_CHARS = 1200
+LOOK_CONTEXT_TOKENS = 50_000  # a look is told to answer past this much context
 
 # The hands-on tools a lean planner (Settings.planner_lean, with an executor) does not have, in
 # a call or a `do` step: the executor walks, mines, crafts, fetches and fills; the planner keeps
@@ -113,9 +133,14 @@ def brief_text(task: str, done_when: str, max_calls: int, notes: str | None) -> 
     return "\n".join(parts)
 
 
-def trim_report(text: str | None) -> str:
+def trim_report(text: str | None, limit: int = REPORT_CHARS) -> str:
     text = (text or "").strip()
-    return text if len(text) <= REPORT_CHARS else text[:REPORT_CHARS].rstrip() + " ... (trimmed)"
+    return text if len(text) <= limit else text[:limit].rstrip() + " ... (trimmed)"
+
+
+def look_brief(question: str, max_calls: int) -> str:
+    return (f"Question: {question.strip()}\n"
+            f"Call budget: {max_calls} tool calls.")
 
 
 def parse_status(text: str, exit_code: int) -> str:
@@ -179,6 +204,7 @@ class Delegation:
         self.tick0: int | None = None
         self.n = 0
         self.area: str | None = None  # the running session's area; None: an executor
+        self.look = False  # the running session is a look (read-only, answers a question)
         self.on_end: Callable[[str | None, str, str], None] | None = None
         # A specialist's DONE checked against the game (tools.py `_verify`): a disagreement, or None
         self.verify: Callable[[str], Awaitable[str | None]] | None = None
@@ -195,9 +221,10 @@ class Delegation:
 
     async def start(self, task: str, done_when: str, max_calls: int, notes: str | None, *,
                     area: str | None = None, brief: str | None = None,
-                    wait_s: float | None = None) -> dict:
+                    wait_s: float | None = None, look: bool = False) -> dict:
         self.n += 1
         self.area = area
+        self.look = look
         self.max_calls, self.calls = max_calls, 0
         self.built, self.failures, self.events, self.recent = [], [], Counter(), []
         self.halt_reason = None
@@ -205,15 +232,14 @@ class Delegation:
         self.tick0 = self.game.last_tick
         self.timeline.record("delegation", stage="start", n=self.n, task=task,
                              done_when=done_when, max_calls=max_calls, notes=notes,
-                             **({"area": area} if area else {}))
+                             **self._kind())
         try:
             self.session = await self.starter(
                 self, brief if brief is not None else brief_text(task, done_when, max_calls, notes))
         except Exception as e:  # noqa: BLE001 - the planner gets a report, the run goes on
             log.exception("could not start the executor")
             self.timeline.record("delegation", stage="end", n=self.n, status="failed",
-                                 error=f"{type(e).__name__}: {e}",
-                                 **({"area": area} if area else {}))
+                                 error=f"{type(e).__name__}: {e}", **self._kind())
             if self.on_end is not None:
                 self.on_end(area, "failed", "")
             return error_result("executor_failed", f"{type(e).__name__}: {e}")
@@ -250,7 +276,15 @@ class Delegation:
 
     @property
     def who(self) -> str:
+        if self.look:
+            return "look"
         return f"{self.area} specialist" if self.area else "executor"
+
+    def _kind(self) -> dict:
+        """The timeline's marks of the running session: its area, or look."""
+        if self.area:
+            return {"area": self.area}
+        return {"look": True} if self.look else {}
 
     # ------------------------------------------------------------ the executor's hooks
 
@@ -333,7 +367,7 @@ class Delegation:
             with contextlib.suppress(Exception):
                 await s.stop()
         reason = self.halt_reason
-        report = trim_report(info.last_result)
+        report = trim_report(info.last_result, LOOK_REPORT_CHARS if self.look else REPORT_CHARS)
         if reason == "budget":
             status = "budget"
         elif reason in ("died", "aborted", "cancelled", "stopped"):
@@ -358,7 +392,7 @@ class Delegation:
         self.timeline.record("delegation", stage="end", n=self.n, status=status,
                              halt=reason, calls=self.calls, game_minutes=self._minutes(),
                              model=s.model, player=s.player, usage=s.usage,
-                             exit_code=info.code, **({"area": self.area} if self.area else {}))
+                             exit_code=info.code, **self._kind())
         watch_status = status
         if self.area and status == "done" and self.verify is not None:
             with contextlib.suppress(Exception):
@@ -369,7 +403,7 @@ class Delegation:
                                          ok=False, detail=disagree)
                     watch_status = "unverified"
                     report = f"DONE said, but {disagree}. {report or ''}"
-        if self.on_lesson is not None:  # `Lesson:` lines: kept for every later session
+        if self.on_lesson is not None and not self.look:  # `Lesson:` lines: kept for every later session
             first = (report or "").strip().splitlines()[0] if (report or "").strip() else ""
             for text in mistakes.report_lessons(report):
                 with contextlib.suppress(Exception):

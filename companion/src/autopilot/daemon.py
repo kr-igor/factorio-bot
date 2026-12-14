@@ -639,7 +639,9 @@ class Daemon:
                                                split=ex is not None,
                                                specialists=tuple(rs.specialists),
                                                specialist_auto=rs.specialist_auto,
-                                               lean=ex is not None and rs.planner_lean)
+                                               lean=ex is not None and rs.planner_lean,
+                                               look=rs.planner_look and (
+                                                   ex is not None or bool(rs.specialists)))
         model, kind = rs.player_model()
         ex_model, ex_kind = ex.player_model() if ex is not None else (None, None)
         meta = {"model": model, "player": kind, "effort": rs.effort,
@@ -687,7 +689,10 @@ class Daemon:
                                                specialists=tuple(s.specialists),
                                                specialist_auto=s.specialist_auto,
                                                lean=exec_settings is not None
-                                               and s.planner_lean)
+                                               and s.planner_lean,
+                                               look=s.planner_look and (
+                                                   exec_settings is not None
+                                                   or bool(s.specialists)))
         prompt_path = run.dir / SYSTEM_PROMPT_FILE
         prompt_path.write_text(prompt, encoding="utf-8")
         cwd = work_dir(s, run)
@@ -719,8 +724,8 @@ class Daemon:
                 grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
                 executor=exec_settings is not None,
                 starter=lambda d, brief: self._start_executor(
-                    a, s.specialist_settings(d.area) if d.area else exec_settings, tools_game,
-                    d, brief))
+                    a, s.specialist_settings(d.area) if d.area or d.look else exec_settings,
+                    tools_game, d, brief))
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
                               context_notice=lambda: self._context_notice(a),
@@ -784,8 +789,8 @@ class Daemon:
         executor tools on the planner's game client, run and guard; its tool calls marked
         `agent: executor`), its own prompt, a fresh process of the executor's player kind."""
         run = a.run
-        agent = f"specialist:{d.area}" if d.area else "executor"
-        tag = f"specialist-{d.area}" if d.area else "executor"  # file names
+        agent = f"specialist:{d.area}" if d.area else "look" if d.look else "executor"
+        tag = f"specialist-{d.area}" if d.area else "look" if d.look else "executor"  # files
         ex_run = copy.copy(run)
         ex_run.timeline = run.timeline.tagged(agent=agent)
         model, kind = es.player_model()
@@ -804,13 +809,15 @@ class Daemon:
 
         def notice() -> str | None:
             limit = (es.specialist_context_tokens if d.area
+                     else delegate.LOOK_CONTEXT_TOKENS if d.look
                      else int(es.handoff_tokens * EXECUTOR_CONTEXT_FRACTION))
             if limit and session.context >= limit:
                 return "your context is nearly full: reply with your report now and stop"
             return None
 
         server = build_server(game, ex_run, es, guard=a.guard, gate=gate, context_notice=notice,
-                              role="specialist" if d.area else "executor", delegation=d,
+                              role="specialist" if d.area else "look" if d.look else "executor",
+                              delegation=d,
                               area=d.area)
         http = McpHttpServer(server)
 
@@ -844,6 +851,7 @@ class Daemon:
             prompt_path = run.dir / EXECUTOR_PROMPT_FILE.replace("executor", tag)
             prompt_path.write_text(
                 launcher.render_specialist_prompt(d.area, run_pauses(run)) if d.area
+                else launcher.render_look_prompt(run_pauses(run)) if d.look
                 else launcher.render_executor_prompt(run_pauses(run)), encoding="utf-8")
             cwd = work_dir(es, run).with_name(run.dir_name + "-" + tag)
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -853,7 +861,8 @@ class Daemon:
             argv = launcher.claude_argv(
                 es, config_path, prompt_path, run.objective, None, None,
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
-                                       run.adjustments_path, d.area or "executor",
+                                       run.adjustments_path,
+                                       d.area or ("look" if d.look else "executor"),
                                        _places_in_play(run))
                 + mistakes.prompt_section(run.timeline.path), first_text=brief,
                 tool_search=es.sub_tool_search)

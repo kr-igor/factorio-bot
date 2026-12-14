@@ -841,11 +841,13 @@ class FactorioServer(MCPServer):
                                          watch.ended(area, status, report) if area else None)
             if settings.specialists:
                 delegation.verify = self._verify
+            if settings.planner_look:
+                self._handlers["look"] = self._look
             delegation.on_lesson = self._report_lesson
         if role == "specialist":
             self._handlers["area_notes"] = self._area_notes
-        if role in ("executor", "specialist"):
-            keep = set(delegate.EXECUTOR_TOOLS) | (
+        if role in ("executor", "specialist", "look"):
+            keep = set(delegate.LOOK_TOOLS) if role == "look" else set(delegate.EXECUTOR_TOOLS) | (
                 set(areas.EXTRA_TOOLS.get(area or "", ())) | {"area_notes"}
                 if role == "specialist" else set())
             for k in [k for k in self._handlers if k not in keep]:
@@ -865,7 +867,8 @@ class FactorioServer(MCPServer):
         tools = []
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
-                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes")
+                    role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes",
+                                                         "look")
                     or fn.__name__ in delegate.HANDS_TOOLS):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
@@ -2743,6 +2746,30 @@ class FactorioServer(MCPServer):
         calls = max(calls, d.min_calls, self.app_settings.specialist_calls)  # a floor: build jobs
         return await self._run_specialist(area, task, done_when, calls)
 
+    async def _look(self, args: dict) -> dict:
+        """A factual question answered by a short read-only session (delegate.LOOK_TOOLS)."""
+        d = self.delegation
+        assert d is not None
+        if d.busy:
+            raise ArgError("delegation_running", f"the {d.who} is already working: "
+                           "continue_command waits for its report, cancel stops it")
+        q = args.get("question")
+        if not isinstance(q, str) or not q.strip() or len(q) > delegate.MAX_QUESTION_CHARS:
+            raise ArgError("bad_args", f"question must be a string of 1 to "
+                           f"{delegate.MAX_QUESTION_CHARS} characters")
+        calls = args.get("max_calls")
+        if calls is None:
+            calls = delegate.LOOK_DEFAULT_CALLS
+        if not _is_int(calls) or not 1 <= calls <= delegate.LOOK_MAX_CALLS:
+            raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
+                           f"{delegate.LOOK_MAX_CALLS}, got {calls!r}")
+        self.thinking_since, self._thinking_sent = None, None
+        try:
+            return look_result(await d.start(q, "the question is answered", calls, None,
+                                             brief=delegate.look_brief(q, calls), look=True))
+        finally:
+            self.thinking_since = self._clock()
+
     async def _run_specialist(self, area: str, task: str, done_when: str, calls: int,
                               wait_s: float | None = None) -> dict:
         d = self.delegation
@@ -2865,7 +2892,8 @@ class FactorioServer(MCPServer):
 
     async def _continue_command(self, args: dict) -> dict:
         if self.delegation is not None and self.role == "planner" and self.delegation.busy:
-            return await self.delegation.wait_more()
+            out = await self.delegation.wait_more()
+            return look_result(out) if self.delegation.look else out
         batch = self._batch
         if batch is not None and batch["command_id"] is None:  # stopped between steps (time)
             return await self._do_loop(batch, batch["index"], None)
@@ -4568,6 +4596,26 @@ def _lists_in(v: Any, path: str = "", depth: int = 0):
             yield from _lists_in(x, p, depth + 1)
 
 
+def look_result(r: dict) -> dict:
+    """A look's result for the planner: the answer and the calls it took (a look builds
+    nothing); `yielded` and errors as they are. Its status: answered, unknown (UNKNOWN or no
+    report), or budget."""
+    if not isinstance(r, dict) or r.get("status") not in ("done", "blocked", "budget"):
+        return r
+    report = str(r.get("report") or "")
+    head = report.lstrip()[:8].upper()
+    if r["status"] == "budget":
+        status = "budget"
+    elif head.startswith("ANSWER") and r["status"] == "done":
+        status = "answered"
+    else:
+        status = "unknown"
+    out = {"status": status, "calls": r.get("calls"), "answer": report}
+    if r.get("failures") and status != "answered":
+        out["failures"] = r["failures"]
+    return out
+
+
 def _compact_options(name: str, args: dict) -> tuple[bool | None, int | None]:
     """`detail` (a bool) and `limit` (an integer, scan only) of a compact tool's call."""
     detail, limit = args.get("detail"), args.get("limit")
@@ -6246,6 +6294,20 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("specialist", {k: v for k, v in args.items()
                                                           if v is not None}))
 
+    async def look(
+        question: Annotated[str, Field(description="A factual question about the factory, with "
+                                       "the places, items and unit_numbers it is about.")],
+        max_calls: Annotated[int | None, Field(
+            description="Reads it may make (default 12, at most 30).")] = None,
+    ) -> str:
+        """Ask a cheaper model a factual question about the factory and get its short answer:
+        why a line is starved, what a belt carries, where an item is short. It only reads (no
+        actions, no walking). Result: {status: answered | unknown | budget, calls, answer};
+        yielded: continue_command waits, cancel stops it."""
+        args = {"question": question, "max_calls": max_calls}
+        return dumps(await server.dispatch("look", {k: v for k, v in args.items()
+                                                    if v is not None}))
+
     async def area_notes(
         text: Annotated[str | None, Field(description="All of your area's notes (replaces "
                                           "them), at most 3000 bytes.")] = None,
@@ -6687,7 +6749,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build,
-            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, area_notes,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 

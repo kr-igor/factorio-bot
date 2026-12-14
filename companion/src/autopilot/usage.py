@@ -281,8 +281,9 @@ def report(run_dir: Path) -> str:
 
     for sid, rec in recs:
         ag = rec.get("agent") or ""
-        name = ("[exec] " if ag == "executor" else f"[{ag.split(':', 1)[-1]}] "
-                if ag.startswith("specialist:") else "") + sid[:12]
+        name = ("[exec] " if ag == "executor" else "[look] " if ag == "look"
+                else f"[{ag.split(':', 1)[-1]}] " if ag.startswith("specialist:") else "") \
+            + sid[:12]
         rows.append(row(name, rec.get("model"), [rec], rec["last_at"] - rec["first_at"],
                         rec["tool_calls"]))
     entries: list[dict] = []
@@ -306,6 +307,11 @@ def report(run_dir: Path) -> str:
         rows.append(row("executor", None, ex_recs,
                         sum(r["last_at"] - r["first_at"] for r in ex_recs),
                         sum(r["tool_calls"] for r in ex_recs)))
+    look_recs = [r for r in all_recs if r.get("agent") == "look"]
+    if look_recs:
+        rows.append(row("look", None, look_recs,
+                        sum(r["last_at"] - r["first_at"] for r in look_recs),
+                        sum(r["tool_calls"] for r in look_recs)))
     for area in sorted({r["agent"] for r in all_recs
                         if str(r.get("agent") or "").startswith("specialist:")}):
         sp = [r for r in all_recs if r.get("agent") == area]
