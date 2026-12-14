@@ -83,8 +83,9 @@ GUIDES: dict[str, str] = {
         "(supply, bottlenecks, production) and why it is short: a miner out "
         "of ore, a full or empty belt, a missing input, too few machines. Fix it at the "
         "source: refill, move or add miners, add furnaces or assemblers to an existing line, "
-        "clear a jam. Keep changes to existing lines; a new production line is the "
-        "planner's: report it."),
+        "clear a jam. An overextended pipeline (alert pipeline_overextended) is split in two "
+        "with a storage tank and a pump. Keep changes to existing lines; a new production "
+        "line is the planner's: report it."),
 }
 
 AREA_NOTES_MAX_BYTES = 3000

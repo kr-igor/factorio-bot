@@ -271,7 +271,8 @@ that the player could copy and paste to double the output.
 
 **Pipes go underground** (the player's rule): pipe-to-ground pairs wherever a pair fits, plain
 pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe lines that way, and
-`plan_check` flags surface runs.
+`plan_check` flags surface runs. A pipeline longer than one fluid segment reaches (320 tiles; the
+game's `pipeline_overextended` alert) loses flow: split it in two with a storage tank and a pump.
 
 **From design to building:**
 1. **Count:** `calc_rates` before you build: machines, belts, inserters, drills, plates, power and
