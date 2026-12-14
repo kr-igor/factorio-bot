@@ -6,7 +6,11 @@
 -- for science packs is the labs'), summed over every surface the force has (surfaces.watched).
 -- The statistics windows are the game's: 1 minute (seconds <= 60) or 10 minutes (longer).
 --   {full_set, limited_by?, window_s, research?, packs = {name = {made_per_min,
---    consumed_per_min}}, labs = {count, working, missing_packs}, reason?, tick}
+--    consumed_per_min}}, labs = {count, working, missing_packs, productivity_pct?}, research_per_min?,
+--    reason?, tick}
+-- With labs: productivity_pct is the working labs' mean productivity bonus (modules, beacons and
+-- the force's lab research), and research_per_min = full_set x (1 + that): the research the packs
+-- give, so lab productivity raises it where full_set stays.
 
 local surfaces = require("scripts.surfaces")
 
@@ -85,16 +89,25 @@ function spm.read(force, seconds, fallback_surface, with_labs)
   end
   if with_labs then
     local labs = {count = 0, working = 0, missing_packs = 0}
+    local prod = 0
     for _, s in ipairs(list) do
       for _, e in pairs(get(function() return s.find_entities_filtered{
         type = "lab", force = force} end) or {}) do
         labs.count = labs.count + 1
         local st = get(function() return e.status end)
-        if st == defines.entity_status.working then labs.working = labs.working + 1 end
+        if st == defines.entity_status.working then
+          labs.working = labs.working + 1
+          prod = prod + (get(function() return e.productivity_bonus end) or 0)
+        end
         if st == defines.entity_status.missing_science_packs then
           labs.missing_packs = labs.missing_packs + 1
         end
       end
+    end
+    if labs.working > 0 and prod > 0 then
+      local mean = prod / labs.working
+      labs.productivity_pct = math.floor(mean * 100 + 0.5)
+      out.research_per_min = r1(out.full_set * (1 + mean))
     end
     out.labs = labs
   end

@@ -19,6 +19,7 @@ def entry_fields(reply: dict) -> dict:
     packs = reply.get("packs") or {}
     return {"full_set": reply.get("full_set", 0), "limited_by": reply.get("limited_by"),
             "research": reply.get("research"),
+            "research_per_min": reply.get("research_per_min"),
             "packs": {k: v.get("consumed_per_min", 0) for k, v in packs.items()
                       if isinstance(v, dict)},
             "game_tick": reply.get("tick")}

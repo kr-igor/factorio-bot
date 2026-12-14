@@ -68,3 +68,22 @@ def test_window_caption_on_the_model_line(rt):
     cap = rt.m.player(1).gui.screen.autopilot_window.autopilot_body.autopilot_model.caption
     assert cap == "Model: gpt-6.2-sol (Codex) · SPM 9.0 (limited by green science)"
     assert "Claude" not in cap
+
+
+def test_lab_productivity_gives_research_per_min(rt):
+    two_pack_research(rt)
+    flows(rt, **{RED: (10, 10), GREEN: (10, 10)})
+    rt.add_entity(name="lab", type="lab", x=3.5, y=3.5, status=1, productivity_bonus=0.2)
+    rt.add_entity(name="lab", type="lab", x=6.5, y=3.5, status=1, productivity_bonus=0.4)
+    rt.add_entity(name="lab", type="lab", x=9.5, y=3.5, status=25, productivity_bonus=1.0)  # idle
+    r = rt.invoke("ap_spm", {"seconds": 60})
+    assert r["full_set"] == 10 and r["labs"]["productivity_pct"] == 30
+    assert r["research_per_min"] == 13
+
+
+def test_no_lab_productivity_adds_nothing(rt):
+    two_pack_research(rt)
+    flows(rt, **{RED: (10, 10), GREEN: (10, 10)})
+    rt.add_entity(name="lab", type="lab", x=3.5, y=3.5, status=1)
+    r = rt.invoke("ap_spm", {"seconds": 60})
+    assert "research_per_min" not in r and "productivity_pct" not in r["labs"]

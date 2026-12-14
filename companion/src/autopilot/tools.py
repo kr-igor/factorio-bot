@@ -6653,8 +6653,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         """Science per minute (SPM): full sets consumed by labs per minute, which is the lowest
         consumption among the packs the current research needs (making one pack in excess does
         not raise it). Returns full_set, limited_by (the pack that limits it), per-pack
-        made_per_min / consumed_per_min, and the labs (count, working, missing_packs); full_set
-        0 with a reason when no research runs. No game time passes."""
+        made_per_min / consumed_per_min, the labs (count, working, missing_packs, productivity_pct)
+        and research_per_min (full_set with lab productivity). No game time passes."""
         args = {} if seconds is None else {"seconds": seconds}
         return dumps(await server.dispatch("spm", args))
 

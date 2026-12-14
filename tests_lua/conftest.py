@@ -420,7 +420,8 @@ function world.add_entity(spec)
   local e = { valid = true, name = spec.name, type = spec.type,
               position = { x = spec.x, y = spec.y }, amount = spec.amount,
               direction = spec.direction or 0, force = spec.force or world.force,
-              minable = spec.minable ~= false, status = spec.status, surface = spec.surface or world.surface }
+              minable = spec.minable ~= false, status = spec.status, surface = spec.surface or world.surface,
+              productivity_bonus = spec.productivity_bonus }
   local half = spec.half or 0.9
   e.selection_box = { left_top = { x = spec.x - half, y = spec.y - half },
                       right_bottom = { x = spec.x + half, y = spec.y + half } }
