@@ -116,6 +116,14 @@ NOTES_WARN_BYTES = 3000    # notes_write warns above this (the notebook is read 
 NOTES_REFUSE_BYTES = 6000  # ...and refuses a write above this that is not smaller than the notebook
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
 DECIDE_TEXT_MAX = 500
+# blocks sent as UNCHANGED when this session's last copy is the same (None: from any tool)
+UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
+    "production_drop": None,
+    "equipment": frozenset({"observe_self"}),
+    "personal_network": frozenset({"observe_self"}),
+    "robots": frozenset({"observe_self"}),
+}
+UNCHANGED = "unchanged since you last saw it"
 DECIDE_OPTIONS_MAX = 8
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
@@ -971,6 +979,7 @@ class FactorioServer(MCPServer):
         drop = await self._production_drop()
         if drop is not None:
             result = {"production_drop": drop, **result}
+        self._elide_unchanged(name, result)
         under = self._attacks.summary(self.game.last_tick)
         if under is not None:  # the player's rule: attack notices first, over everything else
             if self._attack_notice_sent:  # the notice's text only once per streak of results
@@ -2168,6 +2177,18 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"{given[0]} must be a name like \"iron-gear-wheel\" "
                            f"(lowercase, dashes), got {name!r}")
         return self._ok(await self.game.data({given[0]: name}))
+
+    def _elide_unchanged(self, name: str, result: dict) -> None:
+        """A block this session already got, unchanged, becomes UNCHANGED (UNCHANGED_KEYS)."""
+        last = self.__dict__.setdefault("_last_blocks", {})
+        for key, tools in UNCHANGED_KEYS.items():
+            if key not in result or (tools is not None and name not in tools):
+                continue
+            value = result[key]
+            if last.get(key) == value:
+                result[key] = UNCHANGED
+            else:
+                last[key] = copy.deepcopy(value)
 
     async def _production_drop(self) -> dict | None:
         """The `production_drop` notice: checked once per game minute (drops.DropWatch); a failed

@@ -232,9 +232,9 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "specialist_auto": _flag(env, "AUTOPILOT_SPECIALIST_AUTO", True),
                  "specialist_cooldown_s": _non_negative(env, "AUTOPILOT_SPECIALIST_COOLDOWN_S",
                                                         180.0),
-                 "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 200)),
+                 "specialist_calls": int(_non_negative(env, "AUTOPILOT_SPECIALIST_CALLS", 100)),
                  "specialist_context_tokens": int(_non_negative(
-                     env, "AUTOPILOT_SPECIALIST_CONTEXT", 150_000)),
+                     env, "AUTOPILOT_SPECIALIST_CONTEXT", 90_000)),
                  "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
@@ -339,11 +339,12 @@ class Settings:
     specialist_effort: str | None = None
     specialist_auto: bool = True
     specialist_cooldown_s: float = 180.0
-    specialist_calls: int = 200  # an alert's budget, and the floor of the planner's
+    specialist_calls: int = 100  # an alert's budget, and the floor of the planner's
     # A specialist is told to report past this many context tokens (an executor: 0.6 x
     # handoff_tokens, 60k). Live run 2026-12-13: every specialist hit 60k after 25-40 calls,
-    # mid-build; Haiku's window is 200k and its calls are cheap.
-    specialist_context_tokens: int = 150_000
+    # mid-build; Haiku's window is 200k and its calls are cheap. 90k since the specialists play
+    # on Sonnet: every call re-reads the context, so a 90k session costs twice a 45k one per call.
+    specialist_context_tokens: int = 90_000
     # One area's own (player, model) over specialist_player / specialist_model_id.
     specialist_area_models: dict = field(default_factory=dict)
     # With an executor, the planner has no hands-on tools (delegate.HANDS_TOOLS: walking, mining,

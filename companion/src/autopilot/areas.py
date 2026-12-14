@@ -89,7 +89,8 @@ GUIDES: dict[str, str] = {
 
 AREA_NOTES_MAX_BYTES = 3000
 AREAS_DIR = "areas"
-DEFAULT_CALLS = 200  # live run 2026-12-13: build jobs need more than 40
+DEFAULT_CALLS = 100  # 40 was too few for build jobs; 200 let a stuck task run 70+ minutes
+                     # (the planner passes max_calls for a big build)
 ALERT_DETAIL_CHARS = 400
 
 

@@ -119,6 +119,8 @@ CAP_FLAGS = {"max_wall_s": "--max-wall-s", "max_tool_calls": "--max-tool-calls",
 
 
 
+SUB_SESSION_CACHE_TTL = "5m"  # executor and specialists (Claude Code: CLAUDE_CODE_PROMPT_CACHE_TTL)
+
 def _places_in_play(run) -> frozenset[str]:
     """Planets and platforms the objective or the notebook names (lessons.PLACES)."""
     try:
@@ -856,6 +858,10 @@ class Daemon:
                 + mistakes.prompt_section(run.timeline.path), first_text=brief)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent
+            # a sub-session calls tools every few seconds: the 5-minute cache is enough, and its
+            # writes cost 1.25x input against the 1-hour cache's 2x (the planner keeps 1 hour: it
+            # waits out long delegations)
+            env.setdefault("CLAUDE_CODE_PROMPT_CACHE_TTL", SUB_SESSION_CACHE_TTL)
             session.process = await launcher.ClaudeProcess.start(
                 argv, env, cwd, run.dir / EXECUTOR_TRANSCRIPT_FILE.replace("executor", tag),
                 stderr_path=run.dir / EXECUTOR_STDERR_FILE.replace("executor", tag),

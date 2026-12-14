@@ -162,7 +162,7 @@ async def test_the_planner_hands_an_area_to_its_specialist(daemon, fake_game, fa
     assert arg("--model") == "claude-haiku-5-5"
     first = arg("-p")
     assert first.startswith("Area: power") and "Task: add two steam engines" in first
-    assert "(none yet)" in first and "Call budget: 200" in first
+    assert "(none yet)" in first and "Call budget: 100" in first
     assert "power specialist" in open(arg("--system-prompt-file")).read()
     assert run.area_notes_read("power") == "engines at 0,0"
     calls = [(c["tool"], c.get("agent")) for c in kinds(run, "tool_call")]
@@ -312,9 +312,9 @@ async def test_the_planner_gets_area_alerts_and_no_specialist_starts(game, run, 
 
 
 
-def test_specialists_get_200_calls_and_a_150k_context():
+def test_specialists_get_100_calls_and_a_90k_context():
     s = Settings.from_env({})
-    assert s.specialist_calls == 200 and s.specialist_context_tokens == 150_000
+    assert s.specialist_calls == 100 and s.specialist_context_tokens == 90_000
     assert delegate.MAX_CALLS == 200
     s = Settings.from_env({"AUTOPILOT_SPECIALIST_CALLS": "60", "AUTOPILOT_SPECIALIST_CONTEXT": "90000"})
     assert s.specialist_calls == 60 and s.specialist_context_tokens == 90_000
