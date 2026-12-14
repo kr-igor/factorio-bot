@@ -276,6 +276,9 @@ pipe only where one can't go. `place_line`, `route` and `build_plan` lay pipe li
 `plan_check` flags surface runs. A pipeline longer than one fluid segment reaches (320 tiles; the
 game's `pipeline_overextended` alert) loses flow: split it in two with a storage tank and a pump.
 
+**Move faster** (time is the score): research modular armor early and wear it with exoskeletons
+(+30% speed each) and the power they need (`equip`, `grid_insert`); add more as the grid grows.
+
 **From design to building:**
 1. **Count:** `calc_rates` before you build: machines, belts, inserters, drills, plates, power and
    pollution for a rate.
