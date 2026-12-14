@@ -101,3 +101,41 @@ async def test_sub_sessions_never_see_news_and_feed_the_planners_digest(game, ru
     planner = build_server(game, run, settings, news_digest=digest)
     r = await planner.dispatch("observe_self", {})
     assert [e["event"] for e in r["game_events"]["events"]] == ["machines_underused"]
+
+
+def low(x=100, minutes=25, surface="nauvis"):
+    return {"event": "resources_low", "surface": surface, "resource": "iron-ore", "drills": 6,
+            "position": {"x": x, "y": 10}, "minutes_left": minutes, "ore_left": 9000,
+            "patches": [{"position": {"x": 300, "y": 10}, "amount": 500000, "tiles": 400,
+                         "distance": 200}]}
+
+
+def test_resources_low_is_not_digested_and_only_the_latest_per_group_is_given():
+    d = Digest()
+    shown: dict = {}
+    d.add([low(minutes=25), low(x=900, minutes=28)], 100)
+    d.add([low(minutes=8)], 200)                       # the same group, a later stage
+    out = d.take(300, shown)
+    assert [(e["position"]["x"], e["minutes_left"]) for e in out] == [(900, 28), (100, 8)]
+    assert d.take(400, shown) == []                    # given once
+
+
+async def test_resources_low_a_sub_session_sees_reaches_the_planner_at_once(
+        game, run, settings, live_run, fake_game):
+    from autopilot.delegate import Delegation
+    from autopilot.tools import build_server
+    settings.poll_interval_s = 0.02
+    game.observation_events = True
+    digest = Digest()
+    d = Delegation(timeline=run.timeline, game=game, starter=None)
+    ex = build_server(game, run, settings, role="executor", delegation=d, news_digest=digest)
+    fake_game.game_events = [low(), {"event": "power_low"}]
+    r = await ex.dispatch("observe_self", {})
+    assert [e["event"] for e in r["game_events"]["events"]] == ["power_low"]
+    planner = build_server(game, run, settings, news_digest=digest)
+    fake_game.game_events = [{"event": "power_low"}]
+    r = await planner.dispatch("observe_self", {})
+    assert [e["event"] for e in r["game_events"]["events"]] == ["power_low", "resources_low"]
+    fake_game.game_events = [low(x=500)]               # the planner's own: straight through
+    r = await planner.dispatch("observe_self", {})
+    assert [e["event"] for e in r["game_events"]["events"]] == ["resources_low"]

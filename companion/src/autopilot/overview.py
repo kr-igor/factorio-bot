@@ -7,7 +7,8 @@ items and down reasons. Here each module becomes one short line:
 
 - `modules`: the modules that are not fine (working under OK_PCT, or with machines down), worst
   first, at most MODULE_LINES: "<plan> <label> x<count> @x,y: 64% working, ~3.1 of 4.8/s;
-  no_ingredients 30% (copper-cable); no_power 2". `<plan>` is the stored plan the module stands
+  no_ingredients 30% (copper-cable); no_power 2"; a mining module whose ore runs out within an
+  hour at its measured rate (the mod's ore_minutes) adds "ore ~25 min left" and is not fine. `<plan>` is the stored plan the module stands
   in (the smallest plan whose machines of that label and name cover the module's box), when
   one does; a module the planner named with `modules` (modules.py, `region_boxes`) whose box
   holds the group's centre names it first; the rates are the main product at base crafting speed (no modules or beacons),
@@ -171,12 +172,14 @@ def module_line(g: dict, gd: Any, plans: list[dict]) -> str:
     down = g.get("down") or {}
     if isinstance(down, dict) and down:
         parts.append(", ".join(f"{r} {n}" for r, n in sorted(down.items())))
+    if _num(g.get("ore_minutes")):
+        parts.append(f"ore ~{g['ore_minutes']} min left")
     return f"{head} {'; '.join(parts)}"
 
 
 def fine(g: dict) -> bool:
     pct = g.get("working_pct")
-    return _num(pct) and pct >= OK_PCT and not g.get("down")
+    return _num(pct) and pct >= OK_PCT and not g.get("down") and not _num(g.get("ore_minutes"))
 
 
 def ok_entry(g: dict, gd: Any, plans: list[dict]) -> str:

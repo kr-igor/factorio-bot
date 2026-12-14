@@ -10,6 +10,9 @@ each: with several planets and platforms they were the biggest share of every re
   most one per kind per DIGEST_TICKS, and only when one came since it last saw that kind: the
   DIGEST_GROUPS biggest groups across surfaces (each with its `surface` when more than one
   surface reports), the rest counted in `more_groups`; resources_charted's nearest patches.
+resources_low (URGENT_EVENTS: a patch running dry, a new outpost to plan) is not digested: a
+sub-session that sees it hands it to the Digest, and the planner's next result carries it, the
+latest per group (surface, resource, place) only.
 Underused / outdated reports are snapshots: the latest per surface stands for it, and one older
 than STALE_TICKS (the mod stopped repeating it: it cleared) is dropped.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 DIGEST_EVENTS = ("machines_underused", "outdated_machines", "resources_charted")
+URGENT_EVENTS = ("resources_low",)  # held for the planner, given at its next result
 DIGEST_TICKS = 10 * 3600     # game ticks between two digests of a kind (the underused reminder)
 DIGEST_GROUPS = 8            # groups (patches) listed per digest, across surfaces
 STALE_TICKS = {"machines_underused": 25 * 3600, "outdated_machines": 65 * 3600}
@@ -37,11 +41,19 @@ class Digest:
         self.patches: list[tuple[int, int, dict]] = []  # (seq, tick, patch with surface)
         self.seq: dict[str, int] = {}                  # events added per kind so far
         self._n = 0
+        self.urgent: dict[tuple, dict] = {}            # (kind, surface, resource, place): event
 
     def add(self, events: list[dict], tick: int | None) -> None:
         tick = tick or 0
         for e in events:
             kind = e.get("event") if isinstance(e, dict) else None
+            if kind in URGENT_EVENTS:
+                pos = e.get("position") if isinstance(e.get("position"), dict) else {}
+                place = tuple(round(v / 32) if isinstance(v, (int, float)) else None
+                              for v in (pos.get("x"), pos.get("y")))
+                self.urgent.pop((kind, e.get("surface"), e.get("resource"), place), None)
+                self.urgent[(kind, e.get("surface"), e.get("resource"), place)] = e
+                continue
             if kind not in DIGEST_EVENTS:
                 continue
             self._n += 1
@@ -61,7 +73,8 @@ class Digest:
     def take(self, tick: int | None, shown: dict) -> list[dict]:
         """The digest events due for a session (`shown`: its memory {kind: (tick, seq)})."""
         tick = tick or 0
-        out = []
+        out = list(self.urgent.values())
+        self.urgent.clear()
         for kind in DIGEST_EVENTS:
             seq = self.seq.get(kind, 0)
             last = shown.get(kind)

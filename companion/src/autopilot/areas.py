@@ -42,7 +42,7 @@ AREAS = ("power", "research", "defence", "supply")
 # Every game event that asks for action has an area (watch.lua lists the events). The rest are
 # news for the planner only: built, defended, alert (the player's), enemies_charted,
 # resources_charted, machines_underused (tuning), outdated_machines (the planner's upgrade), platform_trouble and rocket_ready (space: no
-# specialist yet).
+# specialist yet), resources_low (a new outpost is design: the planner's, at once, news.URGENT_EVENTS).
 TRIGGERS: dict[str, tuple[str, ...]] = {
     "power": ("power_short", "power_low"),
     "research": ("research_finished",),
@@ -53,7 +53,7 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
 }
 NEWS_ONLY = ("built", "defended", "alert", "enemies_charted", "resources_charted",
              "machines_underused", "platform_trouble", "rocket_ready",
-             "outdated_machines")
+             "outdated_machines", "resources_low")
 
 # Tools a specialist has beyond the executor's (delegate.EXECUTOR_TOOLS), per area; every
 # specialist also has `area_notes`.
@@ -93,7 +93,9 @@ GUIDES: dict[str, str] = {
         "source: refill, move or add miners, add furnaces or assemblers to an existing line, "
         "clear a jam. An overextended pipeline (alert pipeline_overextended) is split in two "
         "with a storage tank and a pump. Keep changes to existing lines; a new production "
-        "line is the planner's: report it."),
+        "line is the planner's: report it. Drills out of ore: report that to the planner "
+        "with the nearest untouched patches of that ore (`map` resources), not only BLOCKED: "
+        "a new outpost is the planner's."),
 }
 
 AREA_NOTES_MAX_BYTES = 3000

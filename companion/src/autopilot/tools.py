@@ -1186,13 +1186,15 @@ class FactorioServer(MCPServer):
         """The game events this session's result shows: the news no sub-session acts on
         (areas.NEWS_ONLY) left out of a sub-session's; underused / outdated machines and charted
         resources go to the run's digest (news.py), which the planner's results carry at most
-        once per kind per news.DIGEST_TICKS, merged across surfaces. None: nothing to show."""
+        once per kind per news.DIGEST_TICKS, merged across surfaces; resources_low a sub-session
+        sees reaches the planner's next result (news.URGENT_EVENTS). None: nothing to show."""
         raw = list((events or {}).get("events") or [])
         kinds = news.DIGEST_EVENTS if self.role == "planner" else areas.NEWS_ONLY
         held, rest = news.split(raw, kinds)
         tick = self.game.last_tick
         if self._news is not None and held:
-            self._news.add([e for e in held if e.get("event") in news.DIGEST_EVENTS], tick)
+            self._news.add([e for e in held if e.get("event") in
+                            news.DIGEST_EVENTS + news.URGENT_EVENTS], tick)
         if self.role == "planner" and self._news is not None:
             rest += self._news.take(tick, self._news_shown)
         if not rest and not (events or {}).get("dropped"):
