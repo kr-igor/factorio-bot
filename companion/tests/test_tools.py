@@ -2003,3 +2003,19 @@ async def test_the_planner_gets_a_retrospective_every_150_calls(tools, fake_game
     r3 = await tools.call("observe_self", {})
     assert "retrospective" not in r1 and "retrospective" not in r2
     assert r3["retrospective"]["calls"] == 2 and "lesson" in r3["retrospective"]["ask"]
+
+
+async def test_the_retrospective_asks_to_join_similar_lessons(tools, fake_game, monkeypatch):
+    from autopilot import lessons, mistakes
+    monkeypatch.setattr(mistakes, "RETRO_EVERY", 2)
+    path = tools.server.run_record.adjustments_path
+    ev = {"tool": "t", "result_quote": "q"}
+    lessons.append(path, "belt_clear defaults to 50 belts, pass max_belts 200.", ev)
+    lessons.append(path, "belt_clear stops at 50 belts by default: pass max_belts 200 on long lines.", ev)
+    await tools.call("observe_self", {})
+    r = await tools.call("observe_self", {})
+    groups = r["retrospective"]["merge_lessons"]["groups"]
+    ids = [x["id"] for x in groups[0]]
+    r = await tools.call("lesson", {"text": "belt_clear does 50 belts unless max_belts is given.",
+                                    "evidence": ev, "replaces": ids})
+    assert r["status"] == "ok" and r["replaced"] == ids

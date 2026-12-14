@@ -26,6 +26,7 @@ place is in play (named in the objective or the notebook); the rest hold everywh
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -150,24 +151,99 @@ def repo_items(path: Path | None) -> list[str]:
     return [ln for ln in text.splitlines() if ln.startswith("- ")]
 
 
+def lesson_id(text: str) -> str:
+    """A lesson's short id: the same for the same words."""
+    return hashlib.sha1(_norm(text).encode("utf-8")).hexdigest()[:6]
+
+
 def entries(path: Path | None) -> list[dict]:
+    """The file's lessons and rules, oldest first, without the ones a merge replaced (lines
+    {"kind": "superseded", "ids": [...]}: the file is only appended to)."""
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines() if path else []
     except OSError:
         return []
-    out = []
+    out, gone = [], set()
     for ln in lines:
         try:
             e = json.loads(ln)
         except ValueError:
             continue
-        if isinstance(e, dict) and isinstance(e.get("text"), str):
+        if not isinstance(e, dict):
+            continue
+        if e.get("kind") == "superseded" and isinstance(e.get("ids"), list):
+            gone.update(str(i) for i in e["ids"])
+        elif isinstance(e.get("text"), str):
             out.append(e)
-    return out
+    return [e for e in out if lesson_id(e["text"]) not in gone]
 
 
-def append(path: Path, text, evidence, source: str = "claude") -> dict:
-    """Append one lesson to the game's adjustments file; returns the entry."""
+_STOP = frozenset("a an the is are be to of in on at for with and or so it its this that by "
+                  "from as if then than when one any every no not you your".split())
+
+
+def _content(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOP}
+
+
+MERGE_WORDS = 0.3   # share of content words that makes two lessons worth joining
+
+
+def similar_groups(adjustments_path: Path | None, limit: int = 3,
+                   size: int = 4) -> list[list[dict]]:
+    """Groups of 2 to `size` lessons of yours (this game's and the global ones) close enough to
+    be joined into one: [[{id, text}]], the closest groups first, at most `limit`."""
+    mine = [e for e in _all(adjustments_path) if e.get("source") != "player"]
+    words = [_content(e["text"]) for e in mine]
+    pairs = []
+    for i in range(len(mine)):
+        for j in range(i):
+            if words[i] and words[j]:
+                score = len(words[i] & words[j]) / len(words[i] | words[j])
+                if score >= MERGE_WORDS:
+                    pairs.append((score, j, i))
+    groups, used = [], set()
+    for _, j, i in sorted(pairs, reverse=True):
+        if i in used or j in used:
+            continue
+        group = [j, i]
+        for k in range(len(mine)):
+            if len(group) >= size:
+                break
+            if k not in group and k not in used and all(
+                    words[k] and len(words[k] & words[g]) / len(words[k] | words[g])
+                    >= MERGE_WORDS for g in group):
+                group.append(k)
+        used.update(group)
+        groups.append([{"id": lesson_id(mine[g]["text"]), "text": mine[g]["text"]}
+                       for g in group])
+        if len(groups) >= limit:
+            break
+    return groups
+
+
+def supersede(adjustments_path: Path, ids: list[str]) -> list[str]:
+    """Mark lessons of yours (this game's or global) as replaced by a merge; returns the ids
+    found. The player's notes are never replaced."""
+    want = {str(i) for i in ids}
+    found = []
+    for path in (Path(adjustments_path), global_path(adjustments_path)):
+        if path is None:
+            continue
+        hit = [lesson_id(e["text"]) for e in entries(path)
+               if e.get("source") != "player" and lesson_id(e["text"]) in want]
+        if hit:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"kind": "superseded", "ids": hit,
+                                    "date": date.today().isoformat()}) + "\n")
+            found += [i for i in hit if i not in found]
+    return found
+
+
+def append(path: Path, text, evidence, source: str = "claude",
+           replaces: list | None = None) -> dict:
+    """Append one lesson to the game's adjustments file; returns the entry. `replaces`: ids of
+    lessons this one joins (similar_groups); they are no longer read (entry["replaced"])."""
     if not isinstance(text, str) or not text.strip():
         raise LessonError("bad_args", "text must be a non-blank string")
     text = " ".join(text.split())
@@ -193,6 +269,11 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
         ev["tick"] = tick
     entry = {"date": date.today().isoformat(), "source": source, "kind": "lesson",
              "text": text, "evidence": ev}
+    replaced: list[str] = []
+    if replaces:
+        if not isinstance(replaces, list) or not all(isinstance(i, str) for i in replaces):
+            raise LessonError("bad_args", "replaces must be a list of lesson ids")
+        replaced = supersede(path, replaces)  # first: the joined text may resemble them
     out = _write(path, entry)
     shared = global_path(path)
     if shared is not None and not about_this_map(text):
@@ -200,6 +281,10 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
             _write(shared, entry)  # true in every game: kept for the next ones too
         except (LessonError, OSError):
             pass  # already there, or full
+    if replaces:
+        out = dict(out, replaced=replaced,
+                   **({"not_found": [i for i in replaces if i not in replaced]}
+                      if len(replaced) < len(replaces) else {}))
     return out
 
 

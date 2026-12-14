@@ -164,3 +164,26 @@ def test_map_lessons_stay_with_their_game_and_rewordings_are_duplicates(tmp_path
         lessons.append(one, "A yellow belt carries 15 items/s: 7.5 per lane.", ev)
     assert x.value.code == "duplicate_lesson"
     assert not lessons._same("A splitter keeps both lanes.", "A yellow belt carries 15 items/s.")
+
+
+def test_similar_lessons_are_grouped_and_a_merge_replaces_them(tmp_path):
+    ev = {"tool": "t", "result_quote": "q"}
+    one = tmp_path / "runs" / "lineages" / "a" / "adjustments.jsonl"
+    a = "A power_low alert with max generation 0 on a small network is an isolated pole island."
+    b = "Run `power` first when generation is 0: such a network is usually a pole island."
+    lessons.append(one, a, ev)
+    lessons.append(one, b, ev)
+    lessons.append(one, "A splitter keeps both lanes.", ev)
+    lessons.append_player(one, "lesson", "an isolated pole island is north", 1)
+    groups = lessons.similar_groups(one)
+    assert [[x["text"] for x in g] for g in groups] == [[a, b]]
+    ids = [x["id"] for x in groups[0]]
+    joined = "An alert with max generation 0 is an isolated pole island: run power first."
+    e = lessons.append(one, joined, ev, replaces=ids + ["zzzzzz"])
+    assert e["replaced"] == ids and e["not_found"] == ["zzzzzz"]
+    texts = [x["text"] for x in lessons.entries(one)]
+    assert a not in texts and b not in texts and joined in texts
+    assert "an isolated pole island is north" in texts         # the player's: never replaced
+    shared = [x["text"] for x in lessons.entries(lessons.global_path(one))]
+    assert a not in shared and joined in shared
+    assert lessons.similar_groups(one) == []

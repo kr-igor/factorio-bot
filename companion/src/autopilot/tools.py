@@ -1029,6 +1029,12 @@ class FactorioServer(MCPServer):
                     retro = mistakes.retrospective(self.run_record.timeline.path,
                                                    mistakes.RETRO_EVERY - 1)
                     if retro:
+                        groups = lessons.similar_groups(self.run_record.adjustments_path)
+                        if groups:
+                            retro["merge_lessons"] = {
+                                "groups": groups,
+                                "ask": "Join each group into one short lesson that keeps every "
+                                       "fact: lesson(text, evidence, replaces=[its ids])."}
                         result["retrospective"] = retro
         tick_after = self.game.last_tick if self.game.tick_updates > updates else None
         perf.end(perf_token)
@@ -4348,11 +4354,14 @@ class FactorioServer(MCPServer):
     async def _lesson(self, args: dict) -> dict:
         try:
             entry = lessons.append(self.run_record.adjustments_path, args.get("text"),
-                                   args.get("evidence"), source="claude")
+                                   args.get("evidence"), source="claude",
+                                   replaces=args.get("replaces"))
         except lessons.LessonError as e:
             raise ArgError(e.code, e.message) from None
         self.run_record.timeline.record("lesson", lesson_kind=entry["kind"], **{k: v for k, v in entry.items() if k != "kind"})
-        return {"status": "ok", "recorded": True}
+        out = {"status": "ok", "recorded": True}
+        out.update({k: entry[k] for k in ("replaced", "not_found") if k in entry})
+        return out
 
     def _wiki_cache_dir(self):
         return self.app_settings.wiki_cache_dir or (data_dir() / "wiki-cache")
@@ -6206,16 +6215,18 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             "decide", {"options": options, "chosen": chosen, "why": why}))
 
     async def lesson(
-        text: Annotated[str, Field(description="The fact: one short sentence, at most 160 characters.")],
+        text: Annotated[str, Field(description="One sentence, at most 160 characters.")],
         evidence: Annotated[dict, Field(
-            description="{tool, tick?, result_quote}: the tool whose result showed it, the game "
-                        "tick, and a short quote of the result.")]) -> str:
-        """Record a lesson (kept for this game and later ones, read back to you at every
-        session start): a fact about how the game or the tools behave, found in play with
-        evidence (e.g. "standing on a belt moves the character"). Never a conclusion about a map,
-        its resources or an objective: those go stale (state of this game goes in the notebook).
-        No game time. An exact duplicate is refused."""
-        return dumps(await server.dispatch("lesson", {"text": text, "evidence": evidence}))
+            description="{tool, tick?, result_quote}: what showed it.")],
+        replaces: Annotated[list[str] | None, Field(
+            description="Ids of lessons it joins.")] = None) -> str:
+        """Record a lesson, read back in this and later games: a fact about how the game or
+        the tools behave, found in play. Never about this map, its resources or an objective
+        (those go in the notebook). No game time; a duplicate is refused."""
+        args = {"text": text, "evidence": evidence}
+        if replaces:
+            args["replaces"] = replaces
+        return dumps(await server.dispatch("lesson", args))
 
     async def wiki_search(query: Annotated[str, Field(
             description="Plain words, e.g. \"pollution\" or \"spitter\" (one or two words "
