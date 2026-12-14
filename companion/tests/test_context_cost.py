@@ -9,8 +9,8 @@ import pytest
 from autopilot import compact, tiers
 from autopilot.tools import _compact_options
 
-TOOL_LIST_BUDGET_TOKENS = 12000
-PROMPT_BUDGET_TOKENS = 7500  # raised for the belt, delegation and new-tier rules (12 Dec)
+TOOL_LIST_BUDGET_TOKENS = 12100  # data facts (13 Dec): the basics left the prompt (-900)
+PROMPT_BUDGET_TOKENS = 6600  # 13 Dec: Facts to build on moved to `data` facts
 
 
 async def test_report(tools, live_run, capsys):

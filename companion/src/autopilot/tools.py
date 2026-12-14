@@ -30,6 +30,7 @@ which the daemon's poll sends as ap_poll's thinking_s at most once per THINKING_
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import contextlib
 import copy
 import inspect
@@ -116,6 +117,19 @@ NOTES_WARN_BYTES = 3000    # notes_write warns above this (the notebook is read 
 NOTES_REFUSE_BYTES = 6000  # ...and refuses a write above this that is not smaller than the notebook
 NOTES_SHRINK_FROM = 200    # ...when the notebook is at least this many bytes
 DECIDE_TEXT_MAX = 500
+
+
+def facts_topics() -> dict[str, str]:
+    """prompts/facts.md's "## topic" sections: the basics `data` gives with `facts`."""
+    out, name = {}, None
+    text = (Path(__file__).parent / "prompts" / "facts.md").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+            out[name] = ""
+        elif name is not None:
+            out[name] += line + "\n"
+    return {k: v.strip() for k, v in out.items()}
 # blocks sent as UNCHANGED when this session's last copy is the same (None: from any tool)
 UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "production_drop": None,
@@ -2172,6 +2186,12 @@ class FactorioServer(MCPServer):
             {**_target_args(args, "e.g. stone-furnace"), **_surface_arg(args)}))
 
     async def _data(self, args: dict) -> dict:
+        if _given(args, "facts"):
+            topic = str(args["facts"]).strip().lower()
+            topics = facts_topics()
+            if topic not in topics:
+                raise ArgError("bad_args", f"facts is one of {', '.join(topics)}")
+            return {"status": "ok", "topic": topic, "facts": topics[topic]}
         given = [k for k in DATA_KINDS if _given(args, k)]
         if len(given) != 1:
             raise ArgError("bad_args", "give exactly one of recipe, item, entity, technology")
@@ -5622,6 +5642,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         item: Annotated[str | None, Field(description="An item name.")] = None,
         entity: Annotated[str | None, Field(description="An entity name.")] = None,
         technology: Annotated[str | None, Field(description="A technology name.")] = None,
+        facts: Annotated[str | None, Field(
+            description="Instead: materials, machines, directions, research or power.")] = None,
     ) -> str:
         """Game facts a player can read in game (tooltips, Factoriopedia); exactly one name; no
         game time passes. recipe: seconds, ingredients, products, enabled (researched),
@@ -5632,7 +5654,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         each as {north, east, south, west: {x, y}} for the direction it faces, relative to the
         entity's centre (the x, y it is placed at). technology: cost or trigger, prerequisites,
         unlocks. Use it instead of guessing numbers."""
-        args = {"recipe": recipe, "item": item, "entity": entity, "technology": technology}
+        args = {"recipe": recipe, "item": item, "entity": entity, "technology": technology,
+                "facts": facts}
         return dumps(await server.dispatch("data", {k: v for k, v in args.items()
                                                     if v is not None}))
 

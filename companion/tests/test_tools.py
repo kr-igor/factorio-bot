@@ -1103,7 +1103,7 @@ async def test_entity_data_production_schemas(tools):
     assert set(listed["entity"].input_schema["properties"]) == {"unit_number", "x", "y", "name",
                                                                             "since", "surface"}
     assert set(listed["data"].input_schema["properties"]) == {"recipe", "item", "entity",
-                                                              "technology"}
+                                                              "technology", "facts"}
     assert set(listed["production"].input_schema["properties"]) == {"items", "fluids",
                                                                     "seconds", "since", "surface"}
     for name in ("entity", "data", "production"):
@@ -2050,3 +2050,10 @@ async def test_stock_rows_are_lists_in_stock_row_order():
         {"unit_number": 7, "name": "iron-chest", "x": 1.5, "y": 2.5, "count": 5,
          "inventory": "chest", "distance": 3.2}]}}})
     assert r["items"]["coal"]["nearest"] == [[7, "iron-chest", 1.5, 2.5, 5, "chest", 3.2]]
+
+
+async def test_data_gives_the_facts_of_one_topic(tools, fake_game):
+    r = await tools.call("data", {"facts": "power"})
+    assert r["status"] == "ok" and "offshore pump" in r["facts"]
+    r = await tools.call("data", {"facts": "rockets"})
+    assert r["reason"] == "bad_args" and "materials" in r["detail"]

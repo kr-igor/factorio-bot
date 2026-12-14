@@ -64,6 +64,8 @@ def test_env_isolates_config_dir(tmp_path):
 def test_system_prompt_is_package_data_with_objective():
     text = launcher.render_system_prompt("chop {a} tree")
     assert "chop {a} tree" in text and "{objective}" not in text
+    from autopilot import tools as tools_mod  # the basics moved to `data` facts: read on demand
+    text += "\n".join(tools_mod.facts_topics().values())
     for must in ("OBJECTIVE COMPLETE", "GIVING UP", "yielded", "take_back", "notes_write",
                  "walk_to", "observe_self", "continue_command", "place", "pickup",
                  "cannot_place", "out_of_reach", "no_item", "inventory_full", "insert", "take",

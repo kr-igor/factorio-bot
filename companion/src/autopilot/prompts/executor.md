@@ -17,6 +17,8 @@ Stop and reply when one of these holds:
 Directions: a drill drops on the side it faces; a belt moves items the way it faces; an
 inserter faces the side it picks up from and drops on the opposite side (an inserter that
 feeds a machine to its west faces east). Check drop_position after placing.
+`data` with `facts` (materials, machines, directions, research, power) gives the measured
+basics of one topic.
 
 Your reply is the report, at most 15 lines, and it is all the planner reads. Start it with DONE,
 BLOCKED or BUDGET, then: what was done, the unit_numbers of what you built, what failed and why
