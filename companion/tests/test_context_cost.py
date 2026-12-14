@@ -186,6 +186,19 @@ def test_grouped_events_lose_the_hint_and_repeat_without_places():
     assert compact.events(changed, seen)["events"][0]["groups"][0]["places"]
 
 
+
+def test_grouped_events_are_remembered_per_surface():
+    def ev(surface):
+        return {"events": [{"event": "machines_underused", "surface": surface,
+                            "groups": [{"name": "lab", "count": 16, "working_pct": 28,
+                                        "idle_state": "no_ingredients",
+                                        "places": [{"x": 48, "y": 48, "count": 13}]}]}]}
+    seen: dict = {}
+    for surface in ("nauvis", "vulcanus"):
+        assert compact.events(ev(surface), seen)["events"][0]["groups"][0]["places"]
+    for surface in ("nauvis", "vulcanus"):   # alternating surfaces don't reset each other
+        assert compact.events(ev(surface), seen)["events"][0]["groups"][0]["again"] is True
+
 def test_area_status_default_top_problems_only():
     groups = [{"name": f"m{i}", "status": "no_ingredients", "at": [[j, j, i] for j in range(10)]}
               for i in range(30)]

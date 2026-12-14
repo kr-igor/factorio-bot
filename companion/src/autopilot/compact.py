@@ -217,13 +217,15 @@ def events(ev: dict, seen: dict) -> dict:
     """game_events, shorter: machines_underused / machines_down lose sweep_s, window_minutes
     and each group's hint (the prompt explains the idle states); a group with the same name,
     state, recipe and count as in the previous event of its kind (`seen`, the caller's memory)
-    keeps its figures but not its places (`again: true`)."""
+    keeps its figures but not its places (`again: true`). Remembered per kind and surface: each
+    surface raises its own events, and alternating surfaces must not reset each other."""
     for e in ev.get("events") or []:
         if not isinstance(e, dict) or e.get("event") not in GROUPED_EVENTS:
             continue
         e.pop("sweep_s", None)
         e.pop("window_minutes", None)
-        before = seen.get(e["event"], set())
+        kind = (e["event"], e.get("surface"))
+        before = seen.get(kind, set())
         now = set()
         groups = e.get("groups")
         for i, g in enumerate(groups if isinstance(groups, list) else []):
@@ -236,7 +238,7 @@ def events(ev: dict, seen: dict) -> dict:
                 groups[i] = {**{k: v for k, v in g.items()
                                 if k not in ("places", "example")},
                              "again": True}
-        seen[e["event"]] = now
+        seen[kind] = now
     return slim(ev)
 
 
