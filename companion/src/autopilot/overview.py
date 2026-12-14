@@ -1,0 +1,238 @@
+"""`area_status` with no area: the whole factory in a few lines, for the planner.
+
+The mod's ap_overview groups every assembling machine, furnace, drill and lab the machine sweep
+has seen into modules (one label: recipe, resource or research; machines within 10 tiles of each
+other chained) with their working share over the last 5-10 game minutes, idle states, missing
+items and down reasons. Here each module becomes one short line:
+
+- `modules`: the modules that are not fine (working under OK_PCT, or with machines down), worst
+  first, at most MODULE_LINES: "<plan> <label> x<count> @x,y: 64% working, ~3.1 of 4.8/s;
+  no_ingredients 30% (copper-cable); no_power 2". `<plan>` is the stored plan the module stands
+  in (the smallest plan whose machines of that label and name cover the module's box), when
+  one does; the rates are the main product at base crafting speed (no modules or beacons),
+  now (x the working share) and at full speed.
+- `fine`: the fine modules, one short entry each with their full-speed rate (no percentages, so a
+  repeat of an unchanged list is elided: tools.UNCHANGED_KEYS).
+- `power`, `research`, `alerts` (pending and quiet specialist alerts): one line each.
+
+Pure functions over plain dicts (the caller reads the game).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+OK_PCT = 85
+MODULE_LINES = 10
+OK_ENTRIES = 16
+POWER_LINES = 3
+PLAN_MARGIN = 2.0  # tiles around a plan's machines that still count as inside it
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def rate_text(v: float) -> str:
+    if v >= 10:
+        return str(round(v))
+    if v >= 1:
+        return f"{v:.1f}".rstrip("0").rstrip(".")
+    return f"{v:.2f}".rstrip("0").rstrip(".") or "0"
+
+
+def max_rate(group: dict, gd: Any) -> tuple[str | None, float | None]:
+    """(main product, items per second at full base speed) of a recipe module, else (None,
+    None)."""
+    if gd is None:
+        return None, None
+    recipe = getattr(gd, "recipes", {}).get(group.get("label"))
+    if recipe is None or not recipe.products or not recipe.seconds:
+        return None, None
+    product = recipe.products[0]
+    total = 0.0
+    for name, n in (group.get("machines") or {}).items():
+        ent = getattr(gd, "entities", {}).get(name)
+        speed = getattr(ent, "crafting_speed", None)
+        if not _num(speed) or not _num(n):
+            return product.name, None
+        total += n * speed / recipe.seconds * product.amount
+    return product.name, total
+
+
+def kind_of(group: dict, gd: Any) -> str:
+    """recipe, mining or research, from the machines' entity type."""
+    if group.get("label") == "research":
+        return "research"
+    for name in (group.get("machines") or {}):
+        ent = getattr(gd, "entities", {}).get(name) if gd is not None else None
+        if getattr(ent, "type", None) == "mining-drill":
+            return "mining"
+    return "recipe"
+
+
+def plan_boxes(records: list[dict]) -> list[dict]:
+    """Per stored plan: {name, area, keys {(entity name, recipe or None)}, box}; plans with no
+    entities are skipped. A plan's box spans its entities' centres."""
+    out = []
+    for rec in records:
+        plan = rec.get("plan") if isinstance(rec, dict) else None
+        ents = plan.get("entities") if isinstance(plan, dict) else None
+        if not isinstance(ents, list):
+            continue
+        xs, ys, keys = [], [], set()
+        for e in ents:
+            if isinstance(e, dict) and _num(e.get("x")) and _num(e.get("y")) and e.get("name"):
+                xs.append(e["x"])
+                ys.append(e["y"])
+                keys.add((e["name"], e.get("recipe")))
+        if not xs:
+            continue
+        box = (min(xs), min(ys), max(xs), max(ys))
+        out.append({"name": rec.get("name"), "keys": keys, "box": box,
+                    "area": (box[2] - box[0] + 1) * (box[3] - box[1] + 1)})
+    return out
+
+
+def plan_of(group: dict, plans: list[dict], kind: str) -> str | None:
+    """The smallest stored plan that covers the module's box and holds its machines (with its
+    recipe, for a recipe module)."""
+    best = None
+    for p in plans:
+        x1, y1, x2, y2 = p["box"]
+        if not (group.get("x1", 0) >= x1 - PLAN_MARGIN and group.get("y1", 0) >= y1 - PLAN_MARGIN
+                and group.get("x2", 0) <= x2 + PLAN_MARGIN
+                and group.get("y2", 0) <= y2 + PLAN_MARGIN):
+            continue
+        names = {n for n, _ in p["keys"]}
+        recipes = {(n, r) for n, r in p["keys"]}
+        machines = list(group.get("machines") or {})
+        if kind == "recipe":
+            hit = any((m, group.get("label")) in recipes for m in machines)
+        else:
+            hit = any(m in names for m in machines)
+        if hit and (best is None or p["area"] < best["area"]):
+            best = p
+    return best["name"] if best else None
+
+
+def _centre(g: dict) -> str:
+    x = round((g.get("x1", 0) + g.get("x2", 0)) / 2)
+    y = round((g.get("y1", 0) + g.get("y2", 0)) / 2)
+    return f"@{x},{y}"
+
+
+def _name(g: dict, gd: Any, plans: list[dict]) -> str:
+    kind = kind_of(g, gd)
+    label = g.get("label") or "?"
+    what = {"mining": f"{label} mining", "research": "labs"}.get(kind, label)
+    plan = plan_of(g, plans, kind) if plans else None
+    return f"{plan} {what}" if plan else what
+
+
+def module_line(g: dict, gd: Any, plans: list[dict]) -> str:
+    head = f"{_name(g, gd, plans)} x{g.get('count', 0)} {_centre(g)}:"
+    pct = g.get("working_pct")
+    parts = []
+    _, mx = max_rate(g, gd)
+    if pct is None:
+        parts.append("not sampled yet")
+    else:
+        rate = f", ~{rate_text(mx * pct / 100)} of {rate_text(mx)}/s" if mx else ""
+        parts.append(f"{pct}% working{rate}")
+    idle = g.get("idle") or {}
+    if isinstance(idle, dict) and idle:
+        state, share = max(idle.items(), key=lambda kv: (kv[1], kv[0]))
+        missing = g.get("missing") or {}
+        miss = f" ({', '.join(sorted(missing, key=lambda k: -missing[k]))})" \
+            if isinstance(missing, dict) and missing else ""
+        parts.append(f"{state} {share}%{miss}")
+    down = g.get("down") or {}
+    if isinstance(down, dict) and down:
+        parts.append(", ".join(f"{r} {n}" for r, n in sorted(down.items())))
+    return f"{head} {'; '.join(parts)}"
+
+
+def fine(g: dict) -> bool:
+    pct = g.get("working_pct")
+    return _num(pct) and pct >= OK_PCT and not g.get("down")
+
+
+def ok_entry(g: dict, gd: Any, plans: list[dict]) -> str:
+    _, mx = max_rate(g, gd)
+    rate = f" {rate_text(mx)}/s" if mx else ""
+    return f"{_name(g, gd, plans)} x{g.get('count', 0)}{rate}"
+
+
+def power_lines(power: Any) -> list[str]:
+    out = []
+    nets = power.get("networks") if isinstance(power, dict) else None
+    for n in nets if isinstance(nets, list) else []:
+        if not isinstance(n, dict) or not (n.get("demand_w") or 0) > 0:
+            continue
+        sat = n.get("satisfaction")
+        sat_t = f"{round(sat * 100)}% satisfied" if _num(sat) else "satisfaction unknown"
+        d, g = n.get("demand_w") or 0, n.get("production_max_w") or 0
+        out.append(f"network {n.get('network')}: {sat_t}, demand {d / 1e6:.1f} of "
+                   f"{g / 1e6:.1f} MW max")
+        if len(out) >= POWER_LINES:
+            break
+    return out
+
+
+def research_line(r: Any) -> str | None:
+    if not isinstance(r, dict):
+        return None
+    cur = r.get("current")
+    queue = r.get("queue") if isinstance(r.get("queue"), list) else []
+    if not cur:
+        return "nothing is being researched"
+    prog = r.get("progress")
+    p = f" {round(prog * 100)}%" if _num(prog) else ""
+    more = len([q for q in queue if q != cur])
+    return f"{cur}{p}" + (f", {more} more queued" if more else ", nothing queued after it")
+
+
+def alert_lines(watch: Any) -> list[str]:
+    """The alerts the planner's watch holds: pending (a specialist will be woken) and quiet
+    (its specialist could not fix them)."""
+    if watch is None:
+        return []
+    out = []
+    for area, e in (watch.pending or {}).items():
+        if isinstance(e, dict):
+            what = e.get("item") or e.get("technology") or ""
+            out.append(f"{e.get('event')} {what}".strip() + f" (pending, {area})")
+    for key, (_, status, _) in (watch.quiet or {}).items():
+        area, event, what = (list(key) + [None, None, None])[:3]
+        out.append(f"{event} {what or ''}".strip() + f" ({area}: {status})")
+    return out[:6]
+
+
+def build(reply: dict, gd: Any = None, plans: list[dict] | None = None, power: Any = None,
+          research: Any = None, watch: Any = None) -> dict:
+    groups = [g for g in (reply.get("groups") or []) if isinstance(g, dict)]
+    plans = plans or []
+    out: dict[str, Any] = {"status": "ok"}
+    bad = [g for g in groups if not fine(g)]
+    good = [g for g in groups if fine(g)]
+    out["modules"] = [module_line(g, gd, plans) for g in bad[:MODULE_LINES]]
+    out["fine"] = sorted(ok_entry(g, gd, plans) for g in good)[:OK_ENTRIES]
+    total = reply.get("groups_total")
+    shown = len(out["modules"]) + len(out["fine"])
+    if _num(total) and total > shown:
+        out["modules_not_listed"] = total - shown
+    if not reply.get("swept"):
+        out["note"] = ("no machine sweep yet: modules appear about 10 game seconds into a run, "
+                       "with working shares once sampled")
+    p = power_lines(power)
+    if p:
+        out["power"] = p
+    r = research_line(research)
+    if r:
+        out["research"] = r
+    a = alert_lines(watch)
+    if a:
+        out["alerts"] = a
+    if "tick" in reply:
+        out["tick"] = reply["tick"]
+    return out

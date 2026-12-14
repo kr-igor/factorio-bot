@@ -270,6 +270,10 @@ class GameClient:
                         items[lane] = {}
         return reply
 
+    async def overview(self, args: dict | None = None) -> dict:
+        """{surface?}: the factory's production modules from the machine sweep's state."""
+        return _lists(await self._call(protocol.OVERVIEW, args or {}), "groups")
+
     async def surfaces(self) -> dict:
         """Every surface the force has buildings on: buildings, power, labs, alerts, the
         character's surface, platforms with their location."""

@@ -23,6 +23,7 @@ combat.set_push(events.push)
 local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
 local spm = require("scripts.spm")
+local overview = require("scripts.overview")
 local stock = require("scripts.stock")
 local trace = require("scripts.trace")
 local belts = require("scripts.belts")
@@ -780,6 +781,13 @@ bridge.register("ap_area_status", function(args)
   local area = area_arg(args, observe.MAX_AREA_SIDE, false)
   local _, force, surface = observer(args)
   return observe.area_status(force, surface, area)
+end)
+
+-- {surface?}: the factory's production modules at a glance, from the machine sweep's state
+-- (overview.read: no entity is read).
+bridge.register("ap_overview", function(args)
+  local _, _, surface = observer(args)
+  return overview.read(surface)
 end)
 
 -- {items?, x1, y1, x2, y2?}: per item produced / consumed / demanded per second and the shortest

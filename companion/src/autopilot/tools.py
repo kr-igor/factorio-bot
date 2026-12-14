@@ -48,7 +48,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, tiers, attacks, drops, lessons, mistakes, overview, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -133,6 +133,7 @@ def facts_topics() -> dict[str, str]:
 # blocks sent as UNCHANGED when this session's last copy is the same (None: from any tool)
 UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "production_drop": None,
+    "fine": frozenset({"area_status"}),  # the overview's fine modules (overview.py)
     "equipment": frozenset({"observe_self"}),
     "personal_network": frozenset({"observe_self"}),
     "robots": frozenset({"observe_self"}),
@@ -2339,6 +2340,12 @@ class FactorioServer(MCPServer):
         return self._ok(await self.game.spm(game_args))
 
     async def _area_status(self, args: dict) -> dict:
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if not corners:
+            return await self._overview(args)
+        if len(corners) < 4:
+            raise ArgError("bad_args", "give all of x1, y1, x2, y2 for an area, or none for "
+                           "the whole factory's overview")
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
         if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
             raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
@@ -2348,6 +2355,26 @@ class FactorioServer(MCPServer):
                            "split it")
         area.update(_surface_arg(args))
         return shaping.brief_area_status(self._ok(await self.game.area_status(area)))
+
+    async def _overview(self, args: dict) -> dict:
+        """area_status with no area (overview.py): the factory's modules, power, research and
+        alerts in a few lines."""
+        surface = _surface_arg(args)
+        reply = self._ok(await self.game.overview(surface))
+        gd, records = None, []
+        if self.run_record is not None:
+            with contextlib.suppress(Exception):  # rates and plan names are extras
+                gd = await self.gamedata()
+            with contextlib.suppress(Exception):
+                store = self._store()
+                records = [store.load(n) for n in store.names()]
+        power = research = None
+        with contextlib.suppress(GameError, RconUnavailable):
+            power = await self.game.power(surface=surface.get("surface"))
+        with contextlib.suppress(GameError, RconUnavailable):
+            research = await self.game.research()
+        return overview.build(reply, gd, overview.plan_boxes(records), power, research,
+                              self.watch)
 
     async def _supply(self, args: dict) -> dict:
         game_args: dict = {}
@@ -5729,17 +5756,24 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("trace", args))
 
     async def area_status(
-        x1: Annotated[float, Field(description="The area's left edge (map tiles).")],
-        y1: Annotated[float, Field(description="Its top edge.")],
-        x2: Annotated[float, Field(description="Its right edge, greater than x1; at most 256 "
-                                               "tiles from x1.")],
-        y2: Annotated[float, Field(description="Its bottom edge, greater than y1; at most 256 "
-                                               "tiles from y1.")],
+        x1: Annotated[float | None, Field(description="The area's left edge (map tiles); "
+                                                      "no area: the whole factory.")] = None,
+        y1: Annotated[float | None, Field(description="Its top edge.")] = None,
+        x2: Annotated[float | None, Field(description="Its right edge, at most 256 tiles from "
+                                                      "x1.")] = None,
+        y2: Annotated[float | None, Field(description="Its bottom edge, at most 256 tiles "
+                                                      "from y1.")] = None,
         since: Since = None,
         surface: Surface = None,
     ) -> str:
         """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
-        Use it to find what is starved or stuck instead of opening buildings one by one.
+        With no area: the whole factory in one short read (start here).
+        No area: modules (the ones not fine, worst first): "<plan> <recipe> xN @x,y: 64%
+        working, ~3.1 of 4.8/s; no_ingredients 30% (copper-cable); no_power 2" (machines of
+        one recipe within 10 tiles form a module; <plan> is the stored plan it stands in; the
+        share is over the last 5-10 game minutes, rates at base speed); fine (the rest, with
+        full-speed rates), power, research, alerts.
+        An area: use it to find what is starved or stuck instead of opening buildings one by one.
         machines: {name: {status: count}} (working, no_ingredients, no_fuel, full_output,
         no_power, low_power, ...). problems: machines not working, grouped by name and state (at most 12 machines
         listed; problems_total counts all) {name, status, recipe, lacks (what two crafts need
