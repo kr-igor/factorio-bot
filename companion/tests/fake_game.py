@@ -1169,9 +1169,26 @@ class FakeGame:
         return area
 
     def _cmd_surfaces(self, args: dict) -> dict:
+        """As surfaces.lua: platforms other than the character's grouped unless `platforms`,
+        pages of 20 (`start`), `names`: the names only."""
         self._require_run()
         rows = json.loads(json.dumps(self.surface_rows))
-        return {"surfaces": rows, "count": len(rows), "tick": self.tick}
+        if args.get("names"):
+            return {"names": [r["surface"] for r in rows], "count": len(rows), "tick": self.tick}
+        listed = [r for r in rows if args.get("platforms") or not r.get("platform")
+                  or r.get("character")]
+        grouped = [r for r in rows if r not in listed]
+        start = args.get("start", 1)
+        out = {"surfaces": listed[start - 1:start + 19], "count": len(rows), "tick": self.tick}
+        if grouped:
+            states: dict = {}
+            for r in grouped:
+                st = r["platform"].get("state") or "unknown"
+                states[st] = states.get(st, 0) + 1
+            out["platforms"] = {"count": len(grouped), "states": states}
+        if start + 19 < len(listed):
+            out["next_start"] = start + 20
+        return out
 
     def _cmd_area_status(self, args: dict) -> dict:
         self._require_run()

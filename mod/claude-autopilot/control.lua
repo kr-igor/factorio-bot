@@ -928,21 +928,35 @@ bridge.register("ap_rocket_silos", function(args)
   return space.silos(force, surface)
 end)
 
--- {}: every surface the force has buildings on (surfaces.read): buildings, power, labs, alerts, the
--- character's surface, platforms with their location.
+-- {platforms?, start?, names?}: every surface the force has buildings on (surfaces.read):
+-- buildings, power, labs, alerts, the character's surface; the platforms one line by state unless
+-- platforms = true; pages of surfaces.PAGE; names = true: the names only.
 bridge.register("ap_surfaces", function(args)
+  for _, k in ipairs({"platforms", "names"}) do
+    if args[k] ~= nil and type(args[k]) ~= "boolean" then
+      bridge.fail("bad_args", k .. " must be true or false")
+    end
+  end
+  if args.start ~= nil and (not targets.finite(args.start) or args.start ~= math.floor(args.start)
+                            or args.start <= 0) then
+    bridge.fail("bad_args", "start must be a positive integer")
+  end
   local player, character, dead = observed()
   local force = runner.force(player, character, dead)
-  return surfaces.read(force, character, player)
+  return surfaces.read(force, character, player, args)
 end)
 
--- {name? | index?, limit?}: the force's space platforms (space.platforms): state, route, speed,
--- schedule, hub inventory and requests, thrusters, damage, ghosts.
+-- {name? | index?, full?, start?, limit?}: the force's space platforms (space.platforms): one
+-- short line each, or full rows (state, route, speed, schedule, hub inventory and requests,
+-- thrusters, damage, ghosts) by name, index or full.
 bridge.register("ap_platforms", function(args)
   if args.name ~= nil and (type(args.name) ~= "string" or args.name == "") then
     bridge.fail("bad_args", "name must be a platform's name")
   end
-  for _, k in ipairs({"index", "limit"}) do
+  if args.full ~= nil and type(args.full) ~= "boolean" then
+    bridge.fail("bad_args", "full must be true or false")
+  end
+  for _, k in ipairs({"index", "limit", "start"}) do
     local v = args[k]
     if v ~= nil and (not targets.finite(v) or v ~= math.floor(v) or v <= 0) then
       bridge.fail("bad_args", k .. " must be a positive integer")

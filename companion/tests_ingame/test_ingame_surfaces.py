@@ -55,7 +55,7 @@ def h(harness):
 
 
 def rows(h):
-    r = ok(h, "ap_surfaces", {})
+    r = ok(h, "ap_surfaces", {"platforms": True})
     return {x["surface"]: x for x in r["surfaces"]}
 
 
@@ -82,6 +82,7 @@ def test_alerts_and_reads_on_other_surfaces(h):
     print("surfaces:", r)
     assert {"nauvis", h.psurface, OTHER} <= set(r)
     assert r["nauvis"]["character"] is True and "character" not in r[h.psurface]
+    assert r[h.psurface]["platform"]["state"]  # (read at load: a run-time require is refused)
     assert r[h.psurface]["platform"]["name"] == PNAME and r[h.psurface]["platform"]["index"] == h.pindex
     # (a new surface may hold a few entities of the force from map generation: at least the turret)
     assert r[OTHER]["buildings"] >= 1 and r[h.psurface]["buildings"] >= 2
@@ -131,3 +132,28 @@ def test_alerts_and_reads_on_other_surfaces(h):
                   "game.surfaces.nauvis.find_entities_filtered{type='character'}[1]; "
                   "rcon.print(c.surface.name)") == "nauvis"
     assert rows(h)["nauvis"]["character"] is True
+
+
+def test_short_reads_of_platforms_and_surfaces(h):
+    """ap_surfaces groups the platforms by state unless platforms: true, names: true gives the
+    names only; ap_platforms gives one line per platform, full rows by name; ap_overview names
+    the surface it read; observe_self names no surface on nauvis."""
+    teleport(h, 0, 0)
+    start_run(h)
+    r = ok(h, "ap_surfaces", {})
+    print("surfaces (short):", r)
+    listed = {x["surface"] for x in r["surfaces"]}
+    assert "nauvis" in listed and OTHER in listed and h.psurface not in listed
+    assert r["platforms"]["count"] >= 1 and sum(r["platforms"]["states"].values()) >= 1
+    assert "unknown" not in r["platforms"]["states"], r  # the platform's state is read
+    names = ok(h, "ap_surfaces", {"names": True})["names"]
+    assert {"nauvis", OTHER, h.psurface} <= set(names)
+    p = ok(h, "ap_platforms", {})
+    print("platforms (lines):", p["platforms"])
+    mine = [line for line in p["platforms"] if f" {PNAME}: " in line]
+    assert len(mine) == 1 and mine[0].startswith(f"#{h.pindex} {PNAME}: "), p
+    full = ok(h, "ap_platforms", {"name": PNAME})["platforms"]
+    assert full[0]["name"] == PNAME and "hub" in full[0]
+    assert ok(h, "ap_overview", {})["surface"] == "nauvis"
+    assert ok(h, "ap_overview", {"surface": h.psurface})["surface"] == h.psurface
+    assert "surface" not in ok(h, "ap_observe_self", {})

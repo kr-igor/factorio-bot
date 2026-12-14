@@ -256,3 +256,82 @@ def build(reply: dict, gd: Any = None, plans: list[dict] | None = None, power: A
     if "tick" in reply:
         out["tick"] = reply["tick"]
     return out
+
+
+# ------------------------------------------------------------------ every surface at once
+
+ALL_WORST = 10        # modules listed across every surface, worst first
+ALL_FINE_NAMES = 20   # surfaces with nothing to report, listed by name
+POWER_OK = 0.95       # a surface's worst network below this is reported
+
+
+def _lost(g: dict) -> float:
+    pct = g.get("working_pct")
+    return (g.get("count") or 0) * (1 - (pct if _num(pct) else 100) / 100) + \
+        (sum((g.get("down") or {}).values()) if isinstance(g.get("down"), dict) else 0)
+
+
+def _label(row: dict) -> str:
+    p = row.get("platform") if isinstance(row.get("platform"), dict) else None
+    return f"{row.get('surface')} (platform {p.get('name')})" if p else str(row.get("surface"))
+
+
+def surface_line(row: dict, groups: list[dict], gd: Any, plans: list[dict]) -> str | None:
+    """One surface in a line, None when nothing there needs a look: its modules not fine (the
+    worst named), its worst power network, labs not working, the game's alerts."""
+    parts = []
+    bad = [g for g in groups if not fine(g)]
+    if bad:
+        worst = max(bad, key=_lost)
+        parts.append(f"{len(bad)} of {len(groups)} modules not fine, worst "
+                     f"{module_line(worst, gd, plans)}")
+    sat = (row.get("power") or {}).get("worst_satisfaction")
+    if _num(sat) and sat < POWER_OK:
+        parts.append(f"power {round(sat * 100)}% satisfied")
+    labs = row.get("labs") or {}
+    if _num(labs.get("count")) and labs["count"] > (labs.get("working") or 0):
+        parts.append(f"labs {labs.get('working') or 0} of {labs['count']} working")
+    if _num(row.get("alerts")) and row["alerts"] > 0:
+        parts.append(f"{row['alerts']} alerts")
+    return f"{_label(row)}: " + "; ".join(parts) if parts else None
+
+
+def build_all(surfaces: list[tuple[dict, list[dict], list[dict]]], gd: Any = None,
+              research: Any = None, watch: Any = None, more: dict | None = None) -> dict:
+    """`area_status` with surface "all": `surfaces` is [(the `surfaces` row, its overview
+    groups, its plan / module boxes)]. One line per surface that needs a look (`surfaces`),
+    the rest by name (`fine_surfaces`), the ALL_WORST worst modules across every surface
+    (`worst`, each "<surface>: <module line>"), research and alerts once."""
+    out: dict[str, Any] = {"status": "ok"}
+    lines, ok_names, ranked = [], [], []
+    for row, groups, plans in surfaces:
+        line = surface_line(row, groups, gd, plans)
+        (lines.append(line) if line else ok_names.append(_label(row)))
+        ranked += [(_lost(g), row, g, plans) for g in groups if not fine(g)]
+    out["surfaces"] = lines
+    if ok_names:
+        out["fine_surfaces"] = ok_names[:ALL_FINE_NAMES]
+        if len(ok_names) > ALL_FINE_NAMES:
+            out["fine_surfaces_not_listed"] = len(ok_names) - ALL_FINE_NAMES
+    ranked.sort(key=lambda t: -t[0])
+    out["worst"] = [f"{t[1].get('surface')}: {module_line(t[2], gd, t[3])}"
+                    for t in ranked[:ALL_WORST]]
+    if len(ranked) > ALL_WORST:
+        out["worst_not_listed"] = len(ranked) - ALL_WORST
+    if more:
+        out.update(more)
+    r = research_line(research)
+    if r:
+        out["research"] = r
+    a = alert_lines(watch)
+    if a:
+        out["alerts"] = a
+    return out
+
+
+def power_surface_line(row: dict) -> str:
+    """power {surface: "all"}: a surface's networks in a line (the `surfaces` row's)."""
+    p = row.get("power") if isinstance(row.get("power"), dict) else {}
+    sat = p.get("worst_satisfaction")
+    worst = f", worst {round(sat * 100)}% satisfied" if _num(sat) else ""
+    return f"{_label(row)}: {p.get('networks') or 0} networks{worst}"

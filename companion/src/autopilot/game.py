@@ -274,11 +274,12 @@ class GameClient:
         """{surface?}: the factory's production modules from the machine sweep's state."""
         return _lists(await self._call(protocol.OVERVIEW, args or {}), "groups")
 
-    async def surfaces(self) -> dict:
+    async def surfaces(self, args: dict | None = None) -> dict:
         """Every surface the force has buildings on: buildings, power, labs, alerts, the
-        character's surface, platforms with their location."""
-        reply = _lists(await self._call(protocol.SURFACES, {}), "surfaces")
-        for row in reply["surfaces"]:
+        character's surface, platforms with their location (args: platforms?, start?; names:
+        only {names})."""
+        reply = _lists(await self._call(protocol.SURFACES, args or {}), "surfaces", "names")
+        for row in reply.get("surfaces") or []:
             if isinstance(row, dict) and row.get("power") == []:
                 row["power"] = {}
         return reply

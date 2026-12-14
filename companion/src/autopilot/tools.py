@@ -140,6 +140,8 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "notes": frozenset({"notes_read"}),   # the notebook as this session last read it
 }
 UNCHANGED = "unchanged since you last saw it"
+ALL_SURFACES = "all"  # area_status / power surface: every surface, a line each
+ALL_SURFACES_PAGES = 5  # pages of the surfaces read (20 rows each) an "all" read goes through
 # blocks compared by a projection, not whole (the rest of a changed-looking block is noise)
 UNCHANGED_SAME: dict[str, Callable[[Any], Any]] = {"production_drop": drops.projection}
 DECIDE_OPTIONS_MAX = 8
@@ -2076,12 +2078,16 @@ class FactorioServer(MCPServer):
             if not isinstance(args["name"], str) or not args["name"]:
                 raise ArgError("bad_args", "name must be a platform's name")
             game_args["name"] = args["name"]
-        for key in ("index", "limit"):
+        for key in ("index", "limit", "start"):
             if _given(args, key):
                 if not _is_int(args[key]) or args[key] < 1:
                     raise ArgError("bad_args", f"{key} must be a positive integer, got "
                                    f"{args[key]!r}")
                 game_args[key] = args[key]
+        if _given(args, "full"):
+            if not isinstance(args["full"], bool):
+                raise ArgError("bad_args", f"full must be true or false, got {args['full']!r}")
+            game_args["full"] = args["full"]
         return self._ok(await self.game.read(protocol.PLATFORMS, game_args))
 
     async def _rocket_silo(self, args: dict) -> dict:
@@ -2342,11 +2348,11 @@ class FactorioServer(MCPServer):
         """The names of the surfaces the force has buildings on (the `surfaces` read), or [] when
         it can't be read or there is one: then the default surface is read."""
         try:
-            rows = (await self.game.surfaces()).get("surfaces") or []
+            names = (await self.game.surfaces({"names": True})).get("names") or []
         except (GameError, RconUnavailable, AttributeError) as e:
             log.debug("surfaces read failed: %s", e)
             return []
-        names = [r["surface"] for r in rows if isinstance(r, dict) and r.get("surface")]
+        names = [n for n in names if isinstance(n, str) and n]
         return names if len(names) > 1 else []
 
     async def _trace_drops(self) -> None:
@@ -2453,6 +2459,8 @@ class FactorioServer(MCPServer):
     async def _overview(self, args: dict) -> dict:
         """area_status with no area (overview.py): the factory's modules, power, research and
         alerts in a few lines."""
+        if args.get("surface") == ALL_SURFACES:
+            return await self._overview_all()
         surface = _surface_arg(args)
         reply = self._ok(await self.game.overview(surface))
         gd, records = None, []
@@ -2472,6 +2480,50 @@ class FactorioServer(MCPServer):
             modules_mod.on_surface(self._module_list(), here))
         return overview.build(reply, gd, regions + overview.plan_boxes(records, here), power,
                               research, self.watch)
+
+    async def _all_surface_rows(self) -> tuple[list[dict], dict]:
+        """Every `surfaces` row, platforms too (at most ALL_SURFACES_PAGES pages), and what was
+        left out ({surfaces_not_read: n})."""
+        rows: list[dict] = []
+        start: int | None = 1
+        for _ in range(ALL_SURFACES_PAGES):
+            reply = self._ok(await self.game.surfaces({"platforms": True, "start": start}))
+            rows += [r for r in reply.get("surfaces") or [] if isinstance(r, dict)]
+            start = reply.get("next_start")
+            if not _is_int(start):
+                return rows, {}
+        total = reply.get("count")
+        return rows, ({"surfaces_not_read": total - len(rows)} if _is_int(total) else {})
+
+    async def _overview_all(self) -> dict:
+        """area_status {surface: "all"}: one line per surface and the worst modules across
+        every surface (overview.build_all); one overview read per surface with buildings."""
+        rows, more = await self._all_surface_rows()
+        gd, records = None, []
+        if self.run_record is not None:
+            with contextlib.suppress(Exception):
+                gd = await self.gamedata()
+            with contextlib.suppress(Exception):
+                store = self._store()
+                records = [store.load(n) for n in store.names()]
+        mods = self._module_list() if self.run_record is not None else []
+        out = []
+        for row in rows:
+            name = row.get("surface")
+            groups: list[dict] = []
+            if row.get("buildings"):
+                with contextlib.suppress(GameError, RconUnavailable):
+                    reply = await self.game.overview({"surface": name})
+                    groups = [g for g in reply.get("groups") or [] if isinstance(g, dict)]
+            boxes = overview.region_boxes(modules_mod.on_surface(mods, name)) + \
+                overview.plan_boxes(records, name)
+            out.append((row, groups, boxes))
+        research = None
+        with contextlib.suppress(GameError, RconUnavailable):
+            research = await self.game.research()
+        result = overview.build_all(out, gd, research, self.watch, more)
+        result["tick"] = self.game.last_tick
+        return result
 
     async def _supply(self, args: dict) -> dict:
         game_args: dict = {}
@@ -2533,6 +2585,10 @@ class FactorioServer(MCPServer):
             if not _is_int(unit) or unit <= 0:
                 raise ArgError("bad_args", f"unit_number must be a positive integer (one of your "
                                f"poles), got {unit!r}")
+        if args.get("surface") == ALL_SURFACES and unit is None:
+            rows, more = await self._all_surface_rows()
+            return {"status": "ok", "surfaces": [overview.power_surface_line(r) for r in rows],
+                    **more, "tick": self.game.last_tick}
         return self._ok(await self.game.power(unit, _surface_arg(args).get("surface")))
 
     async def _pollution(self, args: dict) -> dict:
@@ -2715,7 +2771,18 @@ class FactorioServer(MCPServer):
             protocol.CANCEL_GHOSTS, sel, **self._wait_kwargs()))
 
     async def _surfaces(self, args: dict) -> dict:
-        return self._ok(await self.game.surfaces())
+        game_args: dict[str, Any] = {}
+        if _given(args, "platforms"):
+            if not isinstance(args["platforms"], bool):
+                raise ArgError("bad_args", f"platforms must be true or false, got "
+                               f"{args['platforms']!r}")
+            game_args["platforms"] = args["platforms"]
+        if _given(args, "start"):
+            if not _is_int(args["start"]) or args["start"] < 1:
+                raise ArgError("bad_args", f"start must be a positive integer, got "
+                               f"{args['start']!r}")
+            game_args["start"] = args["start"]
+        return self._ok(await self.game.surfaces(game_args))
 
     async def _network(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -4916,6 +4983,11 @@ Surface = Annotated[str | int | None, Field(
                 "or a platform index (see surfaces). Default: the surface you are on.")]
 
 
+SurfaceAll = Annotated[str | int | None, Field(
+    description="Another surface of yours (remote view): a surface name, platform name or "
+                "index, or \"all\": a line per surface. Default: the surface you are on.")]
+
+
 def _tool_help_declaration(server: FactorioServer) -> Callable:
     async def tool_help(
         name: Annotated[str, Field(description="A tool's name.")],
@@ -6060,7 +6132,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y2: Annotated[float | None, Field(description="Its bottom edge, at most 256 tiles "
                                                       "from y1.")] = None,
         since: Since = None,
-        surface: Surface = None,
+        surface: SurfaceAll = None,
     ) -> str:
         """Your buildings in an area at a glance, as alt-mode shows them; no game time passes.
         With no area: the whole factory in one short read (start here).
@@ -6091,7 +6163,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         unit_number: Annotated[int | None, Field(
             description="One of your poles: only its network. Default: every network.")] = None,
         since: Since = None,
-        surface: Surface = None,
+        surface: SurfaceAll = None,
     ) -> str:
         """Your electric networks, as a pole's electric network window shows them; no game time
         passes. Per network (the most demanding first, at most 10): satisfaction (0..1: the share
@@ -6202,10 +6274,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def platforms(
         name: Annotated[str | None, Field(description="Only the platform with this name.")] = None,
         index: Annotated[int | None, Field(description="Only the platform with this index.")] = None,
-        limit: Annotated[int | None, Field(description="Platforms listed (default and most 10).")] = None,
+        limit: Annotated[int | None, Field(description="Platforms listed (default and most: 20 lines, 10 full).")] = None,
+        start: Annotated[int | None, Field(description="List from this platform on (next_start pages on).")] = None,
+        full: Annotated[bool | None, Field(description="true: full rows, not lines.")] = None,
     ) -> str:
-        """Your space platforms and the space locations you have unlocked (locations). Per platform: index, name, state (waiting_for_starter_pack, starter_pack_on_the_way, on_the_path, waiting_at_station, waiting_for_departure, no_path, no_schedule, paused), paused, location (where it is stopped) or route {connection, from, to, progress 0 to 1}, speed, destination, schedule {current, records [{station, wait, unload}]}, hub {unit_number, items, free_slots, requests [{item, count}], construction_requests}, thrusters {count, fuelled, fuel, oxidizer}, collectors, turrets, damaged_tiles, ghosts {count, tiles, needs, missing (what the hub lacks)}, completed_trips. No game time passes. Game event platform_trouble comes by itself."""
-        args = {"name": name, "index": index, "limit": limit}
+        """Your space platforms and the space locations you have unlocked (locations). Default: one line per platform (state, where, thrusters fuelled, trouble). Full rows by name, index or full: index, name, state (waiting_for_starter_pack, starter_pack_on_the_way, on_the_path, waiting_at_station, waiting_for_departure, no_path, no_schedule, paused), paused, location (where it is stopped) or route {connection, from, to, progress 0 to 1}, speed, destination, schedule {current, records [{station, wait, unload}]}, hub {unit_number, items, free_slots, requests [{item, count}], construction_requests}, thrusters {count, fuelled, fuel, oxidizer}, collectors, turrets, damaged_tiles, ghosts {count, tiles, needs, missing (what the hub lacks)}, completed_trips. No game time passes. Game event platform_trouble comes by itself."""
+        args = {"name": name, "index": index, "limit": limit, "start": start, "full": full}
         return dumps(await server.dispatch("platforms", {k: v for k, v in args.items()
                                                          if v is not None}))
 
@@ -6388,14 +6462,22 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("can_place", {k: v for k, v in args.items()
                                                          if v is not None}))
 
-    async def surfaces() -> str:
+    async def surfaces(
+        platforms: Annotated[bool | None, Field(
+            description="true: a row per platform too (default: one count by state).")] = None,
+        start: Annotated[int | None, Field(
+            description="List from this row on: 20 per page (next_start pages on).")] = None,
+    ) -> str:
         """Every surface your force has buildings on, as a map of your holdings; no game time
         passes. surfaces: [{surface (name), index, character (true on the one you are on),
         buildings (count), power {networks, poles, worst_satisfaction}, labs {count, working},
-        alerts (the game's outstanding alerts there), platform? {index, name, location, state}}].
+        alerts (the game's outstanding alerts there), platform? {index, name, location, state}}];
+        platforms {count, states} (the platforms, but yours, unless platforms: true).
         Pass a name or platform index as `surface` to a read to look at that surface in remote
         view; alerts of any surface carry its name as `surface`."""
-        return dumps(await server.dispatch("surfaces", {}))
+        args = {"platforms": platforms, "start": start}
+        return dumps(await server.dispatch("surfaces", {k: v for k, v in args.items()
+                                                        if v is not None}))
 
     async def network(
         x: Annotated[float | None, Field(description="With y: only the networks reaching this "

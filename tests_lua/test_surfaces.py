@@ -79,7 +79,7 @@ def test_surfaces_lists_both_with_the_character_marked(rt):
     start(rt)
     gun(rt, 9001, 40, 10, ammo=0)
     other_surface(rt, platform={"index": 3, "name": "Alpha"})
-    r = surfaces(rt)
+    r = surfaces(rt, platforms=True)
     rows = {x["surface"]: x for x in r["surfaces"]}
     assert set(rows) == {"nauvis", "aquilo"} and r["count"] == 2
     assert rows["nauvis"]["character"] is True and "character" not in rows["aquilo"]
@@ -138,3 +138,38 @@ def test_machines_down_on_a_second_surface_names_it_and_debounces_per_surface(rt
     ev = down(rt, 4)
     assert sorted(e["surface"] for e in ev) == ["aquilo", "nauvis"]
     assert all(e["count"] == 3 for e in ev)
+
+
+def platform_surfaces(rt, n, first_index=10):
+    plats = []
+    for i in range(n):
+        s = rt.world.new_surface(f"platform-{i}", first_index + i)
+        rt.game.surfaces[f"platform-{i}"] = s
+        plats.append(rt.lua.eval(
+            "function(s) return {index = %d, name = 'P%d', surface = s, valid = true,"
+            " state = 0} end" % (i + 1, i))(s))
+    rt.world.force.platforms = rt.lua.table_from(plats)
+
+
+def test_surfaces_groups_the_platforms_unless_asked(rt):
+    start(rt)
+    gun(rt, 9001, 40, 10, ammo=0)
+    platform_surfaces(rt, 3)
+    r = surfaces(rt)
+    assert [x["surface"] for x in r["surfaces"]] == ["nauvis"] and r["count"] == 4
+    assert r["platforms"]["count"] == 3 and sum(r["platforms"]["states"].values()) == 3
+    r = surfaces(rt, platforms=True)
+    assert len(r["surfaces"]) == 4 and "platforms" not in r
+    r = surfaces(rt, names=True)
+    assert r["names"] == ["nauvis", "platform-0", "platform-1", "platform-2"]
+    assert surfaces(rt, names=1)["ok"] is False and surfaces(rt, start=0)["ok"] is False
+
+
+def test_surfaces_pages_above_twenty(rt):
+    start(rt)
+    gun(rt, 9001, 40, 10, ammo=0)
+    platform_surfaces(rt, 24)
+    r = surfaces(rt, platforms=True)
+    assert len(r["surfaces"]) == 20 and r["next_start"] == 21 and r["count"] == 25
+    r = surfaces(rt, platforms=True, start=21)
+    assert len(r["surfaces"]) == 5 and "next_start" not in r

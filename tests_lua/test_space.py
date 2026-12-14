@@ -247,7 +247,7 @@ def test_platforms_read_lists_state_route_hub_thrusters_ghosts(sp):
     p.get_schedule().add_record(to_lua(sp.lua, {"station": "vulcanus", "wait_conditions": {}}))
     sp.fake.ghost(p, "entity-ghost", "wooden-chest", 2)
     q = mk(sp, "platform", "Beta", "waiting_for_starter_pack")
-    r = py(sp, sp.invoke("ap_platforms", {}))
+    r = py(sp, sp.invoke("ap_platforms", {"full": True}))
     assert r["count"] == 2 and "vulcanus" in r["locations"] and "gleba" not in r["locations"]
     a = r["platforms"][0]
     assert a["name"] == "Alpha" and a["state"] == "on_the_path" and a["speed"] == 2.8
@@ -261,6 +261,26 @@ def test_platforms_read_lists_state_route_hub_thrusters_ghosts(sp):
     one = py(sp, sp.invoke("ap_platforms", {"name": "Beta"}))
     assert [x["name"] for x in one["platforms"]] == ["Beta"]
     assert sp.invoke("ap_platforms", {"limit": 0})["ok"] is False
+    assert sp.invoke("ap_platforms", {"start": 0})["ok"] is False
+    assert sp.invoke("ap_platforms", {"full": 1})["ok"] is False
+    lines = py(sp, sp.invoke("ap_platforms", {}))["platforms"]
+    assert lines == [
+        "#1 Alpha: on_the_path nauvis->vulcanus 25%; thrusters 1/2 fuelled; "
+        "trouble: ghosts 1 (hub lacks wooden-chest x2)",
+        "#2 Beta: waiting_for_starter_pack"], lines
+
+
+def test_platforms_read_pages_short_lines(sp):
+    for i in range(25):
+        mk(sp, "platform", f"P{i:02}", "waiting_for_starter_pack")
+    r = py(sp, sp.invoke("ap_platforms", {}))
+    assert r["count"] == 25 and len(r["platforms"]) == 20 and r["next_start"] == 21
+    r = py(sp, sp.invoke("ap_platforms", {"start": 21}))
+    assert len(r["platforms"]) == 5 and "next_start" not in r
+    assert r["platforms"][0].startswith("#21 P20: ")
+    r = py(sp, sp.invoke("ap_platforms", {"full": True, "start": 11}))
+    assert len(r["platforms"]) == 10 and r["platforms"][0]["name"] == "P10"
+    assert r["next_start"] == 21
 
 
 def test_landing_pad_read(sp):

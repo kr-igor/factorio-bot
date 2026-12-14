@@ -9,7 +9,10 @@
 --     transitional_requests, transitional_target? (platform name), cargo = {item = n},
 --     cargo_slots (0 until the rocket stands), entity_status?}.
 -- space.platforms(force, args) -> {platforms = [...], count, locations (the space locations the
---   force has unlocked)}; args {name?} or {index?} one platform, {limit?}.
+--   force has unlocked), next_start? (the next page's start)}. With {name?} or {index?} (one
+--   platform) or {full = true}: full rows (at most MAX_LISTED from `start`, {limit?}); else one
+--   short line per platform (space.platform_line: state, where, thrusters fuelled, trouble),
+--   at most LINES from `start` (1-based), {limit?}.
 --   platform = {index, name, state (space_platform_state: starter_pack_requested,
 --     waiting_for_starter_pack, starter_pack_on_the_way, on_the_path, waiting_at_station,
 --     waiting_for_departure, no_path, no_schedule, paused), paused, location? (where it is
@@ -49,6 +52,7 @@ space.REMIND_TICKS = 18000
 space.PLATFORMS_PER_TICK = 2
 space.SILOS_PER_TICK = 4
 space.MAX_LISTED = 10
+space.LINES = 20  -- platforms per page of the short read
 space.MAX_RECORDS = 40
 space.MAX_ITEMS = 60
 
@@ -294,16 +298,63 @@ function space.find_platform(force, which)
   return nil
 end
 
+-- One platform as one short line: "#index name: state (paused) at/route; thrusters f/n fuelled;
+-- trouble: ..." (the trouble the platform_trouble alert checks, read now, without its timers).
+function space.platform_line(p)
+  local row = space.platform_row(p)
+  local parts = {"#" .. tostring(row.index) .. " " .. tostring(row.name) .. ": " ..
+                 tostring(row.state) .. (row.paused and " (paused)" or "")}
+  if row.location then
+    parts[1] = parts[1] .. " at " .. row.location
+  elseif row.route then
+    parts[1] = parts[1] .. " " .. tostring(row.route.from) .. "->" .. tostring(row.route.to) ..
+               " " .. math.floor((row.route.progress or 0) * 100 + 0.5) .. "%"
+  end
+  local th = row.thrusters
+  if th and th.count > 0 then
+    parts[#parts + 1] = "thrusters " .. th.fuelled .. "/" .. th.count .. " fuelled"
+  end
+  local trouble = {}
+  local has_sched = #row.schedule.records > 0
+  if row.damaged_tiles > 0 then trouble[#trouble + 1] = "hull_damaged " .. row.damaged_tiles end
+  if th and has_sched and not row.paused and th.count > 0 and th.fuelled == 0
+     and row.state ~= "waiting_at_station" then
+    trouble[#trouble + 1] = "out_of_fuel"
+  end
+  if th and has_sched and th.count == 0 and row.state == "on_the_path" then
+    trouble[#trouble + 1] = "no_thrusters"
+  end
+  if row.state == "no_path" then trouble[#trouble + 1] = "no_path" end
+  local g = row.ghosts
+  if g and g.count > 0 then
+    local miss = {}
+    for item, n in pairs(g.missing or {}) do miss[#miss + 1] = item .. " x" .. n end
+    table.sort(miss)
+    trouble[#trouble + 1] = "ghosts " .. g.count ..
+      (#miss > 0 and (" (hub lacks " .. table.concat(miss, ", ") .. ")") or "")
+  end
+  if row.hub and row.hub.free_slots == 0 then trouble[#trouble + 1] = "hub_full" end
+  if #trouble > 0 then parts[#parts + 1] = "trouble: " .. table.concat(trouble, ", ") end
+  return table.concat(parts, "; ")
+end
+
 function space.platforms(force, args)
   args = args or {}
   local all = platform_list(force)
-  local rows = {}
-  local limit = math.min(args.limit or space.MAX_LISTED, space.MAX_LISTED)
+  local picked = {}
   for _, p in ipairs(all) do
     local keep = true
     if args.name ~= nil and p.name ~= args.name then keep = false end
     if args.index ~= nil and p.index ~= args.index then keep = false end
-    if keep and #rows < limit then rows[#rows + 1] = space.platform_row(p) end
+    if keep then picked[#picked + 1] = p end
+  end
+  local full = args.name ~= nil or args.index ~= nil or args.full == true
+  local top = full and space.MAX_LISTED or space.LINES
+  local page = math.min(args.limit or top, top)
+  local start = args.start or 1
+  local rows = {}
+  for i = start, math.min(#picked, start + page - 1) do
+    rows[#rows + 1] = full and space.platform_row(picked[i]) or space.platform_line(picked[i])
   end
   local unlocked = {}
   for name in pairs(try(function() return prototypes.space_location end) or {}) do
@@ -312,7 +363,9 @@ function space.platforms(force, args)
     end
   end
   table.sort(unlocked)
-  return {platforms = rows, count = #all, locations = unlocked}
+  local out = {platforms = rows, count = #all, locations = unlocked}
+  if start + page - 1 < #picked then out.next_start = start + page end
+  return out
 end
 
 ---------------------------------------------------------------------------- pads

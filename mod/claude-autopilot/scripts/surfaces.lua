@@ -10,11 +10,18 @@
 --   surfaces.lookup(force, ref, character)  the surface named by `ref` (a surface name, a platform
 --                                    name, or a number: a platform index) -> surface, or nil, why;
 --                                    ref nil: the character's surface
---   surfaces.read(force, character, player)  the `surfaces` read: one row per surface
+--   surfaces.read(force, character, player, args)  the `surfaces` read: one row per surface,
+--                                    at most PAGE from args.start (next_start: the next page);
+--                                    the platforms other than the character's one line
+--                                    {count, states = {state = n}} unless args.platforms;
+--                                    args.names: only {names = [every surface's name]}
 
 local surfaces = {}
+-- (at load: the game refuses require at run time, so a lazy one there reads as nil)
+local space = require("scripts.space")
 
 surfaces.CACHE_TICKS = 300
+surfaces.PAGE = 20
 
 local function try(fn)
   local ok, v = pcall(fn)
@@ -146,16 +153,20 @@ local function alerts_count(player, surface)
   return n
 end
 
-function surfaces.read(force, character, player)
+function surfaces.read(force, character, player, args)
+  args = args or {}
   local rows = surfaces.presence(force)
+  if args.names then
+    local names = {}
+    for _, r in ipairs(rows) do names[#names + 1] = r.name end
+    return {names = names, count = #names, tick = game.tick}
+  end
   local mine = character ~= nil and character.valid ~= false and character.surface or nil
-  local seen_mine = false
   local out = {}
   local function row_of(r)
     local s = r.surface
     local row = {surface = r.name, index = try(function() return s.index end),
                  character = (mine ~= nil and mine == s) or nil}
-    if row.character then seen_mine = true end
     row.buildings = try(function()   -- (the force's characters are not buildings)
       return s.count_entities_filtered{force = force} -
              s.count_entities_filtered{force = force, type = "character"}
@@ -174,16 +185,34 @@ function surfaces.read(force, character, player)
       local p = r.platform
       local loc = try(function() return p.space_location end)
       row.platform = {index = p.index, name = p.name, location = loc and loc.name or nil,
-                      state = try(function() return require("scripts.space").state_name(p.state) end)}
+                      state = try(function() return space.state_name(p.state) end)}
     end
     return row
   end
-  for _, r in ipairs(rows) do out[#out + 1] = row_of(r) end
+  local listed, grouped, seen_mine = {}, nil, false
+  for _, r in ipairs(rows) do
+    if mine ~= nil and mine == r.surface then seen_mine = true end
+    if r.platform and not args.platforms and not (mine ~= nil and mine == r.surface) then
+      grouped = grouped or {count = 0, states = {}}
+      grouped.count = grouped.count + 1
+      local st = try(function() return space.state_name(r.platform.state) end)
+                 or "unknown"
+      grouped.states[st] = (grouped.states[st] or 0) + 1
+    else
+      listed[#listed + 1] = r
+    end
+  end
   if mine ~= nil and not seen_mine then
     -- the character's own surface counts even with no building of the force yet
-    out[#out + 1] = row_of({surface = mine, name = mine.name})
+    listed[#listed + 1] = {surface = mine, name = mine.name}
   end
-  return {surfaces = out, count = #out, tick = game.tick}
+  local start = args.start or 1
+  for i = start, math.min(#listed, start + surfaces.PAGE - 1) do out[#out + 1] = row_of(listed[i]) end
+  local result = {surfaces = out, count = #listed + (grouped and grouped.count or 0),
+                  tick = game.tick}
+  if grouped then result.platforms = grouped end
+  if start + surfaces.PAGE - 1 < #listed then result.next_start = start + surfaces.PAGE end
+  return result
 end
 
 return surfaces
