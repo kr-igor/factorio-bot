@@ -4329,7 +4329,7 @@ class FactorioServer(MCPServer):
     def _report_lesson(self, text: str, who: str, quote: str) -> None:
         """A `Lesson:` line of a delegated session's report, saved as a lesson (mistakes.py)."""
         try:
-            entry = lessons.append(self.run_record.adjustments_path, text[:lessons.TEXT_MAX],
+            entry = lessons.append(self.run_record.adjustments_path, lessons.shorten(text),
                                    {"tool": who, "result_quote": quote[:lessons.QUOTE_MAX] or "-"},
                                    source="claude")
         except lessons.LessonError:
@@ -6198,10 +6198,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             "decide", {"options": options, "chosen": chosen, "why": why}))
 
     async def lesson(
-        text: Annotated[str, Field(description="The fact, at most 300 characters.")],
+        text: Annotated[str, Field(description="The fact: one short sentence, at most 160 characters.")],
         evidence: Annotated[dict, Field(
             description="{tool, tick?, result_quote}: the tool whose result showed it, the game "
-                        "tick, and a short quote of the result (at most 300 characters).")]) -> str:
+                        "tick, and a short quote of the result.")]) -> str:
         """Record a lesson in this game's adjustments (kept per game, read back to you at every
         session start): a fact about how the game or the tools behave, found in play with
         evidence (e.g. "standing on a belt moves the character"). Never a conclusion about a map,

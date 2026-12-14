@@ -19,7 +19,8 @@ import subprocess
 from datetime import date
 from pathlib import Path
 
-TEXT_MAX = 300
+TEXT_MAX = 160          # a lesson of yours: one short sentence
+PLAYER_TEXT_MAX = 300   # what the player types in the window
 QUOTE_MAX = 300
 MAX_LESSONS = 200
 MAX_BYTES = 32 * 1024
@@ -82,7 +83,7 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
     text = " ".join(text.split())
     if len(text) > TEXT_MAX:
         raise LessonError("bad_args", f"text is at most {TEXT_MAX} characters, got {len(text)}: "
-                          "shorten it to the one fact")
+                          "shorten it to one short sentence: the fact only")
     if not isinstance(evidence, dict):
         raise LessonError("bad_args", "evidence must be {tool, tick?, result_quote}")
     tool, quote, tick = evidence.get("tool"), evidence.get("result_quote"), evidence.get("tick")
@@ -129,8 +130,9 @@ def append_player(path: Path, kind, text, tick=None) -> dict:
     if not isinstance(text, str) or not text.strip():
         raise LessonError("bad_args", "text must be a non-blank string")
     text = " ".join(text.split())
-    if len(text) > TEXT_MAX:
-        raise LessonError("bad_args", f"text is at most {TEXT_MAX} characters, got {len(text)}")
+    if len(text) > PLAYER_TEXT_MAX:
+        raise LessonError("bad_args", f"text is at most {PLAYER_TEXT_MAX} characters, "
+                          f"got {len(text)}")
     ev: dict = {"tool": "window"}
     if isinstance(tick, int) and not isinstance(tick, bool):
         ev["tick"] = tick
@@ -140,12 +142,20 @@ def append_player(path: Path, kind, text, tick=None) -> dict:
 
 
 def _entry_line(e: dict) -> str:
-    ev = e.get("evidence") or {}
-    tick = f", tick {ev['tick']}" if ev.get("tick") is not None else ""
-    head = f"- {e.get('date', '')} ({e.get('source', '?')}, {e.get('kind', 'lesson')}): {e['text']}"
-    if e.get("source") == "player":
-        return head + f" (typed in the window{tick.replace(', ', ', at ', 1)})"
-    return head + f" (evidence: {ev.get('tool', '?')}{tick}: \"{ev.get('result_quote', '')}\")"
+    """A lesson as the prompt shows it: the fact alone (date and evidence stay in the file)."""
+    return f"- {e['text']}" + (" (player)" if e.get("source") == "player" else "")
+
+
+def shorten(text: str, limit: int = TEXT_MAX) -> str:
+    """`text` cut to `limit` characters at its first sentence end or last word that fits."""
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    dot = head.rfind(". ")
+    if dot >= 20:  # a real first sentence, not an abbreviation
+        return head[:dot + 1]
+    return head[:head.rfind(" ")].rstrip(",;:") if " " in head else head
 
 
 def _newest(lines: list[str]) -> list[str]:
@@ -170,13 +180,12 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None)
     rules = _newest([_entry_line(e) for e in mine
                      if e.get("source") == "player" and e.get("kind") == "rule"])
     if rules:
-        out += ("\n\nRules from the player for this game (typed in the game's window; they carry "
-                "the same weight as the player's rules in your system prompt; follow them):\n"
+        out += ("\n\nRules from the player for this game (as binding as your system prompt's):\n"
                 + "\n".join(rules))
     adj = _newest([_entry_line(e) for e in mine
                    if not (e.get("source") == "player" and e.get("kind") == "rule")])
     if adj:
-        out += ("\n\nThis game's adjustments (rules and lessons for this game, from the player "
-                "and from you, with evidence; re-check if a result contradicts one):\n"
+        out += ("\n\nThis game's lessons (from the player and from you; re-check if a result "
+                "contradicts one):\n"
                 + "\n".join(adj))
     return out

@@ -43,13 +43,13 @@ def test_prompt_shows_the_players_rules_first_and_labelled(tmp_path):
     lessons.append_player(p, "rule", "no coal for power", 6)
     text = lessons.prompt_section(None, p)
     rules_at = text.index("Rules from the player for this game")
-    adj_at = text.index("This game's adjustments")
+    adj_at = text.index("This game's lessons")
     assert rules_at < adj_at
     head, tail = text[rules_at:adj_at], text[adj_at:]
-    assert "same weight as the player's rules in your system prompt" in head
+    assert "as binding as your system prompt's" in head
     assert "no coal for power" in head and "the lake is south" not in head
     assert "the lake is south" in tail and "belts carry the character" in tail
-    assert "no coal for power" not in tail
+    assert "no coal for power" not in tail and "- the lake is south (player)" in tail
     # no player rule: no such section
     q = tmp_path / "other.jsonl"
     lessons.append_player(q, "lesson", "a fact", 1)

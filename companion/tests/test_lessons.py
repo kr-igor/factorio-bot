@@ -28,7 +28,7 @@ async def test_refusals(tools, run):
     dup = await call(tools, text="  standing ON a belt  moves the\ncharacter ")
     assert dup["status"] == "error" and dup["reason"] == "duplicate_lesson"
     assert (await call(tools, text="   "))["status"] == "error"
-    assert (await call(tools, text="x" * 301))["status"] == "error"
+    assert (await call(tools, text="x" * 161))["status"] == "error"
     assert (await call(tools, text="b", ev={**EV, "result_quote": "q" * 301}))["status"] == "error"
     assert (await call(tools, text="c", ev={"tool": "x"}))["status"] == "error"
     assert len(lessons.entries(run.adjustments_path)) == 1
@@ -88,7 +88,15 @@ def test_prompts_carry_rules_and_adjustments_trimmed(tmp_path):
         p = _argv_prompt(s, adj, resume)
         assert "Rules and lessons for every game" in p
         assert "rule number 119" in p and "rule number 000" not in p
-        assert "This game's adjustments" in p and "(claude, lesson): belts carry" in p
+        assert "This game's lessons" in p and "\n- belts carry" in p and "evidence" not in p
         assert len(p.split("Rules and lessons for every game")[1].split(
-            "This game's adjustments")[0].encode()) < lessons.PROMPT_MAX_BYTES + 200
+            "This game's lessons")[0].encode()) < lessons.PROMPT_MAX_BYTES + 200
     assert ("You were interrupted" in _argv_prompt(s, adj, True))
+
+
+def test_shorten_keeps_the_first_sentence_or_whole_words():
+    assert lessons.shorten("short.") == "short."
+    long = "Inserters face their pickup side. " + "Check drop_position after placing it " * 6
+    assert lessons.shorten(long) == "Inserters face their pickup side."
+    cut = lessons.shorten("word " * 60)
+    assert len(cut) <= lessons.TEXT_MAX and cut.endswith("word")
