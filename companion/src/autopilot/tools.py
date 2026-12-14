@@ -1014,6 +1014,14 @@ class FactorioServer(MCPServer):
         repeated = self._repeats.note(name, result)
         if repeated:
             result["repeated"] = repeated
+        if result.get("status") in ("error", "blocked") and self.run_record is not None:
+            with contextlib.suppress(Exception):  # this game's lessons for the failed tool
+                if not hasattr(self, "_lessons_shown"):
+                    self._lessons_shown = set()
+                found = lessons.for_tool(self.run_record.adjustments_path, name,
+                                         self._lessons_shown)
+                if found:
+                    result["lessons"] = found
         if self.role == "planner":
             self._retro_calls = getattr(self, "_retro_calls", 0) + 1
             if self._retro_calls % mistakes.RETRO_EVERY == 0:
@@ -6206,7 +6214,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         session start): a fact about how the game or the tools behave, found in play with
         evidence (e.g. "standing on a belt moves the character"). Never a conclusion about a map,
         its resources or an objective: those go stale (state of this game goes in the notebook).
-        No game time. An exact duplicate is refused; at most 200 entries."""
+        No game time. An exact duplicate is refused."""
         return dumps(await server.dispatch("lesson", {"text": text, "evidence": evidence}))
 
     async def wiki_search(query: Annotated[str, Field(

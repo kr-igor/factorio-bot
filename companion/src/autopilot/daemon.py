@@ -751,7 +751,7 @@ class Daemon:
                                         resume_session, resume_text,
                                         lessons.prompt_section(
                                             s.lessons_file or lessons.repo_file(),
-                                            run.adjustments_path)
+                                            run.adjustments_path, "planner")
                                         + mistakes.prompt_section(run.timeline.path),
                                         first_text=first_text)
             a.claude = await launcher.ClaudeProcess.start(
@@ -841,7 +841,7 @@ class Daemon:
             argv = launcher.claude_argv(
                 es, config_path, prompt_path, run.objective, None, None,
                 lessons.prompt_section(es.lessons_file or lessons.repo_file(),
-                                       run.adjustments_path)
+                                       run.adjustments_path, d.area or "executor")
                 + mistakes.prompt_section(run.timeline.path), first_text=brief)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent

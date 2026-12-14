@@ -11,10 +11,17 @@
    One JSON line per entry {date, source, kind, text, evidence}. `source` is "claude" (the
    `lesson` tool writes kind "lesson") or "player" (what the player types into the game's window: evidence {tool: "window", tick};
    kind "rule" or "lesson"; daemon._player_notes writes them). Per game; never committed.
+
+Topics: a lesson's topics come from its words (TOPICS) and the tools it names, worked out when it
+is read, so older lessons get them too. A session's prompt carries the lessons of its topics
+(the specialist's area, the executor's hands, the planner's design) and the ones with no topic;
+a failed tool call carries the lessons that name the tool or its topic (for_tool), each once a
+session. So a game keeps many lessons while a session reads only the ones it can use.
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -22,9 +29,50 @@ from pathlib import Path
 TEXT_MAX = 160          # a lesson of yours: one short sentence
 PLAYER_TEXT_MAX = 300   # what the player types in the window
 QUOTE_MAX = 300
-MAX_LESSONS = 200
-MAX_BYTES = 32 * 1024
-PROMPT_MAX_BYTES = 8 * 1024
+MAX_LESSONS = 2000
+MAX_BYTES = 512 * 1024
+PROMPT_MAX_BYTES = 8 * 1024   # per session, after the topic filter
+FOR_TOOL_MAX = 2              # lessons a failed tool call carries
+
+# topic: word stems that put a lesson in it (lower case, matched at a word start)
+TOPICS: dict[str, tuple[str, ...]] = {
+    "belts": ("belt", "splitter", "lane", "underground-belt", "side-load", "sideload"),
+    "inserters": ("inserter", "pickup", "drop_position", "drop position", "hand size"),
+    "fluids": ("pipe", "pump", "fluid", "water", "steam", "oil", "refiner", "crack",
+               "petroleum", "storage-tank", "chemical-plant"),
+    "power": ("power", "electric", "pole", "substation", "boiler", "steam-engine", "solar",
+              "accumulator", "fuel", "coal for", "satisfaction"),
+    "trains": ("train", "rail", "locomotive", "wagon", "signal", "station", "stop"),
+    "combat": ("turret", "ammo", "biter", "spitter", "enemy", "attack", "defen", "wall",
+               "military", "nest", "spawner", "armor", "shield"),
+    "research": ("research", "lab", "technolog", "science"),
+    "production": ("assembl", "furnace", "recipe", "smelt", "module", "beacon", "drill",
+                   "ore", "plate", "circuit", "plastic", "ratio"),
+    "building": ("build_plan", "place", "ghost", "blueprint", "plan_check", "can_place",
+                 "direction", "rotate", "collides", "obstacle", "upgrade", "deconstruct"),
+    "character": ("walk", "reach", "craft", "inventory", "character", "mine ", "mining",
+                  "hand", "pick up", "pickup_many"),
+    "logistics": ("chest", "robot", "roboport", "logistic", "buffer", "requester"),
+}
+# the topics each session reads (all others come with a failed call of their tools)
+SESSION_TOPICS: dict[str, frozenset[str]] = {
+    "planner": frozenset({"production", "research", "trains", "logistics", "power", "combat"}),
+    "executor": frozenset({"building", "character", "belts", "inserters", "fluids"}),
+    "power": frozenset({"power", "fluids", "building", "character"}),
+    "research": frozenset({"research", "inserters", "belts", "building", "character"}),
+    "supply": frozenset({"belts", "inserters", "fluids", "production", "building", "character",
+                         "logistics"}),
+    "defence": frozenset({"combat", "building", "character"}),
+}
+# tools whose failures belong to a topic beyond the lessons that name them
+TOOL_TOPICS: dict[str, str] = {
+    "belt_line": "belts", "belt_clear": "belts", "route": "belts", "place_line": "belts",
+    "pipe_route": "fluids", "fluid_status": "fluids", "rail_route": "trains",
+    "set_schedule": "trains", "set_train_stop": "trains", "walk_to": "character",
+    "craft": "character", "mine": "character", "mine_area": "character", "build_plan": "building",
+    "place": "building", "can_place": "building", "plan_check": "building",
+    "upgrade": "building", "research": "research", "power_status": "power",
+}
 
 
 class LessonError(Exception):
@@ -146,6 +194,41 @@ def _entry_line(e: dict) -> str:
     return f"- {e['text']}" + (" (player)" if e.get("source") == "player" else "")
 
 
+def _stem_re(stems) -> re.Pattern:
+    return re.compile(r"(?<![a-z0-9_])(?:" + "|".join(re.escape(x) for x in stems) + ")")
+
+
+_TOPIC_RES = {t: _stem_re(stems) for t, stems in TOPICS.items()}
+
+
+def topics_of(text: str) -> frozenset[str]:
+    """The topics a lesson's words put it in; empty: a general lesson, for every session."""
+    low = text.lower()
+    return frozenset(t for t, rx in _TOPIC_RES.items() if rx.search(low))
+
+
+def names_tool(text: str, tool: str) -> bool:
+    return re.search(r"(?<![a-z0-9_])" + re.escape(tool) + r"(?![a-z0-9_])", text.lower()) \
+        is not None
+
+
+def for_tool(adjustments_path: Path | None, tool: str, skip: set[str] | None = None,
+             limit: int = FOR_TOOL_MAX) -> list[str]:
+    """This game's lessons for a failed `tool` call, newest first: the ones naming the tool,
+    then the ones of its topic (TOOL_TOPICS); none in `skip` (texts already shown; the shown
+    ones are added to it)."""
+    skip = skip if skip is not None else set()
+    mine = [e["text"] for e in reversed(entries(adjustments_path))
+            if not (e.get("source") == "player" and e.get("kind") == "rule")]
+    topic = TOOL_TOPICS.get(tool)
+    picked = [t for t in mine if names_tool(t, tool)]
+    if topic:
+        picked += [t for t in mine if topic in topics_of(t) and t not in picked]
+    out = [t for t in picked if t not in skip][:limit]
+    skip.update(out)
+    return out
+
+
 def shorten(text: str, limit: int = TEXT_MAX) -> str:
     """`text` cut to `limit` characters at its first sentence end or last word that fits."""
     text = " ".join(str(text).split())
@@ -168,9 +251,12 @@ def _newest(lines: list[str]) -> list[str]:
     return kept[::-1]
 
 
-def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None) -> str:
+def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
+                   session: str | None = None) -> str:
     """The rules and this game's adjustments for a session's first or resume prompt: each newest
-    kept within PROMPT_MAX_BYTES; nothing for an empty one."""
+    kept within PROMPT_MAX_BYTES; nothing for an empty one. `session` (planner, executor or an
+    area): only this game's lessons of its topics (SESSION_TOPICS) and the general ones; the
+    player's rules always."""
     out = ""
     rules = _newest(repo_items(repo_path))
     if rules:
@@ -182,10 +268,21 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None)
     if rules:
         out += ("\n\nRules from the player for this game (as binding as your system prompt's):\n"
                 + "\n".join(rules))
-    adj = _newest([_entry_line(e) for e in mine
-                   if not (e.get("source") == "player" and e.get("kind") == "rule")])
+    wanted = SESSION_TOPICS.get(session) if session else None
+    lessons_, other = [], 0
+    for e in mine:
+        if e.get("source") == "player" and e.get("kind") == "rule":
+            continue
+        topics = topics_of(e["text"])
+        if wanted is None or e.get("source") == "player" or not topics or topics & wanted:
+            lessons_.append(_entry_line(e))
+        else:
+            other += 1
+    adj = _newest(lessons_)
     if adj:
         out += ("\n\nThis game's lessons (from the player and from you; re-check if a result "
-                "contradicts one):\n"
-                + "\n".join(adj))
+                "contradicts one):\n" + "\n".join(adj))
+    if other:
+        out += (f"\n({other} more lessons on other topics come with a failed call of the tool "
+                "they concern.)")
     return out

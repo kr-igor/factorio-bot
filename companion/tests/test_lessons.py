@@ -100,3 +100,32 @@ def test_shorten_keeps_the_first_sentence_or_whole_words():
     assert lessons.shorten(long) == "Inserters face their pickup side."
     cut = lessons.shorten("word " * 60)
     assert len(cut) <= lessons.TEXT_MAX and cut.endswith("word")
+
+
+def test_topics_and_session_filter(tmp_path):
+    p = tmp_path / "adjustments.jsonl"
+    ev = {"tool": "t", "result_quote": "q"}
+    lessons.append(p, "A splitter keeps both lanes.", ev)
+    lessons.append(p, "Gun turrets need ammo from a belt.", ev)
+    lessons.append(p, "Check the result before going on.", ev)
+    assert lessons.topics_of("A splitter keeps both lanes.") == {"belts"}
+    assert lessons.topics_of("Check the result before going on.") == frozenset()
+    defence = lessons.prompt_section(None, p, "defence")
+    assert "turrets" in defence and "Check the result" in defence and "splitter" not in defence
+    assert "1 more lessons on other topics" in defence
+    full = lessons.prompt_section(None, p)
+    assert "splitter" in full and "turrets" in full and "more lessons" not in full
+    lessons.append_player(p, "lesson", "the turret wall is north", 3)
+    assert "turret wall" in lessons.prompt_section(None, p, "executor")  # the player's: always
+
+
+def test_for_tool_names_the_tool_then_its_topic_once(tmp_path):
+    p = tmp_path / "adjustments.jsonl"
+    ev = {"tool": "t", "result_quote": "q"}
+    lessons.append(p, "build_plan refuses lines over 200 belts.", ev)
+    lessons.append(p, "A splitter keeps both lanes.", ev)
+    lessons.append(p, "rebuild_plan_x is something else.", ev)
+    shown: set = set()
+    assert lessons.for_tool(p, "build_plan", shown) == ["build_plan refuses lines over 200 belts."]
+    assert lessons.for_tool(p, "build_plan", shown) == []
+    assert lessons.for_tool(p, "belt_line", shown) == ["A splitter keeps both lanes."]

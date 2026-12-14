@@ -1985,6 +1985,16 @@ async def test_a_repeated_failure_is_said_in_the_result(tools, fake_game):
     assert r["reason"] == "bad_args" and r["repeated"].startswith("3rd time")
 
 
+async def test_a_failed_call_carries_this_games_lessons_for_the_tool(tools, fake_game):
+    from autopilot import lessons
+    lessons.append(tools.server.run_record.adjustments_path, "scan types are entity types or names.",
+                   {"tool": "scan", "result_quote": "q"})
+    r = await tools.call("scan", {"radius": 5, "types": ["a b"]})
+    assert r["lessons"] == ["scan types are entity types or names."]
+    r = await tools.call("scan", {"radius": 5, "types": ["a b"]})
+    assert "lessons" not in r  # once a session
+
+
 async def test_the_planner_gets_a_retrospective_every_150_calls(tools, fake_game, monkeypatch):
     from autopilot import mistakes
     monkeypatch.setattr(mistakes, "RETRO_EVERY", 3)
