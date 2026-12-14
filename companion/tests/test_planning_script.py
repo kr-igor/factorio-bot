@@ -476,6 +476,7 @@ def test_store_round_trip(tmp_path):
     assert rec == {"name": "col-a", "code": CODE, "params_schema": SCHEMA, "doc": "a note",
                    "code_sha256": script.sha256_text(CODE), "saved_tick": 120,
                    "runner_version": script.runner_version(), "version": 1, "placed": [],
+                   "surface": "nauvis",
                    "runs": []}
     assert s.load("col-a") == rec and s.exists("col-a") and not s.exists("col-b")
     assert s.names() == ["col-a"]

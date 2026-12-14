@@ -5217,10 +5217,10 @@ def _fit(result: dict) -> dict:
 
 # ------------------------------------------------------------------ what Claude sees
 
-ListStart = Annotated[int | None, Field(description="Rows from this one on (1-based).")]
-ListPrefix = Annotated[str | None, Field(description="Only names starting with this.")]
-ListNear = Annotated[dict[str, float] | None, Field(description="Only near {x, y, r}.")]
-ListSurface = Annotated[str | None, Field(description="Only on this surface.")]
+ListStart = Annotated[int | None, Field(description="First row (1-based).")]
+ListPrefix = Annotated[str | None, Field(description="Name prefix.")]
+ListNear = Annotated[dict[str, float] | None, Field(description="{x, y, r}.")]
+ListSurface = Annotated[str | None, Field(description="Surface name.")]
 Why = Annotated[str, Field(description="Why you take this action, in a short sentence. "
                                        "Required, not blank.")]
 Coord = Annotated[float, Field(description="Map coordinate in tiles (a JSON number).")]
@@ -7281,8 +7281,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         start: ListStart = None, prefix: ListPrefix = None, near: ListNear = None,
         surface: ListSurface = None,
     ) -> str:
-        """Your stored plans. Without arguments a summary: count, families, recent. With a
-        filter or start, rows (50 a page): name, size, at (top-left), script, ok false."""
+        """Your stored plans: count, families and recent; with a filter or start, rows
+        (50 a page) of name, size, at (top-left), script, ok false."""
         args = {"start": start, "prefix": prefix, "near": near, "surface": surface}
         return dumps(await server.dispatch("plan_list", {k: v for k, v in args.items()
                                                          if v is not None}))
@@ -7383,8 +7383,8 @@ SCRIPT_SAVE_DOC = (
     "\nplankit reference: ")
 
 SCRIPT_RUN_DOC = (
-    "Run one of your stored scripts (name), or code given here (a trial, not stored), in the "
-    "sandbox and get its plan; no game time passes, nothing is built. params are checked "
+    "Run a stored script or trial code in the sandbox and get its plan. Give name (one of "
+    "your scripts) or code (a trial, not stored). No game time passes, nothing is built. params are checked "
     "against the script's params_schema (defaults filled, unknown names refused); without a "
     "schema they pass as given. The returned plan is put on the 0.5 grid and checked as "
     "build_plan's format. Then, unless check is false, it is checked as plan_check checks it "
@@ -7449,8 +7449,8 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
         interface: Annotated[dict[str, Any] | None, Field(
             description="A new interface (default: kept).")] = None,
     ) -> str:
-        """Change a few lines of a stored script without sending it whole: replace text in
-        its code, then save it as script_save does (same checks and block note)."""
+        """Replace text in a stored script and save it. Saves as script_save does (same
+        checks and block note): change a few lines without sending the script whole."""
         return dumps(await call("script_edit", {
             "name": name, "edits": edits, "save_as": save_as, "doc": doc,
             "params_schema": params_schema, "interface": interface}))
@@ -7489,7 +7489,7 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
             description="At most this many lines (default: as many as fit in one reply; more "
                         "says where to go on).")] = None,
     ) -> str:
-        """One of your stored scripts: name, doc, code_sha256, saved_tick, params_schema, runs
+        """One stored script in full. Its name, signature, doc, code_sha256, saved_tick, params_schema, runs
         (the last 5: params, plan_sha256, entities, check_ok, saved_as, tick), lines_total and
         the code itself from from_line, as far as fits in one reply."""
         return dumps(await call("script_show", {"name": name, "from_line": from_line,
@@ -7499,7 +7499,7 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
         start: ListStart = None, prefix: ListPrefix = None, near: ListNear = None,
         surface: ListSurface = None,
     ) -> str:
-        """Your block library. Without arguments a summary: count, families, top (most placed),
+        """Your block library: a summary, or rows. Summary: count, families, top (most placed),
         one_offs. With a filter or start, rows: name, v, makes, io (in / out item@dx,dy from
         the origin, rate per copy), size, origin, placed, one_off. Look here before writing a
         script; script_show has one in full."""
@@ -7520,8 +7520,8 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
         version: Annotated[int | None, Field(
             description="Its blueprint's version (default: the latest).")] = None,
     ) -> str:
-        """Place a block from your Components blueprint book as ghosts, its origin at x, y;
-        construction robots build it. A saved block is also stored there as the blueprint
+        """Place a block's blueprint as ghosts at x, y. From your Components blueprint book,
+        its origin at x, y; construction robots build it. A saved block is also stored there as the blueprint
         "<name> v<version>". Reports as build_plan as_ghosts."""
         return dumps(await call("place_block", {"name": name, "x": x, "y": y, "why": why,
                                                 "version": version}))
