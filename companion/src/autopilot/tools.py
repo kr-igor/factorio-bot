@@ -48,7 +48,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from autopilot import areas, compact, delegate, modules as modules_mod, tiers, attacks, drops, lessons, mistakes, overview, perf, protocol, rebuild, shaping, space_args, wiki
+from autopilot import areas, compact, delegate, modules as modules_mod, tiers, attacks, drops, lessons, mistakes, news, overview, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
 from autopilot.planning import efficiency as plan_efficiency
@@ -756,7 +756,8 @@ class FactorioServer(MCPServer):
                  context_notice: Callable[[], str | None] | None = None,
                  role: str = "planner", delegation: delegate.Delegation | None = None,
                  area: str | None = None, module: modules_mod.Module | None = None,
-                 drop_watch: drops.DropWatch | None = None):
+                 drop_watch: drops.DropWatch | None = None,
+                 news_digest: news.Digest | None = None):
         self.game = game
         # "planner", "executor" (delegate.py: a restricted tool list) or "specialist" (areas.py:
         # the executor's tools, its area's extra tools and area_notes; `area` names the area)
@@ -876,6 +877,11 @@ class FactorioServer(MCPServer):
         # this session's own; what this session was shown is its own
         self._drops = drop_watch if drop_watch is not None else drops.DropWatch()
         self._drops_shown: dict = {}
+        # the run's news digest (news.py, shared with the sub-sessions, which only feed it); the
+        # planner's own when none is given; what this session was shown is its own
+        self._news = news_digest if news_digest is not None else (
+            news.Digest() if role == "planner" else None)
+        self._news_shown: dict = {}
         self._rebuild = rebuild.RebuildLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._batch: dict | None = None  # a `do` that yielded: where it stands (see _do)
@@ -1017,10 +1023,12 @@ class FactorioServer(MCPServer):
                     self.delegation.watch.add(events)  # alerts the executor met wake a specialist
             elif self.watch is not None:
                 self.watch.add(events)
-            # a copy: the watches above keep the events as the game sent them
-            result["game_events"] = compact.events(copy.deepcopy(events), self._events_seen)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
+        shown = self._news_events(events)
+        if shown is not None:
+            # a copy: the watches above keep the events as the game sent them
+            result["game_events"] = compact.events(copy.deepcopy(shown), self._events_seen)
         if self.role == "planner" and self.watch is not None:
             quiet = self.watch.take_for_planner()  # the executor's alerts too (one watch)
             if quiet:
@@ -1116,6 +1124,23 @@ class FactorioServer(MCPServer):
             await self._after_call(tick_after if tick_after is not None else self.game.last_tick,
                                    result)
         return result
+
+    def _news_events(self, events: dict | None) -> dict | None:
+        """The game events this session's result shows: the news no sub-session acts on
+        (areas.NEWS_ONLY) left out of a sub-session's; underused / outdated machines and charted
+        resources go to the run's digest (news.py), which the planner's results carry at most
+        once per kind per news.DIGEST_TICKS, merged across surfaces. None: nothing to show."""
+        raw = list((events or {}).get("events") or [])
+        kinds = news.DIGEST_EVENTS if self.role == "planner" else areas.NEWS_ONLY
+        held, rest = news.split(raw, kinds)
+        tick = self.game.last_tick
+        if self._news is not None and held:
+            self._news.add([e for e in held if e.get("event") in news.DIGEST_EVENTS], tick)
+        if self.role == "planner" and self._news is not None:
+            rest += self._news.take(tick, self._news_shown)
+        if not rest and not (events or {}).get("dropped"):
+            return None
+        return {**(events or {}), "events": rest}
 
     async def _robots_note(self, me: dict) -> str | None:
         """Once per session, on the planner's observe_self (once ROBOTS_CHECK_EVERY calls have
@@ -7107,10 +7132,11 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
                  delegation: delegate.Delegation | None = None,
                  area: str | None = None,
                  module: modules_mod.Module | None = None,
-                 drop_watch: drops.DropWatch | None = None) -> FactorioServer:
+                 drop_watch: drops.DropWatch | None = None,
+                 news_digest: news.Digest | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call. `role`
     "executor" is a delegated session (delegate.py). `drop_watch`: the run's production_drop
-    check, shared by its sessions."""
+    check, shared by its sessions; `news_digest` its news digest (news.py)."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
     if settings.action_cap_s + settings.unreachable_give_up_s > budget:
         raise ValueError(
@@ -7119,4 +7145,5 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
     return FactorioServer(game, run, settings, guard=guard, gate=gate,
                           context_notice=context_notice, role=role, delegation=delegation,
-                          area=area, module=module, drop_watch=drop_watch)
+                          area=area, module=module, drop_watch=drop_watch,
+                          news_digest=news_digest)

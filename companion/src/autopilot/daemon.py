@@ -84,7 +84,7 @@ from typing import Any
 import uvicorn
 
 from autopilot import delegate, drops, judge, launcher, lessons, longrun, mistakes, perf, protocol, spm as spm_mod
-from autopilot import usage as usage_mod
+from autopilot import news as news_mod, usage as usage_mod
 from autopilot.config import Settings
 from autopilot.game import GameClient
 from autopilot.protocol import GameError
@@ -228,6 +228,7 @@ class ActiveRun:
     spm_recorded_at: float | None = None  # monotonic: last timeline `spm`
     # the production_drop check, one for the run's sessions (planner and sub-sessions)
     drop_watch: drops.DropWatch = field(default_factory=drops.DropWatch)
+    news: news_mod.Digest = field(default_factory=news_mod.Digest)  # the planner's news digest
 
     def reset_context(self) -> None:
         self.context, self.handoff_noticed = 0, False
@@ -730,7 +731,8 @@ class Daemon:
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
                               context_notice=lambda: self._context_notice(a),
-                              delegation=a.delegation, drop_watch=a.drop_watch)
+                              delegation=a.delegation, drop_watch=a.drop_watch,
+                              news_digest=a.news)
         a.http = McpHttpServer(server)
         a.server = server
         if resume_session is not None or resume_from is not None:  # a resumed run: the mod's model line, as ap_start sent it
@@ -825,7 +827,8 @@ class Daemon:
         server = build_server(game, ex_run, es, guard=a.guard, gate=gate, context_notice=notice,
                               role="specialist" if d.area else "look" if d.look else "executor",
                               delegation=d,
-                              area=d.area, module=module, drop_watch=a.drop_watch)
+                              area=d.area, module=module, drop_watch=a.drop_watch,
+                              news_digest=a.news)
         http = McpHttpServer(server)
 
         tracker = a.usage.fork(agent, model) if a.usage is not None else None

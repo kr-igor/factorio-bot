@@ -210,7 +210,7 @@ _SUMMARIES = {"research": _research, "scan": _scan, "area_status": _area_status,
 # ------------------------------------------------------------------ game events
 
 GROUPED_EVENTS = ("machines_underused", "machines_down")
-_GROUP_SAME = ("name", "reason", "idle_state", "recipe", "resource", "count")
+_GROUP_SAME = ("name", "reason", "idle_state", "recipe", "resource", "count", "surface")
 
 
 def events(ev: dict, seen: dict) -> dict:
@@ -239,7 +239,36 @@ def events(ev: dict, seen: dict) -> dict:
                                 if k not in ("places", "example")},
                              "again": True}
         seen[kind] = now
+    _merge_short(ev)
     return slim(ev)
+
+
+def _merge_short(ev: dict) -> None:
+    """Several supply_short events of one surface become one, at the first one's place, its
+    `items` one row each: {item, machines, at, produced_per_s, demand_per_s}."""
+    evs = ev.get("events")
+    if not isinstance(evs, list):
+        return
+    merged: dict = {}
+    out = []
+    for e in evs:
+        if not (isinstance(e, dict) and e.get("event") == "supply_short"):
+            out.append(e)
+            continue
+        m = merged.get(e.get("surface"))
+        row = {k: v for k, v in e.items() if k not in ("event", "surface")}
+        if m is None:
+            merged[e.get("surface")] = m = {"event": "supply_short", "items": [row]}
+            if e.get("surface") is not None:
+                m["surface"] = e["surface"]
+            out.append(m)
+        else:
+            m["items"].append(row)
+    for i, e in enumerate(out):  # one alone keeps its own shape
+        if isinstance(e, dict) and e.get("event") == "supply_short" and len(e["items"]) == 1:
+            out[i] = {"event": "supply_short", **e["items"][0],
+                      **({"surface": e["surface"]} if "surface" in e else {})}
+    ev["events"] = out
 
 
 # ------------------------------------------------------------------ the size cap
