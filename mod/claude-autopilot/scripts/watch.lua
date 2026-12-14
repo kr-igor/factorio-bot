@@ -38,6 +38,10 @@
 --                          sweep): {working_pct, window_minutes, groups = [{name, recipe?|resource?,
 --                          count, working_pct, idle_state, idle_pct, missing_item?, product?, places,
 --                          hint}]}; reminded every 10 minutes.
+--   resources_low         drills of one ore whose ore runs out in under 30, then 10 game minutes at
+--                          the measured rate (depletion.lua, fed by machines.lua's sweep): {resource,
+--                          drills, position, bbox, ore_left, minutes_left, per_min, patches = [{position,
+--                          amount, tiles, distance}] (charted, no drill on them, nearest first), note?}.
 --   power_short           an electric network whose consumers got less than they asked for for a
 --                          minute (machines.lua): {network, satisfaction, demand_w,
 --                          production_max_w, minutes, position}.
@@ -204,6 +208,22 @@ end
 local function chunk_key(name, cx, cy) return name .. "|" .. cx .. "," .. cy end
 
 local function add_resource(d, name, cx, cy, count, amount, sx, sy, silent)
+  local k = chunk_key(name, cx, cy)
+  local own = d.chunk_patch[k] and d.patches[d.chunk_patch[k]]
+  if own ~= nil then
+    -- the chunk read again (charted again, a radar's cover): its part is replaced, not added,
+    -- so a patch's amount follows the mining (depletion.lua lists untouched patches by it)
+    own.parts = own.parts or {}
+    local old = own.parts[k]
+    if old ~= nil then
+      own.count, own.amount, own.sx, own.sy = own.count - old[1], own.amount - old[2],
+                                                own.sx - old[3], own.sy - old[4]
+    end
+    own.parts[k] = {count, amount, sx, sy}
+    own.count, own.amount, own.sx, own.sy = own.count + count, own.amount + amount,
+                                            own.sx + sx, own.sy + sy
+    return
+  end
   local ids, order = {}, {}
   for dy = -1, 1 do
     for dx = -1, 1 do
@@ -214,7 +234,7 @@ local function add_resource(d, name, cx, cy, count, amount, sx, sy, silent)
   local p
   if #order == 0 then
     p = {id = d.next_patch, name = name, count = 0, amount = 0, sx = 0, sy = 0, chunks = {},
-         reported = silent}
+         parts = {}, reported = silent}
     d.next_patch = d.next_patch + 1
     d.patches[p.id] = p
   else
@@ -222,17 +242,20 @@ local function add_resource(d, name, cx, cy, count, amount, sx, sy, silent)
     for i = 2, #order do   -- the chunk joins patches seen apart: one patch now
       local q = d.patches[order[i]]
       p.count, p.amount, p.sx, p.sy = p.count + q.count, p.amount + q.amount, p.sx + q.sx, p.sy + q.sy
-      for _, k in ipairs(q.chunks) do
-        d.chunk_patch[k] = p.id
-        p.chunks[#p.chunks + 1] = k
+      for _, qk in ipairs(q.chunks) do
+        d.chunk_patch[qk] = p.id
+        p.chunks[#p.chunks + 1] = qk
       end
+      p.parts = p.parts or {}
+      for qk, part in pairs(q.parts or {}) do p.parts[qk] = part end
       p.reported = p.reported or q.reported
       d.patches[q.id], d.pending_patches[q.id] = nil, nil
     end
   end
-  local k = chunk_key(name, cx, cy)
   d.chunk_patch[k] = p.id
   p.chunks[#p.chunks + 1] = k
+  p.parts = p.parts or {}
+  p.parts[k] = {count, amount, sx, sy}
   p.count, p.amount, p.sx, p.sy = p.count + count, p.amount + amount, p.sx + sx, p.sy + sy
   if silent then p.reported = true end
   if not p.reported then
@@ -260,6 +283,15 @@ local function scan_chunk(d, surface, cx, cy, silent)
     for name, g in pairs(by) do
       add_resource(d, name, cx, cy, g.n, g.sum, g.sx, g.sy, silent)
     end
+    -- a resource the chunk held before and holds no more (mined out): its part is emptied
+    d.chunk_res = d.chunk_res or {}
+    local ck = cx .. "," .. cy
+    for name in pairs(d.chunk_res[ck] or {}) do
+      if by[name] == nil then add_resource(d, name, cx, cy, 0, 0, 0, 0, silent) end
+    end
+    local names = nil
+    for name in pairs(by) do names = names or {}; names[name] = true end
+    d.chunk_res[ck] = names
   end
   local oke, enemies = pcall(function()
     return surface.find_entities_filtered{area = area, force = "enemy",
