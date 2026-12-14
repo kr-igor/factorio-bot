@@ -105,3 +105,86 @@ def test_the_cause_counts_why_producers_are_not_working():
         "6 of 10 producers not working: full_output 3, no_fuel 3",
         "iron-ore: 1.83/s from 18 drills (2 working, 0 depleted); 16 of 18 drills not working: "
         "no_fuel 7, waiting_for_space_in_destination 7, no_power 2"]
+
+
+def _many(n_surfaces, packs):
+    from autopilot.drops import PACKS
+    per = {}
+    for s in range(n_surfaces):
+        lm = {p: {"produced_per_min": 1} for p in PACKS[:packs]}
+        lt = {p: {"produced_per_min": 60} for p in PACKS[:packs]}
+        per[f"surface-{s}"] = (lm, lt, lt)
+    return per
+
+
+def test_the_notice_lists_the_five_worst_and_counts_the_rest():
+    from autopilot.drops import MAX_ITEMS, DropWatch
+    w = DropWatch()
+    w.update_surfaces(0, _many(3, 9))
+    for d in w.current[:2]:
+        d["cause"] = ["x"]
+    n = w.notice(0)
+    assert len(n["items"]) == MAX_ITEMS == 5 and n["more"] == 27 - 5
+    assert "cause" in n["items"][0] and all("cause" not in d for d in n["items"][1:])
+    assert "cause" in w.current[1]  # the check's own copy is untouched
+
+
+def test_sessions_keep_their_own_shown_state_on_one_shared_check():
+    from autopilot.drops import DropWatch
+    w = DropWatch()
+    w.update_surfaces(0, _many(1, 2))
+    a, b = {}, {}
+    assert w.notice(0, a) is not None and w.notice(1, a) is None
+    assert w.notice(2, b) is not None  # another session sees it once too
+
+
+def test_the_projection_ignores_the_rates():
+    from autopilot.drops import projection
+    one = {"items": [{"item": "a", "now_per_min": 1, "before_per_min": 40, "surface": "n"}],
+           "more": 2, "notice": "x"}
+    two = {"items": [{"item": "a", "now_per_min": 3, "before_per_min": 41, "surface": "n"}],
+           "more": 2, "notice": "x"}
+    stopped = {"items": [{"item": "a", "now_per_min": 0, "stopped": True, "surface": "n"}],
+               "more": 2, "notice": "x"}
+    assert projection(one) == projection(two) != projection(stopped)
+    assert projection({**one, "more": 3}) != projection(one)
+
+
+async def test_a_reminder_with_the_same_drops_comes_unchanged(tools, fake_game):
+    from autopilot.drops import REMIND_TICKS
+    from autopilot.tools import UNCHANGED
+    srv = tools.server
+    srv.game.observation_events = True
+    rates = {"now": 4}
+
+    async def prod(args):
+        per = rates["now"] if args["seconds"] == 60 else 40
+        return {"items": {"automation-science-pack": {"produced_per_min": per}}}
+    srv.game.production = prod
+    r = await tools.call("observe_self")
+    assert r["production_drop"]["items"][0]["now_per_min"] == 4
+    rates["now"] = 6                          # the rate moved, the drop is the same
+    fake_game.tick += REMIND_TICKS
+    assert (await tools.call("observe_self"))["production_drop"] == UNCHANGED
+
+
+async def test_sessions_on_one_watch_read_production_once_per_check(tools, fake_game):
+    from autopilot import drops as drops_mod
+    srv = tools.server
+    srv.game.observation_events = True
+    reads = []
+
+    async def prod(args):
+        reads.append(args["seconds"])
+        per = 4 if args["seconds"] == 60 else 40
+        return {"items": {"automation-science-pack": {"produced_per_min": per}}}
+    srv.game.production = prod
+    shared = drops_mod.DropWatch()
+    srv._drops = shared
+    assert "production_drop" in await tools.call("observe_self")
+    n = len(reads)
+    # a second session on the same check: no new reads in the same minute, but its own notice
+    srv._drops_shown = {}
+    srv._last_blocks = {}
+    assert "production_drop" in await tools.call("observe_self")
+    assert len(reads) == n

@@ -2027,15 +2027,17 @@ async def test_the_retrospective_asks_to_join_similar_lessons(tools, fake_game, 
 async def test_an_unchanged_block_is_sent_once_a_session(tools, fake_game):
     from autopilot import tools as tools_mod
     server = tools.server
-    r1 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": {"x": 1}}
+    d1 = {"items": [{"item": "a"}]}
+    d2 = {"items": [{"item": "b"}]}
+    r1 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": d1}
     server._elide_unchanged("observe_self", r1)
-    assert r1["equipment"] == {"grid": [1, 2]} and r1["production_drop"] == {"x": 1}
-    r2 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": {"x": 1}}
+    assert r1["equipment"] == {"grid": [1, 2]} and r1["production_drop"] == d1
+    r2 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": d1}
     server._elide_unchanged("scan", r2)          # equipment: observe_self's block only
     assert r2["equipment"] == {"grid": [1, 2]} and r2["production_drop"] == tools_mod.UNCHANGED
-    r3 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": {"x": 2}}
+    r3 = {"status": "ok", "equipment": {"grid": [1, 2]}, "production_drop": d2}
     server._elide_unchanged("observe_self", r3)
-    assert r3["equipment"] == tools_mod.UNCHANGED and r3["production_drop"] == {"x": 2}
+    assert r3["equipment"] == tools_mod.UNCHANGED and r3["production_drop"] == d2
 
 
 async def test_an_unchanged_notebook_is_sent_once_until_a_compaction(tools, fake_game):

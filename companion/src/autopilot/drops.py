@@ -18,7 +18,8 @@ NOTICE = ("production has fallen: find why before building more (area_status `sh
           "supply, efficiency show what is missing and where; `cause` is supply's trace of "
           "the pack's shortest ingredient, force-wide)")
 REMIND_TICKS = 18000    # 5 game minutes: a drop that lasts is shown again after this
-MAX_TRACED = 2          # dropped packs traced per check (one supply call each)
+MAX_TRACED = 1          # dropped packs traced per check (one supply call each): the worst
+MAX_ITEMS = 5           # drops listed in the notice, worst first; the rest counted in `more`
 
 
 def _statuses(s: dict) -> str:
@@ -79,11 +80,13 @@ def drops(last_min: dict, last_ten: dict, last_hour: dict | None = None) -> list
 
 
 class DropWatch:
+    """The check: the current drops, read at most once per game minute. One per run, shared by
+    the planner's and its sub-sessions' tool servers (daemon.py), so N sessions do not read
+    production N times; each session keeps its own `shown` state for `notice`."""
     def __init__(self) -> None:
         self.next_tick: int | None = None
         self.current: list[dict] = []
-        self._shown_items: tuple | None = None
-        self._shown_tick: int | None = None
+        self._shown: dict = {}
 
     def due(self, tick: int | None) -> bool:
         return tick is not None and (self.next_tick is None or tick >= self.next_tick)
@@ -103,16 +106,45 @@ class DropWatch:
         self.current = sorted(out, key=lambda d: d["now_per_min"] - d.get("before_per_min",
                                                                           MIN_BEFORE))
 
-    def notice(self, tick: int | None = None) -> dict | None:
+    def notice(self, tick: int | None = None, shown: dict | None = None) -> dict | None:
         """The notice, once when a drop starts or its items change, then again at most every
-        REMIND_TICKS while it lasts; None on every other call (and once it has recovered)."""
+        REMIND_TICKS while it lasts; None on every other call (and once it has recovered).
+        `shown`: the calling session's memory (default: this watch's own). The MAX_ITEMS worst
+        drops are listed, the rest counted in `more`; only the worst carries its `cause`."""
+        shown = self._shown if shown is None else shown
         if not self.current:
-            self._shown_items = self._shown_tick = None
+            shown.clear()
             return None
         items = tuple(sorted((d["item"], d.get("surface") or "") for d in self.current))
-        due = (items != self._shown_items or self._shown_tick is None or tick is None
-               or tick - self._shown_tick >= REMIND_TICKS)
+        due = (items != shown.get("items") or shown.get("tick") is None or tick is None
+               or tick - shown["tick"] >= REMIND_TICKS)
         if not due:
             return None
-        self._shown_items, self._shown_tick = items, tick if tick is not None else 0
-        return {"items": self.current, "notice": NOTICE}
+        shown["items"], shown["tick"] = items, tick if tick is not None else 0
+        listed = [d if i == 0 else {k: v for k, v in d.items() if k != "cause"}
+                  for i, d in enumerate(self.current[:MAX_ITEMS])]
+        out = Notice(items=listed)
+        out.key = tuple(sorted((d["item"], d.get("surface") or "", bool(d.get("stopped")))
+                               for d in self.current))
+        if len(self.current) > MAX_ITEMS:
+            out["more"] = len(self.current) - MAX_ITEMS
+        out["notice"] = NOTICE
+        return out
+
+
+class Notice(dict):
+    """A notice; `key`: every drop's (item, surface, stopped), listed or counted in `more`."""
+    key: tuple | None = None
+
+
+def projection(notice) -> object:
+    """What a session compares to elide a notice it already saw (tools.py UNCHANGED_KEYS):
+    every drop's item, surface and stopped state, not the rates, which change every minute,
+    nor the order of the listed few."""
+    if not isinstance(notice, dict):
+        return notice
+    if getattr(notice, "key", None) is not None:
+        return notice.key
+    return (tuple(sorted((d.get("item"), d.get("surface") or "", bool(d.get("stopped")))
+                         for d in notice.get("items") or [] if isinstance(d, dict))),
+            notice.get("more") or 0)

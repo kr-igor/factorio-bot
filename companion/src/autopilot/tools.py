@@ -140,6 +140,8 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
     "notes": frozenset({"notes_read"}),   # the notebook as this session last read it
 }
 UNCHANGED = "unchanged since you last saw it"
+# blocks compared by a projection, not whole (the rest of a changed-looking block is noise)
+UNCHANGED_SAME: dict[str, Callable[[Any], Any]] = {"production_drop": drops.projection}
 DECIDE_OPTIONS_MAX = 8
 GOAL_MAX = 120  # characters of the panel's goal line (the mod's cap too)
 THINKING_STEP_S = 5  # the thinking seconds go to the mod in steps of this (one poll per step)
@@ -753,7 +755,8 @@ class FactorioServer(MCPServer):
                  gate: Callable[[], Awaitable[str | None]] | None = None,
                  context_notice: Callable[[], str | None] | None = None,
                  role: str = "planner", delegation: delegate.Delegation | None = None,
-                 area: str | None = None, module: modules_mod.Module | None = None):
+                 area: str | None = None, module: modules_mod.Module | None = None,
+                 drop_watch: drops.DropWatch | None = None):
         self.game = game
         # "planner", "executor" (delegate.py: a restricted tool list) or "specialist" (areas.py:
         # the executor's tools, its area's extra tools and area_notes; `area` names the area)
@@ -869,7 +872,10 @@ class FactorioServer(MCPServer):
         self._snapshots = shaping.SnapshotStore()
         self._repeats = mistakes.Repeats()
         self._attacks = attacks.AttackLog()
-        self._drops = drops.DropWatch()
+        # the production_drop check: the run's (shared with the sub-sessions, daemon.py), or
+        # this session's own; what this session was shown is its own
+        self._drops = drop_watch if drop_watch is not None else drops.DropWatch()
+        self._drops_shown: dict = {}
         self._rebuild = rebuild.RebuildLog()
         self._chunk: dict | None = None  # build_plan by name: the chunk in flight
         self._batch: dict | None = None  # a `do` that yielded: where it stands (see _do)
@@ -2273,16 +2279,19 @@ class FactorioServer(MCPServer):
             if key not in result or (tools is not None and name not in tools):
                 continue
             value = result[key]
-            if last.get(key) == value:
+            same = UNCHANGED_SAME.get(key)
+            seen = same(value) if same is not None else value
+            if key in last and last[key] == seen:
                 result[key] = UNCHANGED
             else:
-                last[key] = copy.deepcopy(value)
+                last[key] = copy.deepcopy(seen)
 
     async def _production_drop(self) -> dict | None:
         """The `production_drop` notice: checked once per game minute (drops.DropWatch); a failed
         read keeps the last answer."""
         tick = self.game.last_tick
         if self.run_record is not None and self.game.observation_events and self._drops.due(tick):
+            self._drops.next_tick = tick + drops.CHECK_TICKS  # claimed: other sessions skip it
             try:
                 names = await self._surface_names()
                 per: dict[str, tuple] = {}
@@ -2302,7 +2311,7 @@ class FactorioServer(MCPServer):
             except (GameError, RconUnavailable) as e:
                 log.debug("production_drop check failed: %s", e)
                 self._drops.next_tick = tick + drops.CHECK_TICKS
-        return self._drops.notice(tick)
+        return self._drops.notice(tick, self._drops_shown)
 
     async def _surface_names(self) -> list[str]:
         """The names of the surfaces the force has buildings on (the `surfaces` read), or [] when
@@ -7097,9 +7106,11 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
                  role: str = "planner",
                  delegation: delegate.Delegation | None = None,
                  area: str | None = None,
-                 module: modules_mod.Module | None = None) -> FactorioServer:
+                 module: modules_mod.Module | None = None,
+                 drop_watch: drops.DropWatch | None = None) -> FactorioServer:
     """The `factorio` MCP server. The cap is read from `settings` on every call. `role`
-    "executor" is a delegated session (delegate.py)."""
+    "executor" is a delegated session (delegate.py). `drop_watch`: the run's production_drop
+    check, shared by its sessions."""
     budget = MCP_TOOL_TIMEOUT_S - TIMEOUT_MARGIN_S
     if settings.action_cap_s + settings.unreachable_give_up_s > budget:
         raise ValueError(
@@ -7108,4 +7119,4 @@ def build_server(game: GameClient, run: Run, settings: Settings, *, guard=None,
             f"returns before Claude Code's MCP_TOOL_TIMEOUT ({MCP_TOOL_TIMEOUT_S} s)")
     return FactorioServer(game, run, settings, guard=guard, gate=gate,
                           context_notice=context_notice, role=role, delegation=delegation,
-                          area=area, module=module)
+                          area=area, module=module, drop_watch=drop_watch)
