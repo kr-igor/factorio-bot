@@ -504,7 +504,8 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             final_poll={"state": p_end["state"], "paused": p_end["paused"]})
 
         actions = [c for c in calls if c.get("tool") in ("walk_to", "mine", "continue_command",
-                                                          "cancel")]
+                                                          "cancel")
+                   and (c.get("result") or {}).get("reason") != "why_required"]  # refused: no action
         checks = {
             "init_tools_only_factorio": bool(init.get("tools")) and all(
                 str(t).startswith("mcp__factorio__") for t in init["tools"]),

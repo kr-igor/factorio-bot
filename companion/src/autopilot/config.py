@@ -236,7 +236,7 @@ def _specialists_from_env(env: Mapping[str, str]) -> dict:
                  "specialist_context_tokens": int(_non_negative(
                      env, "AUTOPILOT_SPECIALIST_CONTEXT", 90_000)),
                  "planner_lean": _flag(env, "AUTOPILOT_PLANNER_LEAN", True),
-                 "sub_tool_search": _flag(env, "AUTOPILOT_SUB_TOOL_SEARCH", False)}
+                 "sub_tool_search": _flag(env, "AUTOPILOT_SUB_TOOL_SEARCH", True)}
     raw = env.get("AUTOPILOT_SPECIALIST", "").strip()
     if raw:
         out["specialist_player"], out["specialist_model_id"] = _player_model(raw)
@@ -347,8 +347,9 @@ class Settings:
     # on Sonnet: every call re-reads the context, so a 90k session costs twice a 45k one per call.
     specialist_context_tokens: int = 90_000
     # The executor's and specialists' game tools load on demand (Claude Code's ToolSearch):
-    # their sessions start without every schema (AUTOPILOT_SUB_TOOL_SEARCH).
-    sub_tool_search: bool = False
+    # their sessions start without every schema (AUTOPILOT_SUB_TOOL_SEARCH). Trial 13 Dec
+    # (areas_power): a sub-session starts at 4.7k tokens instead of 18.6k, after 1-2 lookups.
+    sub_tool_search: bool = True
     # One area's own (player, model) over specialist_player / specialist_model_id.
     specialist_area_models: dict = field(default_factory=dict)
     # With an executor, the planner has no hands-on tools (delegate.HANDS_TOOLS: walking, mining,
