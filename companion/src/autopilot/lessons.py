@@ -337,6 +337,13 @@ _TOPIC_RES = {t: _stem_re(stems) for t, stems in TOPICS.items()}
 _PLACE_RES = {t: _stem_re(stems) for t, stems in PLACES.items()}
 
 
+def _same_place(surface: str, where: frozenset[str]) -> bool:
+    """Whether a lesson naming a map position and the places `where` is about `surface`: a
+    lesson naming no place is Nauvis's; a platform is "space"."""
+    place = surface if surface in PLACES or surface == "nauvis" else "space"
+    return place in where if where else place == "nauvis"
+
+
 def places_of(text: str) -> frozenset[str]:
     """The places (PLACES) a text names; empty: a lesson that holds everywhere."""
     low = (text or "").lower()
@@ -442,7 +449,8 @@ def prompt_section(repo_path: Path | None, adjustments_path: Path | None = None,
             continue
         if module is not None:
             from autopilot import modules as modules_mod
-            if modules_mod.near(module, e["text"]) is False:
+            near = modules_mod.near(module, e["text"])
+            if near is False or (near and not _same_place(module.surface, where)):
                 off_box += 1
                 continue
         topics = topics_of(e["text"])

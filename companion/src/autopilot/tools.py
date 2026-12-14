@@ -2467,8 +2467,10 @@ class FactorioServer(MCPServer):
             power = await self.game.power(surface=surface.get("surface"))
         with contextlib.suppress(GameError, RconUnavailable):
             research = await self.game.research()
-        regions = overview.region_boxes(self._module_list())  # the planner's named modules
-        return overview.build(reply, gd, regions + overview.plan_boxes(records), power,
+        here = reply.get("surface") or modules_mod.HOME  # the surface the overview read
+        regions = overview.region_boxes(  # the planner's named modules there
+            modules_mod.on_surface(self._module_list(), here))
+        return overview.build(reply, gd, regions + overview.plan_boxes(records, here), power,
                               research, self.watch)
 
     async def _supply(self, args: dict) -> dict:
@@ -2872,7 +2874,8 @@ class FactorioServer(MCPServer):
         mods = list(self._module_list())
         name = args.get("name")
         if name is None:
-            if any(args.get(k) is not None for k in ("box", "makes", "takes", "delete")):
+            if any(args.get(k) is not None for k in ("box", "makes", "takes", "delete",
+                                                     "surface")):
                 raise ArgError("bad_args", "name the module")
             return {"status": "ok", "modules": [m.to_dict() for m in mods]}
         path = self.run_record.modules_path
@@ -2882,8 +2885,13 @@ class FactorioServer(MCPServer):
             modules_mod.save(path, [m for m in mods if m.name != name])
             self.run_record.timeline.record("modules", op="delete", name=name)
             return {"status": "ok", "deleted": name, "modules": len(mods) - 1}
+        surface = args.get("surface")
+        if surface is None:  # the module it replaces keeps its surface; a new one is yours
+            old = modules_mod.find(mods, name)
+            surface = old.surface if old is not None else await self._my_surface()
         try:
-            m = modules_mod.make(name, args.get("box"), args.get("makes"), args.get("takes"))
+            m = modules_mod.make(name, args.get("box"), args.get("makes"), args.get("takes"),
+                                 surface)
             mods, replaced = modules_mod.put(mods, m)
         except modules_mod.ModuleError as e:
             raise ArgError("bad_args", str(e)) from None
@@ -2894,6 +2902,15 @@ class FactorioServer(MCPServer):
         if over:
             out["overlaps"] = over  # allowed: a position goes to the smallest box holding it
         return out
+
+    async def _my_surface(self) -> str:
+        """The character's surface (observe_self names it when it is not Nauvis)."""
+        try:
+            me = await self.game.observe_self()
+        except (GameError, RconUnavailable):
+            return modules_mod.HOME
+        s = me.get("surface") if isinstance(me, dict) else None
+        return s if isinstance(s, str) and s else modules_mod.HOME
 
     def _module_defaults(self, name: str, args: dict) -> tuple[dict, str | None]:
         """A module session's read with no area or position reads the module's box (MODULE_AREA_TOOLS:
@@ -3783,6 +3800,18 @@ class FactorioServer(MCPServer):
 
     # -------------------------------------------------------------- build_plan by name
 
+    def _stamp_surface(self, name: str, me: Any) -> None:
+        """A stored plan built off Nauvis keeps the surface it stands on (`surface`: the
+        overview names modules after the plans of its own surface only)."""
+        here = (me.get("surface") if isinstance(me, dict) else None) or modules_mod.HOME
+        with contextlib.suppress(Exception):
+            store = self._store()
+            rec = store.load(name)
+            if (rec.get("surface") or modules_mod.HOME) != here:
+                rec = {k: v for k, v in rec.items() if k not in ("name", "surface")}
+                store.save(name, {**rec, **({"surface": here} if here != modules_mod.HOME
+                                            else {})})
+
     async def _build_stored(self, name: Any) -> dict:
         """build_plan {plan_name}: the next chunk of the stored plan (plans.next_chunk) as one
         build_plan command (skip_built, partial), its report in the plan's own numbering and
@@ -3792,6 +3821,7 @@ class FactorioServer(MCPServer):
         gd = await self.gamedata()
         world = await self._plan_world(gd, plan)
         me = await self.game.observe_self()
+        self._stamp_surface(name, me)
         inventory = me.get("inventory") if isinstance(me.get("inventory"), dict) else {}
         try:
             chunk = plans.next_chunk(gd, plan, world, inventory, me.get("position") or {})
@@ -6541,12 +6571,15 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         takes: Annotated[list[str] | None, Field(description="Items it takes in.")] = None,
         delete: Annotated[bool | None, Field(description="true: remove the module named.")]
         = None,
+        surface: Annotated[str | None, Field(description="Its surface (default: yours).")]
+        = None,
     ) -> str:
         """Name the parts of your base (a smelting block, a science line) with a box. Supply
         alerts and supply `specialist` tasks inside a module go to a session for that module
         alone, with its own notes; elsewhere to the whole-map one. A position in two boxes goes
         to the smaller. No arguments: the list."""
-        args = {"name": name, "box": box, "makes": makes, "takes": takes, "delete": delete}
+        args = {"name": name, "box": box, "makes": makes, "takes": takes, "delete": delete,
+                "surface": surface}
         return dumps(await server.dispatch("modules", {k: v for k, v in args.items()
                                                        if v is not None}))
 

@@ -92,8 +92,12 @@ function observe.self(player, character)
   local alive = character ~= nil and character.valid
   local ctl = alive and character or player
   local pos = alive and character.position or player.position
+  -- surface: named off Nauvis only (the companion's default), so a Nauvis look stays as short
+  local got, sname = pcall(function() return ctl.surface.name end)
+  if not got then sname = nil end
   return {
     position = {x = pos.x, y = pos.y},
+    surface = sname ~= "nauvis" and sname or nil,
     health = alive and character.health or 0,
     alive = alive,
     inventory = inventory_of(ctl),

@@ -12,6 +12,7 @@ def overview(rt, **args):
 def test_before_any_sweep_nothing_is_known(rt):
     r = overview(rt)
     assert r["swept"] is False and r["groups_total"] == 0
+    assert r["surface"] == "nauvis"  # the surface read (the companion picks its modules)
 
 
 def test_machines_of_one_recipe_close_together_are_one_module_far_ones_another(rt):

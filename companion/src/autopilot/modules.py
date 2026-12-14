@@ -17,6 +17,8 @@ time.
   bottlenecks, supply, trace, scan) default to the box (tools.py).
 - Each module has its own alert slot and cool-down (areas.AreaWatch), so two modules do not
   block each other; sessions still run one at a time (one character: delegate.py).
+- Surfaces: a module lies on one surface (`surface`, default "nauvis": stored modules without one
+  are Nauvis's). An event is routed only to the modules of its own `surface`.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ MAX_MODULES = 40
 MAX_ITEMS = 12
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 NEAR_TILES = 32  # a lesson naming a position this close to a module's box is that module's
+HOME = "nauvis"  # the surface of a module, event or plan that names none
 
 
 class ModuleError(ValueError):
@@ -48,6 +51,7 @@ class Module:
     y2: float
     makes: tuple[str, ...] = ()
     takes: tuple[str, ...] = ()
+    surface: str = HOME
 
     @property
     def box(self) -> dict:
@@ -76,6 +80,8 @@ class Module:
             out["makes"] = list(self.makes)
         if self.takes:
             out["takes"] = list(self.takes)
+        if self.surface != HOME:
+            out["surface"] = self.surface
         return out
 
     def brief(self) -> str:
@@ -83,6 +89,8 @@ class Module:
         b = self.box
         out = (f"Module: {self.name}, box x {_n(b['x1'])}..{_n(b['x2'])}, "
                f"y {_n(b['y1'])}..{_n(b['y2'])}")
+        if self.surface != HOME:
+            out += f" on {self.surface}"
         if self.makes:
             out += f"; makes {', '.join(self.makes)}"
         if self.takes:
@@ -107,7 +115,8 @@ def _items(v: Any, what: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(i.strip() for i in v))
 
 
-def make(name: Any, box: Any, makes: Any = None, takes: Any = None) -> Module:
+def make(name: Any, box: Any, makes: Any = None, takes: Any = None,
+         surface: Any = None) -> Module:
     """A checked Module from a tool's arguments (ModuleError says what is wrong)."""
     if not isinstance(name, str) or not NAME_RE.match(name):
         raise ModuleError("name must be 1 to 32 characters: lower-case letters, digits, - and _, "
@@ -122,8 +131,11 @@ def make(name: Any, box: Any, makes: Any = None, takes: Any = None) -> Module:
     if x2 - x1 > MAX_SIDE or y2 - y1 > MAX_SIDE:
         raise ModuleError(f"box: at most {MAX_SIDE} tiles per side (one module is one part of "
                           "the base: split a bigger one)")
+    if surface is not None and not (isinstance(surface, str) and 0 < len(surface) <= 64):
+        raise ModuleError("surface must be a surface name, e.g. \"vulcanus\"")
     return Module(name, *(int(v) if v.is_integer() else v for v in (x1, y1, x2, y2)),
-                  makes=_items(makes, "makes"), takes=_items(takes, "takes"))
+                  makes=_items(makes, "makes"), takes=_items(takes, "takes"),
+                  surface=surface or HOME)
 
 
 # ------------------------------------------------------------------ the store
@@ -139,7 +151,8 @@ def load(path: Path | None) -> list[Module]:
     out = []
     for m in raw.get("modules") or [] if isinstance(raw, dict) else []:
         try:
-            out.append(make(m.get("name"), m.get("box"), m.get("makes"), m.get("takes")))
+            out.append(make(m.get("name"), m.get("box"), m.get("makes"), m.get("takes"),
+                            m.get("surface")))
         except (ModuleError, AttributeError):
             continue
     return out
@@ -167,14 +180,24 @@ def find(modules: list[Module], name: Any) -> Module | None:
 
 def overlaps(modules: list[Module], m: Module) -> list[str]:
     """Names of other modules whose boxes overlap m's (allowed; the smaller box wins a point)."""
-    return [x.name for x in modules if x.name != m.name and x.x1 < m.x2 and m.x1 < x.x2
-            and x.y1 < m.y2 and m.y1 < x.y2]
+    return [x.name for x in modules if x.name != m.name and x.surface == m.surface
+            and x.x1 < m.x2 and m.x1 < x.x2 and x.y1 < m.y2 and m.y1 < x.y2]
 
 
 # ------------------------------------------------------------------ routing
 
-def module_at(modules: list[Module], x: float, y: float) -> Module | None:
-    """The module whose box holds (x, y): the smallest when boxes overlap; None: none."""
+def on_surface(modules: list[Module], surface: Any) -> list[Module]:
+    """The modules of a surface (None: Nauvis, HOME)."""
+    s = surface if isinstance(surface, str) and surface else HOME
+    return [m for m in modules if m.surface == s]
+
+
+def module_at(modules: list[Module], x: float, y: float,
+              surface: Any = None) -> Module | None:
+    """The module whose box holds (x, y) on `surface` (None: any surface): the smallest when
+    boxes overlap; None: none."""
+    if surface is not None:
+        modules = on_surface(modules, surface)
     inside = [m for m in modules if m.contains(x, y)]
     return min(inside, key=lambda m: m.area) if inside else None
 
@@ -214,7 +237,9 @@ def module_of(modules: list[Module], event: Any) -> Module | None:
 def split(modules: list[Module], event: dict) -> list[tuple[str | None, dict]]:
     """An event as (module name or None, the event's part there). An event with groups or
     trains is split by where each one is (a part per module, its count the sum of its groups');
-    any other the module of its position. No modules: [(None, event)]."""
+    any other the module of its position. Only the modules of the event's surface count. No
+    modules there: [(None, event)]."""
+    modules = on_surface(modules, event.get("surface"))
     if not modules:
         return [(None, event)]
     key = next((k for k in GROUP_KEYS if isinstance(event.get(k), list) and event[k]), None)

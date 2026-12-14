@@ -178,7 +178,7 @@ function overview.read(surface)
   local total = #groups
   for i = #groups, overview.MAX_GROUPS + 1, -1 do groups[i] = nil end
   for _, g in ipairs(groups) do g._lost = nil end
-  return {groups = groups, groups_total = total, swept = swept,
+  return {groups = groups, groups_total = total, swept = swept, surface = surface.name,
           sweep_s = sweep_ticks and sweep.seconds(sweep_ticks) or nil, tick = game.tick}
 end
 

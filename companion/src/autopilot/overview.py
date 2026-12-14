@@ -71,11 +71,15 @@ def kind_of(group: dict, gd: Any) -> str:
     return "recipe"
 
 
-def plan_boxes(records: list[dict]) -> list[dict]:
+def plan_boxes(records: list[dict], surface: str | None = None) -> list[dict]:
     """Per stored plan: {name, area, keys {(entity name, recipe or None)}, box}; plans with no
-    entities are skipped. A plan's box spans its entities' centres."""
+    entities are skipped. A plan's box spans its entities' centres. `surface`: only the plans
+    built there (a record's `surface`, stamped when build_plan builds it; none: Nauvis)."""
     out = []
     for rec in records:
+        if surface is not None and isinstance(rec, dict) \
+                and (rec.get("surface") or "nauvis") != surface:
+            continue
         plan = rec.get("plan") if isinstance(rec, dict) else None
         ents = plan.get("entities") if isinstance(plan, dict) else None
         if not isinstance(ents, list):

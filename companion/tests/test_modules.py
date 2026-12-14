@@ -354,3 +354,98 @@ async def test_an_alert_in_a_module_wakes_that_modules_session(daemon, fake_game
     assert "Module: iron" in brief and "machines_down" in brief
     alert = kinds(run, "specialist_alert")
     assert alert and alert[0]["module"] == "iron"
+
+
+# ------------------------------------------------------------------ surfaces
+
+VULCAN = M.make("tungsten", [0, 0, 40, 30], surface="vulcanus")
+
+
+def test_a_module_lies_on_one_surface_and_old_stores_are_nauvis(tmp_path):
+    assert IRON.surface == "nauvis" and "surface" not in IRON.to_dict()
+    assert VULCAN.to_dict()["surface"] == "vulcanus" and "on vulcanus" in VULCAN.brief()
+    path = tmp_path / "modules.json"
+    path.write_text(json.dumps({"modules": [{"name": "old", "box": {"x1": 0, "y1": 0,
+                                                                     "x2": 5, "y2": 5}}]}))
+    [old] = M.load(path)
+    assert old.surface == "nauvis"
+    M.save(path, [old, VULCAN])
+    assert [m.surface for m in M.load(path)] == ["nauvis", "vulcanus"]
+    assert M.overlaps([IRON, VULCAN], VULCAN) == []  # the same box on another surface
+    with pytest.raises(M.ModuleError):
+        M.make("x", [0, 0, 1, 1], surface=3)
+
+
+def test_events_go_to_the_modules_of_their_own_surface():
+    mods = [IRON, VULCAN]
+    here = {"event": "supply_short", "item": "x", "at": {"x": 5, "y": 5}}
+    assert M.split(mods, here) == [("iron", here)]  # no surface: Nauvis
+    there = {**here, "surface": "vulcanus"}
+    assert M.split(mods, there) == [("tungsten", there)]
+    space = {**here, "surface": "platform-1"}
+    assert M.split(mods, space) == [(None, space)]
+    assert M.module_at(mods, 5, 5, "vulcanus") is VULCAN
+    assert M.module_at(mods, 5, 5, "nauvis") is IRON
+    w = areas.AreaWatch(("supply",), cooldown_s=0, modules=lambda: mods)
+    w.add({"events": [there]})
+    assert set(w.pending) == {"supply/tungsten"}
+
+
+async def test_the_modules_tool_takes_a_surface_and_keeps_it_on_replace(game, run, spec):
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    s = build_server(game, run, spec, delegation=d)
+    r = await s.dispatch("modules", {"name": "w", "box": [0, 0, 10, 10], "surface": "vulcanus"})
+    assert r["module"]["surface"] == "vulcanus"
+    r = await s.dispatch("modules", {"name": "w", "box": [0, 0, 20, 10]})
+    assert r["module"]["surface"] == "vulcanus"
+    r = await s.dispatch("modules", {"name": "n", "box": [0, 0, 10, 10]})
+    assert "surface" not in r["module"]  # yours: the fake character is on Nauvis
+
+
+def test_a_module_off_nauvis_reads_the_lessons_of_its_planet():
+    from pathlib import Path
+    import tempfile
+    adj = Path(tempfile.mkdtemp()) / "adjustments.jsonl"
+    for text in ("The chest at (30, 20) holds the coal for the furnaces.",
+                 "On vulcanus the belt at (10, 10) carries tungsten ore.",
+                 "Inserters drop on the far lane of a belt."):
+        lessons.append(adj, text, {"tool": "scan", "result_quote": "seen"})
+    there = lessons.prompt_section(None, adj, "supply", module=VULCAN)
+    assert "(10, 10)" in there and "far lane" in there and "(30, 20)" not in there
+    home = lessons.prompt_section(None, adj, "supply", module=IRON)
+    assert "(30, 20)" in home and "(10, 10)" not in home
+
+
+def test_the_overview_names_only_the_plans_of_its_surface():
+    from autopilot import overview
+    recs = [{"name": "a", "plan": {"entities": [{"name": "x", "x": 1, "y": 1}]}},
+            {"name": "b", "surface": "vulcanus",
+             "plan": {"entities": [{"name": "x", "x": 1, "y": 1}]}}]
+    assert [p["name"] for p in overview.plan_boxes(recs)] == ["a", "b"]
+    assert [p["name"] for p in overview.plan_boxes(recs, "nauvis")] == ["a"]
+    assert [p["name"] for p in overview.plan_boxes(recs, "vulcanus")] == ["b"]
+
+
+async def test_the_overview_picks_the_modules_of_the_surface_it_read(game, run, spec,
+                                                                     fake_game, live_run):
+    M.save(run.modules_path, [IRON, VULCAN])
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=False)
+    s = build_server(game, run, spec, delegation=d)
+    group = {"label": "iron-plate", "machines": {"stone-furnace": 8}, "count": 8,
+             "x1": 12, "y1": 4, "x2": 18, "y2": 20, "working_pct": 10}
+
+    async def ov(args):
+        return {"groups": [group], "groups_total": 1, "swept": True, "surface": "vulcanus"}
+    s.game.overview = ov
+    r = await s.dispatch("area_status", {})
+    assert r["modules"][0].startswith("tungsten "), r
+
+
+async def test_a_plan_built_off_nauvis_keeps_its_surface(tools):
+    srv = tools.server
+    store = srv._store()
+    store.save("smelt", {"plan": {"entities": [{"name": "x", "x": 1, "y": 1}]}})
+    srv._stamp_surface("smelt", {"surface": "vulcanus"})
+    assert store.load("smelt")["surface"] == "vulcanus"
+    srv._stamp_surface("smelt", {})
+    assert "surface" not in store.load("smelt")

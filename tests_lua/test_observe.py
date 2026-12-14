@@ -856,3 +856,12 @@ def test_scale_observations_need_a_run():
                       ("ap_tiles", {"x1": 0, "y1": 0, "x2": 5, "y2": 5}),
                       ("ap_finished", {"recipe": "iron-gear-wheel"})]:
         assert rt.invoke(cmd, args)["error"] == "no_run", cmd
+
+
+def test_self_names_its_surface_off_nauvis_only(lua_mod, observe):
+    lua = lua_mod.lua
+    p = make_player(lua_mod)
+    p.character.surface = lua.table_from({"name": "nauvis"})
+    assert "surface" not in lua_mod.to_py(observe.self(p))
+    p.character.surface = lua.table_from({"name": "vulcanus"})
+    assert lua_mod.to_py(observe.self(p))["surface"] == "vulcanus"
