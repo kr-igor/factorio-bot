@@ -175,10 +175,13 @@ class Daemon:
         return self.proc.returncode
 
 
-def find_run_dir(run_id: str, timeout_s: float = 30) -> Path:
+def find_run_dir(run_id: str, timeout_s: float = 30, before: set | None = None) -> Path:
+    """The run's directory; `before`: directories there before the take-over, never returned
+    (a fresh test map restarts the game's run counter, so a run id can repeat)."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        found = sorted(RUNS_DIR.glob(f"*-{run_id}")) if RUNS_DIR.exists() else []
+        found = sorted(p for p in (RUNS_DIR.glob(f"*-{run_id}") if RUNS_DIR.exists() else [])
+                       if p not in (before or set()))
         if found:
             return found[-1]
         time.sleep(0.2)
@@ -402,11 +405,12 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
             daemon = Daemon(h, E2E_DIR / f"daemon-{scenario}.log", claude_bin, extra_env)
             daemon.wait_polling()
             t0 = time.monotonic()
+            before = set(RUNS_DIR.glob("*")) if RUNS_DIR.exists() else set()
             r = h.rcon("dev_take_over", {"objective": objective})
             if not r.get("ok"):
                 raise RuntimeError(f"dev_take_over failed: {r}")
             run_id = r["run_id"]
-            run_dir = find_run_dir(run_id)
+            run_dir = find_run_dir(run_id, before=before)
             timeline = run_dir / "timeline.jsonl"
             n0 = 0
         tick0 = poll(h)["tick"]
@@ -508,7 +512,8 @@ def run(scenario: str, max_wall_s: float, max_calls: int, max_game_min: float | 
                    and (c.get("result") or {}).get("reason") != "why_required"]  # refused: no action
         checks = {
             "init_tools_only_factorio": bool(init.get("tools")) and all(
-                str(t).startswith("mcp__factorio__") for t in init["tools"]),
+                str(t).startswith("mcp__factorio__") or t == "ToolSearch"   # on-demand schemas
+                for t in init["tools"]),
             "isolation_ok": isolation.get("ok") is True,
             "every_action_has_why": all(isinstance(c.get("why"), str) and c["why"].strip()
                                         for c in actions),
@@ -662,10 +667,11 @@ def science_judges(h: Harness, scenario: str, summary: dict, checks: dict, calls
 def _fake_session(h: Harness, daemon: Daemon, objective: str, timeout_s: float) -> dict:
     """One fake-Claude session: take over with `objective`, wait for its run_end and the game
     back to idle; its run dir, tool calls and end."""
+    before = set(RUNS_DIR.glob("*")) if RUNS_DIR.exists() else set()
     r = h.rcon("dev_take_over", {"objective": objective})
     if not r.get("ok"):
         raise RuntimeError(f"dev_take_over failed: {r}")
-    run_dir = find_run_dir(r["run_id"])
+    run_dir = find_run_dir(r["run_id"], before=before)
     deadline = time.monotonic() + timeout_s
     while True:
         entries = read_jsonl(run_dir / "timeline.jsonl")
