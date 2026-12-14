@@ -414,7 +414,11 @@ async def test_resume_after_the_companion_died(fake_game, fake_claude, dsettings
     finally:
         await second.shutdown()
     assert kinds(run, "run_resume")[-1]["after"] == "companion_lost"
-    assert fake_claude.results()[-1]["results"][0]["notes"] == "before"
+    # the resume prompt carried the notebook: a read of it says unchanged
+    assert fake_claude.results()[-1]["results"][0]["notes"] == "unchanged since you last saw it"
+    resumed = fake_claude.launches()[-1]["argv"]
+    assert "## notebook" in resumed[resumed.index("-p") + 1]
+    assert "before" in resumed[resumed.index("-p") + 1]
 
 
 # ------------------------------------------------------------------ the long session
