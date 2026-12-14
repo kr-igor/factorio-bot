@@ -55,6 +55,7 @@ class Recipe:
     products: tuple[Amount, ...]
     enabled: bool
     hand_craftable: bool
+    allow_productivity: bool = False  # productivity modules allowed (ap_dump: true only)
 
     def made(self, item: str) -> float:
         """How many of `item` one craft makes (0 if it isn't a product)."""
@@ -69,6 +70,9 @@ class Item:
     place_result: str | None = None
     fuel_value_mj: float | None = None
     fuel_categories: tuple[str, ...] = ()
+    module_effects: dict | None = field(default=None, compare=False, hash=False)
+    module_category: str | None = None
+    module_tier: int | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,8 @@ class Entity:
     burner_effectivity: float | None = None
     pollution_per_min: float = 0.0
     placed_by: tuple[str, ...] = ()
+    module_slots: int = 0
+    allowed_effects: tuple[str, ...] | None = None  # None: not in the dump (unknown)
     raw: dict = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @property
@@ -148,14 +154,18 @@ def _recipe(r: dict) -> Recipe:
     return Recipe(name=r["name"], seconds=float(r.get("seconds") or 0),
                   categories=tuple(_list(r.get("categories"))),
                   ingredients=_amounts(r.get("ingredients")), products=_amounts(r.get("products")),
-                  enabled=r.get("enabled") is True, hand_craftable=r.get("hand_craftable") is True)
+                  enabled=r.get("enabled") is True, hand_craftable=r.get("hand_craftable") is True,
+                  allow_productivity=r.get("allow_productivity") is True)
 
 
 def _item(r: dict) -> Item:
     return Item(name=r["name"], type=r.get("type", "item"),
                 stack_size=int(r.get("stack_size") or 0),
                 place_result=r.get("place_result"), fuel_value_mj=r.get("fuel_value_mj"),
-                fuel_categories=tuple(_list(r.get("fuel_categories"))))
+                fuel_categories=tuple(_list(r.get("fuel_categories"))),
+                module_effects=r.get("module_effects") if isinstance(r.get("module_effects"),
+                                                                     dict) else None,
+                module_category=r.get("module_category"), module_tier=r.get("module_tier"))
 
 
 def _entity(r: dict) -> Entity:
@@ -176,7 +186,9 @@ def _entity(r: dict) -> Entity:
         fuel_categories=tuple(_list(r.get("fuel_categories"))),
         burner_effectivity=r.get("burner_effectivity"),
         pollution_per_min=(em.get("pollution") or 0.0) if isinstance(em, dict) else 0.0,
-        placed_by=tuple(_list(r.get("placed_by"))), raw=r)
+        placed_by=tuple(_list(r.get("placed_by"))), module_slots=int(r.get("module_slots") or 0),
+        allowed_effects=tuple(_list(r.get("allowed_effects"))) if "allowed_effects" in r else None,
+        raw=r)
 
 
 def _technology(r: dict) -> Technology:
@@ -196,6 +208,8 @@ class GameData:
     technologies: dict[str, Technology]
     _producers: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False,
                                                    compare=False)
+    # the dump carries the recipes' productivity flags (an older dump does not: then unknown)
+    _productivity_known: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def from_dump(cls, d: dict) -> GameData:
@@ -207,6 +221,7 @@ class GameData:
                 if name not in lst:
                     lst.append(name)
         return cls(game_version=str(d.get("game_version") or ""), recipes=recipes,
+                   _productivity_known=any(r.allow_productivity for r in recipes.values()),
                    items={r["name"]: _item(r) for r in _records(d.get("items"))},
                    entities={r["name"]: _entity(r) for r in _records(d.get("entities"))},
                    technologies={r["name"]: _technology(r)
@@ -235,6 +250,27 @@ class GameData:
         out = [e for e in self.entities.values()
                if category in e.crafting_categories and e.type != "character"]
         return sorted(out, key=lambda e: (e.crafting_speed or 0, e.name))
+
+    def module_refused(self, machine: str, recipe: str | None, module: str) -> str | None:
+        """Why `module` may not go into `machine` making `recipe` (the mod's module_slots.lua
+        rule, measured against the game: a beneficial effect the machine, or for productivity
+        the recipe, does not allow), or None. Facts missing from the dump: None (unknown)."""
+        it, ent = self.items.get(module), self.entities.get(machine)
+        if it is None or it.type != "module":
+            return f"{module} is not a module"
+        if ent is None or ent.module_slots == 0:
+            return f"{machine} has no module slots"
+        benefit = {"speed": 1, "productivity": 1, "quality": 1, "consumption": -1,
+                   "pollution": -1}
+        for effect, v in (it.module_effects or {}).items():
+            if effect in benefit and isinstance(v, (int, float)) and v * benefit[effect] > 0:
+                if ent.allowed_effects is not None and effect not in ent.allowed_effects:
+                    return f"{machine} takes no {effect} modules"
+                r = self.recipes.get(recipe) if recipe else None
+                if effect == "productivity" and r is not None and self._productivity_known \
+                        and not r.allow_productivity:
+                    return f"the recipe {recipe} does not allow productivity modules"
+        return None
 
     def researched(self) -> set[str]:
         return {n for n, t in self.technologies.items() if t.researched}

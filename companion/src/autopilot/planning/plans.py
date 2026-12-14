@@ -17,9 +17,10 @@ plain dicts out.
 - `progress(gd, plan, world)`: which of the plan's entities stand in the world exactly as planned
   (name, snapped position, the direction where it matters (DIRECTED, the same list as
   build_plan.lua's skip_built), an underground belt's end when the plan gives one), and which of
-  those machines still lack their planned recipe. Lines count per tile as build_plan lays them.
+  those machines still lack their planned recipe or module_items (ap_tiles' `modules`). Lines
+  count per tile as build_plan lays them.
 - `bill(gd, plan, world?, inventory?)`: the items of the whole plan and of what is not built
-  yet; against the inventory: what is short, the slots it needs, and the raw materials behind the
+  yet (module_items count as items: a built machine's only what it lacks); against the inventory: what is short, the slots it needs, and the raw materials behind the
   short items (hand-crafting recipes followed down to plates and other smelted or mined items,
   the ore behind the plates, the hand-crafting seconds at crafting speed 1; held intermediates
   are used first).
@@ -230,8 +231,20 @@ def _units(gd: GameData, plan: dict, world: dict | None = None) -> list[dict]:
     return units
 
 
+def _lacking(want: Any, have: Any) -> dict[str, int]:
+    """{module: n} of `want` (an entry's module_items) a machine holding `have` lacks."""
+    if not isinstance(want, dict):
+        return {}
+    have = have if isinstance(have, dict) else {}
+    return {k: n - int(have.get(k) or 0) for k, n in want.items()
+            if isinstance(n, int) and n > int(have.get(k) or 0)}
+
+
 def _mark(gd: GameData, units: list[dict], world: dict | None) -> None:
-    """Each part: built (as planned), needs_recipe (built, but its recipe isn't the plan's)."""
+    """Each part: built (as planned), needs_recipe (built, but its recipe isn't the plan's),
+    modules ({module: n} it still lacks of its module_items: all of them when not built, what
+    the world's machine does not hold when built: ap_tiles' `modules`). A unit's `items` are
+    what placing it takes, its `modules` the module items it lacks."""
     have = world_entities(gd, world)
     for u in units:
         for p in u["parts"]:
@@ -244,17 +257,23 @@ def _mark(gd: GameData, units: list[dict], world: dict | None) -> None:
             p["built"] = found is not None
             p["needs_recipe"] = bool(found is not None and p.get("recipe") and
                                      found.get("recipe") != p["recipe"])
-        u["done"] = all(p["built"] and not p["needs_recipe"] for p in u["parts"])
-        u["items"] = {}
+            p["modules"] = _lacking(p.get("module_items"),
+                                    found.get("modules") if found is not None else None)
+        u["done"] = all(p["built"] and not p["needs_recipe"] and not p["modules"]
+                        for p in u["parts"])
+        u["items"], u["modules"] = {}, {}
         for p in u["parts"]:
             if not p["built"]:
                 it = item_for(gd, p)
                 u["items"][it] = u["items"].get(it, 0) + 1
+            for it, n in p["modules"].items():
+                u["modules"][it] = u["modules"].get(it, 0) + n
 
 
 def progress(gd: GameData, plan: dict, world: dict | None) -> dict:
     """total / built / left entities (lines expanded), recipes_missing (built machines without
-    their planned recipe), done, and the items for what is left."""
+    their planned recipe), modules_missing (built machines lacking planned modules), done, and
+    the items for what is left (modules_left: the module items still to put in)."""
     units = _units(gd, plan, world)
     _mark(gd, units, world)
     parts = [p for u in units for p in u["parts"]]
@@ -264,10 +283,19 @@ def progress(gd: GameData, plan: dict, world: dict | None) -> dict:
         for it, n in u["items"].items():
             left_items[it] = left_items.get(it, 0) + n
     missing_recipes = sum(1 for p in parts if p["needs_recipe"])
-    return {"total": len(parts), "built": built, "left": len(parts) - built,
-            "recipes_missing": missing_recipes,
-            "done": built == len(parts) and missing_recipes == 0,
-            "left_items": dict(sorted(left_items.items()))}
+    missing_modules = sum(1 for p in parts if p["built"] and p["modules"])
+    mods_left: dict[str, int] = {}
+    for u in units:
+        for it, n in u["modules"].items():
+            mods_left[it] = mods_left.get(it, 0) + n
+    out = {"total": len(parts), "built": built, "left": len(parts) - built,
+           "recipes_missing": missing_recipes,
+           "done": built == len(parts) and missing_recipes == 0 and missing_modules == 0,
+           "left_items": dict(sorted(left_items.items()))}
+    if mods_left:
+        out["modules_missing"] = missing_modules
+        out["modules_left"] = dict(sorted(mods_left.items()))
+    return out
 
 
 # ------------------------------------------------------------------ the bill of materials
@@ -363,6 +391,10 @@ def bill(gd: GameData, plan: dict, world: dict | None = None,
             items[it] = items.get(it, 0) + 1
             if not p["built"]:
                 left[it] = left.get(it, 0) + 1
+            for m, n in (p.get("module_items") or {}).items():  # modules count as items
+                items[m] = items.get(m, 0) + n
+            for m, n in p["modules"].items():
+                left[m] = left.get(m, 0) + n
     parts = [p for u in units for p in u["parts"]]
     out: dict[str, Any] = {
         "entities": len(parts), "built": sum(1 for p in parts if p["built"]),
@@ -392,13 +424,13 @@ def bill(gd: GameData, plan: dict, world: dict | None = None,
 
 def _anchor(u: dict) -> tuple[float, float]:
     for p in u["parts"]:
-        if not p["built"] or p["needs_recipe"]:
+        if not p["built"] or p["needs_recipe"] or p["modules"]:
             return p["x"], p["y"]
     p = u["parts"][0]
     return p["x"], p["y"]
 
 
-ENTRY_KEYS = ("name", "x", "y", "direction", "item", "type", "recipe")
+ENTRY_KEYS = ("name", "x", "y", "direction", "item", "type", "recipe", "module_items")
 
 
 def next_chunk(gd: GameData, plan: dict, world: dict | None, inventory: dict[str, int],
@@ -430,6 +462,11 @@ def next_chunk(gd: GameData, plan: dict, world: dict | None, inventory: dict[str
         if any(inv.get(it, 0) < n for it, n in u["items"].items()):
             short.append(u)
             continue
+        if not u["items"] and u["modules"] and \
+                not any(p["needs_recipe"] for p in u["parts"]) and \
+                not any(inv.get(it, 0) > 0 for it in u["modules"]):
+            short.append(u)  # built; only modules missing, and none of them held
+            continue
         n = len(u["parts"])
         if size + n > cap:
             deferred.append(u)
@@ -452,16 +489,21 @@ def next_chunk(gd: GameData, plan: dict, world: dict | None, inventory: dict[str
     for u in short + deferred:
         for it, k in u["items"].items():
             rest[it] = rest.get(it, 0) + k
+        for it, k in u["modules"].items():
+            rest[it] = rest.get(it, 0) + k
     next_missing = {it: k - inv.get(it, 0) for it, k in sorted(rest.items())
                     if k > inv.get(it, 0)}
     parts = [p for u in units for p in u["parts"]]
     built = sum(1 for p in parts if p["built"])
     recipes = sum(1 for p in parts if p["needs_recipe"])
+    mods = sum(1 for p in parts if p["built"] and p["modules"])
+    prog = {"total": len(parts), "built": built, "left": len(parts) - built,
+            "recipes_missing": recipes, "done": built == len(parts) and recipes == 0 and mods == 0}
+    if mods:
+        prog["modules_missing"] = mods
     return {"entities": entities, "lines": lines, "map": {"entities": emap, "lines": lmap},
             "size": size,
-            "progress": {"total": len(parts), "built": built, "left": len(parts) - built,
-                         "recipes_missing": recipes,
-                         "done": built == len(parts) and recipes == 0},
+            "progress": prog,
             "units": {"total": len(units), "done": len(units) - len(pending),
                       "sent": len(chosen), "short": len(short), "deferred": len(deferred)},
             "next_missing": next_missing}

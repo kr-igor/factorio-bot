@@ -142,15 +142,13 @@ tool.
   was taken at. Many reads take a `surface` to read or order on another surface in remote view
   (`surfaces` lists them); alerts and `under_attack` name their `surface`.
 - **Game time, until the action ends:** `walk_to`, `ride`, `mine`, `mine_area`, `pickup`, `pickup_many`, `upgrade`,
-  `service`, `pave`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`.
-- **Instant, like a click:** `place`, `insert`, `take`, `equip`, `unequip`, `configure`,
-  `set_filters`, `set_splitter`, `set_requests`, `insert_modules`, `remove_modules`, `wire`,
-  `set_circuit`, `set_combinator`, `set_train_stop`, `set_schedule`, `rocket_silo`,
-  `platform_create`, `platform_schedule`, `platform_requests`, `landing_pad_requests`,
-  `platform_build`, `use_item`, `grid_insert`, `grid_remove`, `set_research`, `craft_cancel`,
-  `place_ghost`, `deconstruct_mark`, `cancel_mark`, `cancel_ghosts`. `entity` shows the
-  settings these set. What each does: its `tool_help`.
-- **Batches:** `do` runs 1 to 20 steps (`{tool, args}`; `{"unit_number_of": k}` is what step k built) in one call, stopping at the first that fails; `tool_help` has the rest.
+  `service`, `pave`, `place_line`, `build_plan`, `shoot`, `attack_base`, `wait`, `continue_command`,
+  an area `insert_modules`.
+- **Instant, like a click:** every other action (`place`, `insert`, `take`, `configure`, the
+  settings, circuit, train, platform, ghost and armor tools, `set_research`, `craft_cancel`).
+  `entity` shows the settings they set; `tool_help` says what each does.
+- **Batches:** `do` runs 1 to 20 steps in one call, stopping at the first that fails; see its
+  `tool_help`.
 - **Combat:** while another action runs, your gun answers an enemy that hits you (`defended`),
   and such a hit no longer interrupts it unless your health is low or you have no ammunition.
 - **Ghosts and robots:** `place_ghost` (and `build_plan` with `as_ghosts`) orders ghosts anywhere
@@ -174,8 +172,8 @@ tool.
 - Hand mining (`mine`: trees, rocks, ore): about 2.7 tiles to the target's edge.
 - `walk_to` stops within about 1 tile of the point you give. Aim at an ore tile itself, or at a
   point about 1 tile beside a tree or rock (they block walking).
-- Only `walk_to`, `ride`, `mine_area`, `pickup_many`, `service`, `pave`, `place_line` and
-  `build_plan` move you.
+- Only `walk_to`, `ride` and the actions over an area or a list (`mine_area`, `pickup_many`,
+  `upgrade`, `service`, `pave`, `place_line`, `build_plan`, an area `insert_modules`) move you.
 - At the start your map shows about 224 tiles each way around spawn; as you walk, about 64 tiles
   around you are revealed. Beyond that is unknown land (`uncharted_chunks` in `scan`, `map` and
   `pollution`), not empty land; the planning tools don't check or route across it. `walk_to` into
@@ -280,6 +278,11 @@ armor and keep its grid full of four kinds of equipment: protection (energy shie
 personal laser defence), speed (exoskeletons, +30% each), power (portable solar, batteries, later
 a reactor) enough for the rest, and a personal roboport with construction robots in inventory.
 Upgrade it as better armor and equipment are researched.
+
+**Module items** (once researched): productivity modules in machines making intermediates or
+science and in labs; speed modules in beacons around those; efficiency modules where pollution or
+power limits you. Plans carry them (`module_items`); fill a hand-built block with an area
+`insert_modules`.
 
 **Move faster:** `pave` the routes you walk often (between bus, smelting, science and where you
 build) with stone brick, later concrete (+30% / +40%). Keep a fuelled car where you work:

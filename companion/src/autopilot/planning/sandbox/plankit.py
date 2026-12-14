@@ -443,7 +443,7 @@ def drill(name, direction=NORTH):
 
 # --- plan entries --------------------------------------------------------------------------------
 
-def entity(name, x, y, direction=None, recipe=None, type=None, item=None):
+def entity(name, x, y, direction=None, recipe=None, type=None, item=None, module_items=None):
     """One plan entity (names checked)."""
     fn = "entity"
     _proto(fn, name)
@@ -465,7 +465,20 @@ def entity(name, x, y, direction=None, recipe=None, type=None, item=None):
         if item not in _section(fn, "items"):
             _fail(fn, f"unknown item name {item!r}")
         out["item"] = item
+    if module_items is not None:
+        if _type_of(module_items) is not dict or not module_items:
+            _fail(fn, "module_items must be a non-empty dict {module: count}", TypeError)
+        for k, n in module_items.items():
+            _name(fn, k, "item")
+            if k not in _section(fn, "items"):
+                _fail(fn, f"unknown item name {k!r}")
+            if _type_of(n) is not int or n < 1:
+                _fail(fn, f"module_items[{k!r}] must be a positive int, got {n!r}"[:200])
+        out["module_items"] = dict(module_items)
     return out
+
+
+_type_of = type  # entity() shadows `type` with its own argument
 
 
 def line(item, start, end, direction=None, underground=None):

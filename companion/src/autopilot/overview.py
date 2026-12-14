@@ -7,7 +7,8 @@ items and down reasons. Here each module becomes one short line:
 
 - `modules`: the modules that are not fine (working under OK_PCT, or with machines down), worst
   first, at most MODULE_LINES: "<plan> <label> x<count> @x,y: 64% working, ~3.1 of 4.8/s;
-  no_ingredients 30% (copper-cable); no_power 2". `<plan>` is the stored plan the module stands
+  no_ingredients 30% (copper-cable); no_power 2; modules 3/12 filled" (the last only once
+  modules matter and while some machine's module slots are not all filled). `<plan>` is the stored plan the module stands
   in (the smallest plan whose machines of that label and name cover the module's box), when
   one does; a module the planner named with `modules` (modules.py, `region_boxes`) whose box
   holds the group's centre names it first; the rates are the main product at base crafting speed (no modules or beacons),
@@ -171,7 +172,22 @@ def module_line(g: dict, gd: Any, plans: list[dict]) -> str:
     down = g.get("down") or {}
     if isinstance(down, dict) and down:
         parts.append(", ".join(f"{r} {n}" for r, n in sorted(down.items())))
+    mods = module_text(g)
+    if mods:
+        parts.append(mods)
     return f"{head} {'; '.join(parts)}"
+
+
+def module_text(g: dict) -> str | None:
+    """"modules 3/12 filled" (machines with every module slot filled / with module slots) while
+    some are not full; the mod sends module_fill only once modules matter (a module recipe
+    enabled, or one held), so an early factory's lines stay as they were."""
+    mf = g.get("module_fill")
+    if not isinstance(mf, dict) or not _num(mf.get("machines")) or not _num(mf.get("full")):
+        return None
+    if mf["machines"] <= 0 or mf["full"] >= mf["machines"]:
+        return None
+    return f"modules {mf['full']}/{mf['machines']} filled"
 
 
 def fine(g: dict) -> bool:
@@ -182,7 +198,8 @@ def fine(g: dict) -> bool:
 def ok_entry(g: dict, gd: Any, plans: list[dict]) -> str:
     _, mx = max_rate(g, gd)
     rate = f" {rate_text(mx)}/s" if mx else ""
-    return f"{_name(g, gd, plans)} x{g.get('count', 0)}{rate}"
+    mods = module_text(g)
+    return f"{_name(g, gd, plans)} x{g.get('count', 0)}{rate}" + (f", {mods}" if mods else "")
 
 
 def power_lines(power: Any) -> list[str]:

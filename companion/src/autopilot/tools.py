@@ -256,7 +256,9 @@ MAX_REQUEST_COUNT = 1_000_000
 MAX_SERVICE_ITEMS = 20  # service: insert / take / keep entries
 SERVICE_REMAINING_LISTED = 100  # service: report.remaining unit_numbers listed
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
-PLANNING_ENTITY_KEYS = PLAN_ENTITY_KEYS + ("recipe",)  # planning tools: the plan format's recipe
+# planning tools: the plan format's recipe and item modules ({module: count}, module_slots.lua)
+PLANNING_ENTITY_KEYS = PLAN_ENTITY_KEYS + ("recipe", "module_items")
+MAX_MODULE_SLOTS = 8  # module_items: per machine (the game's most is 5: an electromagnetic plant)
 PLAN_LINE_KEYS = ("item", "from", "to", "direction", "underground")
 UG_TYPES = ("input", "output")  # an underground belt's end
 # Claude Code is launched with MCP_TOOL_TIMEOUT=600000 ms. A tool call must return well before
@@ -585,7 +587,26 @@ def _plan_entity(i: int, e: Any, keys: tuple[str, ...] = PLAN_ENTITY_KEYS) -> di
             raise ArgError("bad_args", f"{where}: recipe must be a recipe name, got "
                            f"{e['recipe']!r}")
         out["recipe"] = e["recipe"]
+    if "module_items" in keys and _given(e, "module_items"):
+        out["module_items"] = _module_items(e["module_items"], where)
     return out
+
+
+def _module_items(v: Any, where: str) -> dict[str, int]:
+    """A plan entry's module_items: {module item: count}, counts 1..MAX_MODULE_SLOTS in all."""
+    if not isinstance(v, dict) or not v:
+        raise ArgError("bad_args", f"{where}: module_items must be an object {{module: count}}, "
+                       f"e.g. {{\"productivity-module\": 4}}, got {v!r}")
+    for k, n in v.items():
+        if not isinstance(k, str) or not PROTOTYPE_NAME_RE.match(k):
+            raise ArgError("bad_args", f"{where}: module_items: {k!r} is not an item name")
+        if not _is_int(n) or n < 1:
+            raise ArgError("bad_args", f"{where}: module_items[{k}] must be a positive "
+                           f"integer, got {n!r}")
+    if sum(v.values()) > MAX_MODULE_SLOTS:
+        raise ArgError("bad_args", f"{where}: module_items: {sum(v.values())} modules; a "
+                       f"machine has at most {MAX_MODULE_SLOTS} module slots")
+    return dict(v)
 
 
 def _item(args: dict, key: str, *, required: bool) -> str | None:
@@ -1667,6 +1688,15 @@ class FactorioServer(MCPServer):
             for f in rep.get("failed") or []:
                 if len(total["failed"]) < 10:
                     total["failed"].append(f)
+            mi = rep.get("module_items")
+            if isinstance(mi, dict):
+                tm = total.setdefault("module_items", {"requested": {}})
+                for k, v in (mi.get("requested") or {}).items():
+                    tm["requested"][k] = tm["requested"].get(k, 0) + v
+                for f in mi.get("failed") or []:
+                    tm.setdefault("failed", [])
+                    if len(tm["failed"]) < 10:
+                        tm["failed"].append(f)
             if result.get("status") != protocol.S_FINISHED:
                 status, reason = result.get("status"), result.get("reason")
         if not total["failed_total"]:
@@ -1900,6 +1930,13 @@ class FactorioServer(MCPServer):
             protocol.SET_REQUESTS, game_args, **self._wait_kwargs()))
 
     async def _insert_modules(self, args: dict) -> dict:
+        corners = [k for k in ("x1", "y1", "x2", "y2") if _given(args, k)]
+        if corners:
+            return await self._insert_modules_area(args)
+        for k in ("entity", "recipe", "replace"):
+            if _given(args, k):
+                raise ArgError("bad_args", f"{k} is for an area (x1, y1, x2, y2); one machine "
+                               "is given by unit_number")
         game_args: dict[str, Any] = {"unit_number": _unit_number(args),
                                      "module": _item(args, "module", required=True)}
         if _given(args, "count"):
@@ -1910,6 +1947,45 @@ class FactorioServer(MCPServer):
             game_args["count"] = count
         return self._action_result(await self.game.run_command(
             protocol.INSERT_MODULES, game_args, **self._wait_kwargs()))
+
+    async def _insert_modules_area(self, args: dict) -> dict:
+        """insert_modules over an area: every matching machine filled (actions/module_area.lua)."""
+        if _given(args, "unit_number"):
+            raise ArgError("bad_args", "give unit_number (one machine) or x1, y1, x2, y2 (an "
+                           "area), not both")
+        area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
+        if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
+            raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
+                           "is the area's top-left corner)")
+        if area["x2"] - area["x1"] > MAX_UPGRADE_SIDE or \
+                area["y2"] - area["y1"] > MAX_UPGRADE_SIDE:
+            raise ArgError("bad_args", f"the area is at most {MAX_UPGRADE_SIDE} tiles per side: "
+                           "split it")
+        game_args: dict[str, Any] = {**area, "module": _item(args, "module", required=True)}
+        if _given(args, "count"):
+            count = args["count"]
+            if not _is_int(count) or not 1 <= count <= MAX_MODULE_SLOTS:
+                raise ArgError("bad_args", f"count (per machine) must be an integer from 1 to "
+                               f"{MAX_MODULE_SLOTS}, got {count!r}")
+            game_args["count"] = count
+        for k in ("entity", "recipe"):
+            if _given(args, k):
+                v = args[k]
+                if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
+                    raise ArgError("bad_args", f"{k} must be a name like \"assembling-machine-2\", "
+                                   f"got {v!r}")
+                game_args[k] = v
+        if _given(args, "replace"):
+            if not isinstance(args["replace"], bool):
+                raise ArgError("bad_args", f"replace must be true or false, got "
+                               f"{args['replace']!r}")
+            game_args["replace"] = args["replace"]
+        result = shaping.drop_trivial_events(self._action_result(await self.game.run_command(
+            protocol.INSERT_MODULES_AREA, game_args, **self._wait_kwargs())), any_status=True)
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "skipped_at")
+        return result
 
     async def _remove_modules(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"unit_number": _unit_number(args)}
@@ -4093,6 +4169,12 @@ class FactorioServer(MCPServer):
         for key in ("detail", "walked", "ticks", "missing_items", "picked_up", "left_on_ground"):
             if rep.get(key) not in (None, {}, []):
                 out[key] = rep[key]
+        if isinstance(rep.get("module_items"), dict):
+            mi = dict(rep["module_items"])
+            if isinstance(mi.get("failed"), list):
+                mi["failed"] = [plans.plan_ref(x, cmap) for x in mi["failed"]
+                                if isinstance(x, dict)]
+            out["module_items"] = mi
         if result.get("status") != protocol.S_YIELDED:
             self._chunk = None
             try:
@@ -5790,13 +5872,16 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def build_plan(
         why: Why,
         entities: Annotated[list[dict[str, Any]] | None, Field(
-            description="[{\"name\": entity, \"x\", \"y\", \"direction\"?, \"item\"? (default: "
-                        "the usual item), \"type\"?, \"recipe\"?}], at most 300; positions as "
-                        "for place. type: an underground belt's end, input or output; direction "
+            description="[{\"name\", \"x\", \"y\", \"direction\"?, \"item\"?, \"type\"?, "
+                        "\"recipe\"?, \"module_items\"?}], at most 300. Positions as for place; "
+                        "item: default the usual one. type: an underground belt's "
+                        "end, input or output; direction "
                         "is the way items travel for both ends. Without a type, along each line "
                         "the first is the input and the next within reach its output. recipe: "
                         "an assembling machine's, set right after it is placed (as configure "
-                        "does).")] = None,
+                        "does). module_items {module: n}: put in from your inventory after "
+                        "that (report.module_items: moved, short, failed; never blocks); as "
+                        "ghosts the robots bring them.")] = None,
         lines: Annotated[list[dict[str, Any]] | None, Field(
             description="Straight lines, each as place_line takes it: [{\"item\", \"from\", "
                         "\"to\", \"direction\"?, \"underground\"?}].")] = None,
@@ -6263,13 +6348,30 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                               if v is not None}))
 
     async def insert_modules(
-        unit_number: Annotated[int, Field(description="The machine's unit_number.")],
         module: Annotated[str, Field(description="A module you hold, e.g. speed-module.")],
         why: Why,
-        count: Annotated[int | None, Field(description="How many (default 1).")] = None,
+        unit_number: Annotated[int | None, Field(
+            description="One machine within reach.")] = None,
+        count: Annotated[int | None, Field(
+            description="One machine: how many to add (default 1). Area: how many each "
+                        "machine should hold (default all its slots).")] = None,
+        x1: Annotated[float | None, Field(description="Area mode: the corners (at most 64 x 64 "
+                                                      "tiles) instead of unit_number.")] = None,
+        y1: Annotated[float | None, Field(description="See x1.")] = None,
+        x2: Annotated[float | None, Field(description="See x1.")] = None,
+        y2: Annotated[float | None, Field(description="See x1.")] = None,
+        entity: Annotated[str | None, Field(description="Area: only machines of this name.")]
+        = None,
+        recipe: Annotated[str | None, Field(description="Area: only machines making this.")]
+        = None,
+        replace: Annotated[bool | None, Field(
+            description="Area: take out lower tiers of the same module kind to make room (they "
+                        "come back to you).")] = None,
     ) -> str:
-        """Put modules from your inventory into the module slots of an assembler, furnace, drill, lab or beacon, as clicks: instant, within reach. finished: report.moved, report.slots (index, module), report.settings.modules. blocked (nothing changed): out_of_reach, no_item (report.have), slots_full (report.free), module_not_allowed (the machine or its recipe takes no such module, e.g. productivity)."""
-        args = {"unit_number": unit_number, "module": module, "count": count, "why": why}
+        """Put modules from your inventory into machines' module slots (assembler, furnace, drill, lab, beacon). One machine (unit_number): clicks, instant, within reach; finished: report.moved, report.slots; blocked (nothing changed): out_of_reach, no_item (report.have), slots_full (report.free), module_not_allowed (the machine or its recipe refuses it: productivity only where the recipe allows it, mostly intermediates and science). An area (x1..y2): every machine there, nearest first, walking as needed, each filled up to count; report {filled (machines), used, replaced?, already, skipped {reason: n}, short_of?}; running out ends blocked no_item."""
+        args = {"unit_number": unit_number, "module": module, "count": count, "why": why,
+                "x1": x1, "y1": y1, "x2": x2, "y2": y2, "entity": entity, "recipe": recipe,
+                "replace": replace}
         return dumps(await server.dispatch("insert_modules", {k: v for k, v in args.items()
                                                               if v is not None}))
 
@@ -7376,7 +7478,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         the plan's belt carries its items in, and your poles count as a power source only
         when their network has power (world_network_unpowered warns otherwise). Then
         no_power names the nearest pole and burner_not_fed the nearest belt of yours carrying
-        a fuel it burns. junction_risk warnings: where a side-load, an inserter's or drill's
+        a fuel it burns. module_items: at most the machine's module slots (module_slots),
+        each module one the machine and its recipe take (module_not_allowed: productivity only
+        where the recipe allows it). junction_risk warnings: where a side-load, an inserter's or drill's
         drop or a splitter input joins a lane, the items it can bring that nothing downstream
         takes (unwanted) or that mix into a lane carrying another item (mixes_with): a
         side-load fills only the near lane, and only whenever that lane has a gap, so a
@@ -7556,7 +7660,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         slots_needed (inventory slots the short items fill), to_make (hand-crafting the short
         items from what you hold: crafts per recipe, craft_seconds at crafting speed 1, raw
         (plates and other smelted or mined items still needed), ore (behind those plates),
-        machine_only (no hand recipe))."""
+        machine_only (no hand recipe)). Module items count too (left: what a built machine
+        still lacks)."""
         args = {"plan_name": plan_name, "plan": plan, "have": have}
         return dumps(await server.dispatch("plan_bill", {k: v for k, v in args.items()
                                                          if v is not None}))

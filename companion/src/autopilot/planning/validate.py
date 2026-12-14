@@ -38,7 +38,10 @@ underground belt is an input or an output (`type`; without one, build_plan's rul
 the first is an input, the next within reach its output); `direction` is the way items travel for
 both ends; an input pairs with the first underground belt of its name ahead within its max
 distance when that is an output facing the same way (measured 2.1.25); a pipe-to-ground
-pairs with the next one along the axis facing back, at most 10 tiles apart (9 between).
+pairs with the next one along the axis facing back, at most 10 tiles apart (9 between); an
+entry's module_items fit the machine's module slots and each module's beneficial effects are
+allowed by the machine and, for productivity, the recipe (GameData.module_refused: the mod's
+module_slots.lua rule, which the in-game test matches against the game's own check).
 """
 from __future__ import annotations
 
@@ -1193,6 +1196,7 @@ def validate(gd: GameData, plan: dict, world: dict | None = None, inputs: Any = 
     _belts(gd, parts, w, occ, rep, stats)
     _fluids(gd, parts, w, rep, stats)
     _power(gd, parts, w, rep, stats)
+    _modules(gd, parts, rep)
     lanes_ok = not any(f["code"] in ("unknown_entity", "bad_line") for f in rep.errors)
     _fuel(gd, plan, parts, ends, rep, stats, w, inputs, lanes_ok)
     if lanes_ok:
@@ -1219,6 +1223,26 @@ def validate(gd: GameData, plan: dict, world: dict | None = None, inputs: Any = 
     else:
         head["world"] = "not checked (no world given): the plan against itself only"
     return _result(rep, {**head, **stats})
+
+
+def _modules(gd: GameData, plan_parts: list[dict], rep: _Report) -> None:
+    """An entry's module_items: module items, at most the machine's module slots, and each one
+    the machine and its recipe take (gd.module_refused: the mod's rule, measured)."""
+    for p in plan_parts:
+        want = p.get("module_items")
+        if not isinstance(want, dict) or not want:
+            continue
+        ent = gd.entities.get(p["name"])
+        slots = ent.module_slots if ent is not None else 0
+        n = sum(v for v in want.values() if isinstance(v, int))
+        if n > slots:
+            rep.error("module_slots", p, f"asks for {n} modules; {p['name']} has {slots} "
+                      "module slots.")
+            continue
+        for m in sorted(want):
+            why = gd.module_refused(p["name"], p.get("recipe"), m)
+            if why:
+                rep.error("module_not_allowed", p, f"module_items: {why}.")
 
 
 def _result(rep: _Report, stats: dict) -> dict:
