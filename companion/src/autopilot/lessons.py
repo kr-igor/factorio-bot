@@ -19,7 +19,7 @@ a failed tool call carries the lessons that name the tool or its topic (for_tool
 session. So a game keeps many lessons while a session reads only the ones it can use.
 
 Scopes: a lesson of yours is about the tools or the game's mechanics, true in every game, so it
-is also kept in the global store (GLOBAL_FILE beside the games' lineage folders: every game of
+is also kept in the global store (unless it names map positions: about_this_map) (GLOBAL_FILE beside the games' lineage folders: every game of
 this runs directory reads it; trials have their own runs directory). The player's window notes
 stay with their game. A lesson naming a planet or space platforms (PLACES) is read only once that
 place is in play (named in the objective or the notebook); the rest hold everywhere.
@@ -119,6 +119,28 @@ def _norm(s: str) -> str:
     return " ".join(s.split()).lower()
 
 
+_WORD = re.compile(r"[a-z0-9_]+")
+SAME_WORDS = 0.5   # share of words in common that makes two lessons the same one
+
+
+def _same(a: str, b: str) -> bool:
+    """The same lesson in other words: equal, or most of their words in common."""
+    if _norm(a) == _norm(b):
+        return True
+    wa, wb = set(_WORD.findall(a.lower())), set(_WORD.findall(b.lower()))
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= SAME_WORDS
+
+
+# a map position: "(65, 54.8)", "x=35.5", "y≈25", "at -243,300"
+_MAP_PLACE = re.compile(r"\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+|(?<![a-z0-9_])[xy]\s*[=≈<>]\s*-?\d"
+                        r"|(?<![a-z0-9_])at\s+-?\d+(?:\.\d+)?\s*,\s*-?\d")
+
+
+def about_this_map(text: str) -> bool:
+    """A lesson naming map positions: true of this game's map only, never kept globally."""
+    return _MAP_PLACE.search(text.lower()) is not None
+
+
 def repo_items(path: Path | None) -> list[str]:
     """The list items of the repo's rules and lessons file."""
     try:
@@ -173,7 +195,7 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
              "text": text, "evidence": ev}
     out = _write(path, entry)
     shared = global_path(path)
-    if shared is not None:
+    if shared is not None and not about_this_map(text):
         try:
             _write(shared, entry)  # true in every game: kept for the next ones too
         except (LessonError, OSError):
@@ -184,7 +206,7 @@ def append(path: Path, text, evidence, source: str = "claude") -> dict:
 def _write(path: Path, entry: dict) -> dict:
     """Append `entry` unless the text is already there or the file is full."""
     existing = entries(path)
-    if any(_norm(e["text"]) == _norm(entry["text"]) for e in existing):
+    if any(_same(e["text"], entry["text"]) for e in existing):
         raise LessonError("duplicate_lesson", "this lesson is already recorded")
     line = json.dumps(entry, ensure_ascii=False) + "\n"
     size = path.stat().st_size if path.exists() else 0
@@ -248,7 +270,7 @@ def _all(adjustments_path: Path | None) -> list[dict]:
     mine = entries(adjustments_path)
     seen = {_norm(e["text"]) for e in mine}
     shared = [dict(e, scope="global") for e in entries(global_path(adjustments_path))
-              if _norm(e["text"]) not in seen]
+              if _norm(e["text"]) not in seen and not about_this_map(e["text"])]
     return shared + mine
 
 

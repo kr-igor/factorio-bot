@@ -246,3 +246,14 @@ def test_test_chart_marks_count_only_with_devtools():
     tree(plain, 5, 5)
     honesty(plain).test_chart_mark(plain.world.surface, -1, -1, 0, 0)  # storage set by hand
     assert plain.invoke("ap_scan", {"radius": 10})["trees"]["count"] == 0
+
+
+def test_scan_centres_on_x_y_on_the_characters_own_surface(rt):
+    tree(rt, 5, 5)
+    tree(rt, 300, 5, name="tree-02")
+    near = rt.invoke("ap_scan", {"radius": 10})
+    assert [t["name"] for t in near["trees"]["nearest"]] == ["tree-01"]
+    far = rt.invoke("ap_scan", {"radius": 10, "x": 300, "y": 5})
+    assert [t["name"] for t in far["trees"]["nearest"]] == ["tree-02"]
+    bad = rt.invoke("ap_scan", {"radius": 10, "x": 300})
+    assert bad["ok"] is False and "x and y go together" in json.dumps(bad)

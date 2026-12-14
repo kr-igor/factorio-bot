@@ -4615,8 +4615,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         since: Since = None,
         surface: Surface = None,
         x: Annotated[float | None, Field(
-            description="With surface: the centre of the scan on that surface (remote view, "
-                        "charted ground only).")] = None,
+            description="The centre of the scan (remote view, charted ground only); default: "
+                        "you.")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
     ) -> str:
         """What is around you within `radius` tiles; no game time passes.

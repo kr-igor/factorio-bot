@@ -150,3 +150,17 @@ def test_lessons_are_global_and_places_wait_for_their_planet(tmp_path):
     assert lessons.prompt_section(None, two).count("splitter") == 1
     assert lessons.global_path(tmp_path / "adjustments.jsonl") is None
     assert lessons.places_of("send the space platform to Vulcanus") == {"space", "vulcanus"}
+
+
+def test_map_lessons_stay_with_their_game_and_rewordings_are_duplicates(tmp_path):
+    ev = {"tool": "t", "result_quote": "q"}
+    one = tmp_path / "runs" / "lineages" / "a" / "adjustments.jsonl"
+    lessons.append(one, "walk_to gets stuck at (65,54.8); go via (70,62).", ev)
+    lessons.append(one, "Plates only enter the x=35.5 belt below y≈25.", ev)
+    lessons.append(one, "A yellow belt carries 15 items/s, 7.5 per lane.", ev)
+    shared = [e["text"] for e in lessons.entries(lessons.global_path(one))]
+    assert shared == ["A yellow belt carries 15 items/s, 7.5 per lane."]
+    with pytest.raises(lessons.LessonError) as x:
+        lessons.append(one, "A yellow belt carries 15 items/s: 7.5 per lane.", ev)
+    assert x.value.code == "duplicate_lesson"
+    assert not lessons._same("A splitter keeps both lanes.", "A yellow belt carries 15 items/s.")

@@ -429,15 +429,21 @@ bridge.register("ap_scan", function(args)
   end
   local character = observed_character()
   local centre = character
+  local surface = character.surface
   if args.surface ~= nil then
-    local surface, why = surfaces.lookup(character.force, args.surface, character)
+    local why
+    surface, why = surfaces.lookup(character.force, args.surface, character)
     if surface == nil then bridge.fail("bad_args", why) end
-    if surface ~= character.surface then
-      if not (targets.finite(args.x) and targets.finite(args.y)) then
-        bridge.fail("bad_args", "scan of another surface needs x and y (the centre, in remote view)")
-      end
-      centre = {position = {x = args.x, y = args.y}, force = character.force, surface = surface}
-    end
+  end
+  local at = targets.finite(args.x) and targets.finite(args.y)
+  if (args.x ~= nil or args.y ~= nil) and not at then
+    bridge.fail("bad_args", "x and y go together: the centre of the scan")
+  end
+  if surface ~= character.surface and not at then
+    bridge.fail("bad_args", "scan of another surface needs x and y (the centre, in remote view)")
+  end
+  if at then  -- remote view: centred on (x, y), charted ground only
+    centre = {position = {x = args.x, y = args.y}, force = character.force, surface = surface}
   end
   return observe.scan(centre, radius, types)
 end)
