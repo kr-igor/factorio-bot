@@ -368,6 +368,39 @@ def test_walk_to_ignores_an_empty_car(rd):
     assert "via_car" not in events(rd.status("w1"))
 
 
+def test_walk_to_by_car_drives_a_detour_around_a_nest_and_refuses_a_goal_in_one(rd):
+    rd.lua.execute('world.enemy = { name = "enemy" }')
+    nest = rd.add_entity(name="biter-spawner", type="unit-spawner", x=80, y=0, half=1,
+                         force=rd.world.enemy)
+    nest.unit_number = 9001
+    car(rd, x=10)
+    rd.act("w0", "walk_to", {"x": 90, "y": 0})
+    s = rd.status("w0")
+    assert s["status"] == "blocked" and s["reason"] == "goal_in_enemy_zone"
+    rd.act("w1", "walk_to", {"x": 160, "y": 0})
+    s = rd.status("w1")
+    assert "enemy_detour" in events(s) and "via_car" in events(s)
+    rd.path_found([(8, 0)])  # the walk to the car
+    until_done(rd, "w1", ticks=200)
+    assert rd.character.vehicle is not None
+    goals = []
+    done = [len(rd.path_requests()) - 1]  # the first car leg is not answered yet
+
+    def answer():
+        reqs = rd.path_requests()
+        while done[0] < len(reqs):
+            g = reqs[done[0]].params.goal
+            goals.append((g.x, g.y))
+            done[0] += 1
+            rd.path_found([(g.x, g.y)], request=done[0])
+    g = rd.path_requests()[-1].params.goal
+    assert math.hypot(g.x - 80, g.y) > 40  # the first leg is a waypoint around the nest
+    s = until_done(rd, "w1", ticks=6000, each=answer)
+    assert s["status"] == "finished", s
+    assert s["report"]["detour"]["bases"][0]["spawners"] == 1
+    assert len(goals) >= 2
+
+
 # ------------------------------------------------------------------ trains
 
 def setup_line(rd, manual=True, fuel=10):
