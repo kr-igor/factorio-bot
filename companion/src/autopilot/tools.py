@@ -5925,15 +5925,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "tiles: report.via).")] = None,
                       through_enemies: Annotated[bool | None, Field(
             description="true: ignore known enemy bases (when armed).")] = None) -> str:
-        """Walk to (x, y) at walking speed along a path the game finds, detouring around known
-        enemy bases; you stop within about 1 tile of it. Game time passes while you walk. finished:
+        """Walk to (x, y) along the game's path, around known enemy bases; you stop within about
+        1 tile of it. Game time passes while you walk. finished:
         report.position, distance_walked, detour?, warning?. blocked: goal_in_enemy_zone,
-        enemy_on_route (report.bases, waypoints), goal_uncharted (the point is in ungenerated or uncharted land;
-        report.nearest_charted is the last charted point toward it), no_path (nothing leads
-        there: choose another point) or stuck
-        (something is in the way: walk around it in shorter legs). Paths go only through land
-        your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
-        walk to the edge of what your map shows and go on from there."""
+        enemy_on_route (report.bases, waypoints), goal_uncharted (report.nearest_charted: the
+        last charted point toward it), no_path (choose another point) or stuck (walk around it in
+        shorter legs). Paths go only through charted land (about 2 chunks around you are revealed
+        as you walk): for a long trip, walk to its edge and go on from there."""
         args = {"x": x, "y": y, "why": why, "car": car, "through_enemies": through_enemies}
         return dumps(await server.dispatch("walk_to", {k: v for k, v in args.items()
                                                        if v is not None}))
@@ -6046,25 +6044,23 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def upgrade(
         x1: Coord, y1: Coord, x2: Coord, y2: Coord,
         from_: Annotated[str, Field(alias="from", description="Entity to replace, e.g. inserter.")],
-        to: Annotated[str, Field(description="Better tier of the same fast-replace group, e.g. "
-                                             "fast-inserter; you must hold its items.")],
+        to: Annotated[str, Field(description="Better tier, e.g. fast-inserter; you hold "
+                                             "its items unless robots.")],
         why: Why,
         max: Annotated[int | None, Field(description="At most this many (default all).")] = None,
-        robots: Annotated[bool | None, Field(description="true: robot orders, from remote "
-                                             "view.")] = None,
+        robots: Annotated[bool | None, Field(description="true: robot orders (remote "
+                                             "view).")] = None,
         surface: Annotated[str | None, Field(description="With robots: that surface.")] = None,
     ) -> str:
         """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`. Nearest
-        first, walking as needed: each is a place over it (same position and direction, settings
-        kept, the old item comes back to your inventory). from and to must be a fast-replace pair
-        (inserter -> fast-inserter, transport-belt -> fast-transport-belt, assembling-machine-1 ->
-        2, stone-furnace -> steel-furnace) and `to` researched; undergrounds are refused (use
-        place). A building that fails is skipped and listed; 5 failures in a row stop it. Stops
+        first, walking as needed: each is a place over it (settings kept, the old item back to
+        your inventory). from and to must be a researched fast-replace pair (inserter ->
+        fast-inserter, assembling-machine-1 -> 2); undergrounds are refused (use place). A building that fails is skipped and listed; 5 failures in a row stop it. Stops
         when your `to` items run out: blocked no_item, report.needed_items. Report: replaced,
         remaining_in_area, skipped [{unit_number, reason}], walked_tiles. Long jobs yield:
         continue_command goes on, cancel stops. robots: true is the upgrade planner instead
-        (any surface, charted ground, at most 500): instant orders robots carry out from the
-        network's storage; report {ordered, already, uncharted, need}."""
+        (any charted ground, at most 500): orders robots fill from storage; report {ordered,
+        already, uncharted, need}."""
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "from": from_, "to": to, "why": why,
                 "max": max, "robots": robots, "surface": surface}
         return dumps(await server.dispatch("upgrade", {k: v for k, v in args.items()
@@ -7421,11 +7417,10 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         (robots_out, ghosts_in_range, ...) when you wear one.
         logistics: {roboports, construction, logistic, jobs (ghosts in coverage), targets
         [{item, have, want, short?}], coverage {buildings, uncovered, gaps [{place, x1, y1, x2,
-        y2, buildings, names}]} (personal roboports and rails, poles, pipes, belts between sites
-        not counted), unfilled [{unit_number, name, position, item, have, want, minutes}]
+        y2, buildings, names}]}, unfilled [{unit_number, name, position, item, have, want, minutes}]
         (requester and buffer chests), congestion {waiting_to_charge, congested, worst},
         storage [{network, slots, free, used_pct}], rebuild {pending, rebuilt, lost, blocked?,
-        ghosts_on_death}, swept_s, sweep_age_s} from a sweep every 30 game seconds. A target
+        ghosts_on_death}, swept_s, sweep_age_s}. A target
         short 2 minutes, a request unfilled 5, too few robots, storage over 90% or buildings
         outside coverage for 5 minutes raise logistics_short, robots_short, storage_full,
         coverage_gap. ready: {ready, reasons, checks {coverage, robots, stocks, storage,
