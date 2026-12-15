@@ -31,7 +31,8 @@ from a checkpoint see it) and logged on the timeline as `focus` entries. With a 
     every other defence alert      defence first (the player's rule: a destroyed base costs far
                                    more than any delay, and acting early pays): defence_outgunned,
                                    evolution_tier, nest_absorbing_pollution, enemy_base_near,
-                                   pollution_at_spawner, pollution_near_spawners, defence_review
+                                   pollution_at_spawner, pollution_near_spawners, defence_review,
+                                   buildings_damaged
     research_finished              research has stopped (an alert counts only while nothing
                                    is being researched: areas.AreaWatch)
     resources_low                  only with minutes_left <= URGENT_MINUTES, or with at least
@@ -66,7 +67,7 @@ DONE_MAX = 200
 URGENT_EVENTS = ("attacked", "destroyed", "power_short", "power_low", "research_finished",
                  "defences_low", "defence_outgunned", "evolution_tier", "nest_absorbing_pollution",
                  "enemy_base_near", "pollution_at_spawner", "pollution_near_spawners",
-                 "defence_review")
+                 "defence_review", "buildings_damaged")
 HELD_ANYWHERE = ("logistics_short", "robots_short", "storage_full")
 URGENT_MINUTES = 10   # resources_low at or under this many minutes left is urgent
 URGENT_DRY_SHARE = 0.5  # ... or with this share of its drills dry (depletion.lua: 2 x DRY_SHARE)

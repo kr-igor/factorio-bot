@@ -78,7 +78,8 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
     "research": ("research_finished",),
     "defence": ("defences_low", "attacked", "destroyed", "enemy_base_near",
                 "pollution_at_spawner", "pollution_near_spawners", "defence_outgunned",
-                "evolution_tier", "nest_absorbing_pollution", "defence_review"),
+                "evolution_tier", "nest_absorbing_pollution", "defence_review",
+                "buildings_damaged"),
     # logistics before supply in AREAS: construction_stalled is the robots' (logistics) when that
     # area is on, else supply's
     "logistics": ("logistics_short", "robots_short", "storage_full", "coverage_gap",
@@ -95,7 +96,8 @@ NEWS_ONLY = ("built", "defended", "alert", "enemies_charted", "resources_charted
 EXTRA_TOOLS: dict[str, tuple[str, ...]] = {
     "power": ("calc_rates", "where", "route"),
     "research": ("set_research", "calc_research", "calc_rates"),
-    "defence": ("enemies", "shoot", "attack_base", "use_item", "grid_insert", "grid_remove"),
+    "defence": ("enemies", "shoot", "attack_base", "repair", "use_item", "grid_insert",
+                "grid_remove"),
     "supply": ("calc_rates", "where", "route", "belt_line", "trace"),
     "logistics": ("place_block", "rebuild_list", "rebuild_plan", "enemies"),
 }
@@ -132,7 +134,9 @@ GUIDES: dict[str, str] = {
         "the evolution's trend and next tier, and the nests absorbing your pollution. Keep "
         "every site at holds before the evolution gets there: better ammo, more turrets on the "
         "side facing the nests, walls in front, flamethrower or laser turrets once researched; "
-        "keep turrets supplied, a stock of ammo, and rebuild what attacks destroyed. A nest "
+        "keep turrets supplied, a stock of ammo, and rebuild what attacks destroyed. After an "
+        "attack, repair the damaged turrets and walls (`repair`; keep repair packs in stock) "
+        "unless robots with repair packs cover the site. A nest "
         "absorbing pollution near the base is cleared while it is weak (`attack_base` with "
         "your gear, or turrets placed within range of it and supplied) when its threat is "
         "within what your gear and the rating can beat; else defend the side facing it and "
@@ -170,7 +174,7 @@ GUIDES: dict[str, str] = {
 # Defence first (module docstring).
 DEFENCE_COOLDOWN_S = 60.0
 FRESH_DEFENCE = ("defence_outgunned", "nest_absorbing_pollution", "evolution_tier",
-                 "defence_review", "attacked", "destroyed")
+                 "defence_review", "attacked", "destroyed", "buildings_damaged")
 REVIEW_TICKS = 15 * 3600      # game ticks between two defence reviews without alerts
 REVIEW_ETA_MINUTES = 30       # a next unit tier closer than this is worth a review wake
 NEEDS_PREFIX = "NEEDS:"
@@ -231,6 +235,11 @@ ALERT_ASK = {
                                 "your gear and the rating beat a nest's threat, clear it now "
                                 "(attack_base, or supplied turrets within range of it); else "
                                 "make the sites facing it hold and report.",
+    "buildings_damaged": "Turrets or walls are under half health and the attack there is "
+                         "over. Repair them (`repair` at each place named, with repair packs "
+                         "in your inventory: craft them if you have none) unless robots with "
+                         "repair packs cover the site; a site whose turrets keep getting "
+                         "damaged needs more turrets or walls.",
     "defence_review": "A periodic defence review: the rating below shows what does not hold. "
                       "Fix that (better ammo, turrets, walls, clearing a weak nest absorbing "
                       "pollution); if everything holds when you read it, report DONE at once.",
@@ -296,6 +305,8 @@ EVENT_DONE = {
     "evolution_tier": "every site rates holds against the new mix, or you report why not",
     "nest_absorbing_pollution": "the nests named are cleared or the sites facing them hold, or "
                                 "you report why not",
+    "buildings_damaged": "the damaged turrets and walls named are back at full health, or "
+                         "you report why not",
     "defence_review": "every site rates holds and no nest near the base absorbs pollution "
                       "unanswered, or you report why not",
     "coverage_gap": "every site named is inside construction coverage (`network {logistics}`), "

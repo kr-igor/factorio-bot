@@ -61,7 +61,7 @@ KINDS = ("walk_to", "ride", "pave", "mine", "craft", "place", "pickup", "insert"
          "service", "craft_cancel", "equip", "unequip", "set_filters", "set_splitter",
          "set_requests", "insert_modules", "insert_modules_area", "remove_modules", "wire", "set_circuit", "set_combinator", "place_ghost", "deconstruct_mark",
          "cancel_mark", "cancel_ghosts", "set_train_stop", "set_schedule", "shoot",
-         "attack_base", "use_item", "grid_insert", "grid_remove", "rocket_silo",
+         "attack_base", "repair", "use_item", "grid_insert", "grid_remove", "rocket_silo",
          "platform_create", "platform_schedule", "platform_requests", "landing_pad_requests",
          "platform_build", "ride_rocket", "drop_to_planet", "blueprint_store", "blueprint_remove", "blueprint_list",
          "blueprint_place")

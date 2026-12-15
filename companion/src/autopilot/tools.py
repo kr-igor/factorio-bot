@@ -71,7 +71,7 @@ ACTION_TOOLS = ("do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "
                 "wire", "set_circuit", "set_combinator",
                 "configure", "set_research", "wait", "continue_command", "cancel",
                 "set_train_stop", "set_schedule",
-                "shoot", "attack_base", "use_item", "grid_insert", "grid_remove",
+                "shoot", "attack_base", "repair", "use_item", "grid_insert", "grid_remove",
                 "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
                 "landing_pad_requests", "platform_build", "space_travel",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
@@ -199,6 +199,7 @@ DIRECTIONS16 = rail.NAMES
 TRAIN_FILTER_LIMIT = 1_000_000
 MAX_ENEMY_RADIUS = 256
 MAX_SHOOT_S = 120
+MAX_REPAIR_RADIUS = 64  # repair: tiles around the point (the mod's cap)
 MAX_SCHEDULE_RECORDS = 40
 MAX_WAIT_CONDITIONS = 10
 WAIT_PLAIN = ("full", "empty", "passenger_present", "passenger_not_present", "robots_inactive",
@@ -883,7 +884,7 @@ class FactorioServer(MCPServer):
             "circuit": self._circuit,
             "set_train_stop": self._set_train_stop, "set_schedule": self._set_schedule,
             "trains": self._trains, "enemies": self._enemies,
-            "shoot": self._shoot, "attack_base": self._attack_base, "use_item": self._use_item,
+            "shoot": self._shoot, "attack_base": self._attack_base, "repair": self._repair, "use_item": self._use_item,
             "grid_insert": self._grid_insert, "grid_remove": self._grid_remove,
             "trains": self._trains, "rocket_silos": self._rocket_silos,
             "platforms": self._platforms, "landing_pad": self._landing_pad,
@@ -2216,6 +2217,21 @@ class FactorioServer(MCPServer):
             game_args["retreat_health"] = r
         return self._action_result(await self.game.run_command(
             protocol.ATTACK_BASE, game_args, **self._wait_kwargs()))
+
+    async def _repair(self, args: dict) -> dict:
+        game_args: dict[str, Any] = {"x": _number(args, "x"), "y": _number(args, "y")}
+        if _given(args, "radius"):
+            r = _number(args, "radius")
+            if not 0 < r <= MAX_REPAIR_RADIUS:
+                raise ArgError("bad_args", f"radius must be from 0 to {MAX_REPAIR_RADIUS} tiles, "
+                               f"got {r!r}")
+            game_args["radius"] = r
+        result = self._action_result(await self.game.run_command(
+            protocol.REPAIR, game_args, **self._wait_kwargs()))
+        report = result.get("report")
+        if isinstance(report, dict):
+            _lists(report, "remaining", "skipped")
+        return result
 
     async def _use_item(self, args: dict) -> dict:
         game_args: dict[str, Any] = {"item": _item(args, "item", required=True)}
@@ -7059,7 +7075,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         empty ones, at most 3; detail: true adds the moving ones, up to 5): a run is belts
         feeding one another {state backed_up / empty / moving, from,
         to, direction, belts, fill {left, right} 0..1 of each lane's capacity, items per lane}.
-        backed_up: both lanes at least 90% full (nothing takes the items at its end)."""
+        backed_up: both lanes at least 90% full (nothing takes the items at its end).
+        damaged (when some are): turrets, walls and gates below full health {count, worst
+        [{name, unit_number, position, health_pct}]}: `repair` them."""
         args = {"surface": surface, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "since": since}
         return dumps(await server.dispatch("area_status", {k: v for k, v in args.items()
                                                            if v is not None}))
@@ -7213,7 +7231,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     ) -> str:
         """Enemy units, spawners, worms and bases near a point, as your map and your eyes show them (charted chunks, or within 40 tiles of you), or your defence rating; no game time passes. units (nearest 30), spawners, worms, others (demolishers): each unit_number, name, kind, position, health, max_health, distance; *_total counts. bases: spawner clusters with place, radius, spawners, worms, worm_names, units nearby, distance (from you to the nearest part), nearest (that position), threat {score, level low / medium / high} (worms weighted by size, spawners by the evolution factor), nearest_base. evolution {factor, unit_tier}. Game event enemy_base_near comes by itself.
 
-defence: true rates each defended site (your turrets chained within 24 tiles) against the units the evolution sends: evolution {factor, per_hour, units_pct (the mix now), next {at, units, eta_minutes}}; bonuses {ammo category: {damage, speed}} (research); sites (worst first): place, turrets, weapons [{turret, ammo | fluid, n}], empty / idle turrets, fill_pct, walls {total, facing (toward the nearest nest)}, nearest_nest, beats (the largest attack group of the mix it kills without losing a turret, from the prototypes' health, resistances, speed and the turrets' damage), verdict holds (20+) / marginal (8+) / outgunned, vs (the unit that slows it most), reason, in_30_min {verdict, beats} (at the current trend), under_attack, attacks_coming; outgunned, marginal counts; nests_absorbing: charted spawners in polluted chunks within 224 tiles of your buildings (they send the attacks): place, spawners, worms, threat, distance, nearest_building. Game events defence_outgunned, evolution_tier and nest_absorbing_pollution come by themselves."""
+defence: true rates each defended site (your turrets chained within 24 tiles) against the units the evolution sends: evolution {factor, per_hour, units_pct (the mix now), next {at, units, eta_minutes}}; bonuses {ammo category: {damage, speed}} (research); sites (worst first): place, turrets, weapons [{turret, ammo | fluid, n}], empty / idle turrets, fill_pct, walls {total, facing (toward the nearest nest)}, nearest_nest, beats (the largest attack group of the mix it kills without losing a turret, from the prototypes' health, resistances, speed and the turrets' damage), verdict holds (20+) / marginal (8+) / outgunned, vs (the unit that slows it most), reason, in_30_min {verdict, beats} (at the current trend), under_attack, attacks_coming, damaged {count, worst [{name, unit_number, position, health_pct}]} (turrets and walls below full health); outgunned, marginal counts; nests_absorbing: charted spawners in polluted chunks within 224 tiles of your buildings (they send the attacks): place, spawners, worms, threat, distance, nearest_building. Game events defence_outgunned, evolution_tier, nest_absorbing_pollution and buildings_damaged come by themselves."""
         args = {"x": x, "y": y, "radius": radius, "defence": defence}
         return dumps(await server.dispatch("enemies", {k: v for k, v in args.items()
                                                        if v is not None}))
@@ -7228,7 +7246,7 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         duration_s: Annotated[float | None, Field(
             description="Most seconds to fire (default 10, most 120).")] = None,
     ) -> str:
-        """Hold the shoot key at an enemy you can see, with the gun that has ammunition: game time passes until the target dies, the ammunition is out or duration_s is over. The game decides range, reloading, ammo use and damage; enemy hits do not stop it. finished: report {kills, ammo_used (rounds), damage_taken, health, target {name, unit_number, alive, health}, gun}. blocked: no_gun, no_ammo, no_target, not_enemy (only enemy units, worms and spawners you can see), out_of_range (report.distance, report.range: walk closer), timeout."""
+        """Shoot an enemy you can see until it dies. You hold the shoot key with the gun that has ammunition: game time passes until the target dies, the ammunition is out or duration_s is over. The game decides range, reloading, ammo use and damage; enemy hits do not stop it. finished: report {kills, ammo_used (rounds), damage_taken, health, target {name, unit_number, alive, health}, gun}. blocked: no_gun, no_ammo, no_target, not_enemy (only enemy units, worms and spawners you can see), out_of_range (report.distance, report.range: walk closer), timeout."""
         args = {"unit_number": unit_number, "x": x, "y": y, "duration_s": duration_s, "why": why}
         return dumps(await server.dispatch("shoot", {k: v for k, v in args.items()
                                                      if v is not None}))
@@ -7240,10 +7258,22 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         retreat_health: Annotated[float | None, Field(
             description="Retreat when your health falls under this fraction (default 0.4).")] = None,
     ) -> str:
-        """Clear the enemy base seen within 45 tiles of a point: walk within gun range, shoot nearby biters, then worms, then spawners. It walks back to where it started when your health falls under retreat_health, your ammunition runs out or 5 game minutes pass. finished: report {cleared, kills {units, worms, spawners}, ammo_used, damage_taken, health_start, health, remaining {spawners, worms}, position}. blocked: retreated (report.retreat_reason: health, no_ammo, timeout), no_base (none seen there), no_gun, no_ammo, no_path."""
+        """Clear the enemy base within 45 tiles of a point with your gun. You walk within gun range and shoot nearby biters, then worms, then spawners. It walks back to where it started when your health falls under retreat_health, your ammunition runs out or 5 game minutes pass. finished: report {cleared, kills {units, worms, spawners}, ammo_used, damage_taken, health_start, health, remaining {spawners, worms}, position}. blocked: retreated (report.retreat_reason: health, no_ammo, timeout), no_base (none seen there), no_gun, no_ammo, no_path."""
         args = {"x": x, "y": y, "why": why, "retreat_health": retreat_health}
         return dumps(await server.dispatch("attack_base", {k: v for k, v in args.items()
                                                            if v is not None}))
+
+    async def repair(
+        x: Annotated[float, Field(description="Centre of the area.")],
+        y: Annotated[float, Field(description="See x.")],
+        why: Why,
+        radius: Annotated[float | None, Field(
+            description="Tiles around x, y (default 20, most 64).")] = None,
+    ) -> str:
+        """Repair your damaged buildings near a point by hand, with the repair packs you carry. Turrets, walls and gates first, then the rest, nearest first: you walk within reach of each and hold repair on it until it is at full health (game time passes; the game spends the packs). finished: report {repaired, packs_used, packs_left, health_restored, walked}. blocked: no_repair_packs (report.remaining: what is still damaged), nothing_damaged, under_attack (an enemy hit you: your gun answers; repair after the fight), out_of_reach, cannot_repair, timeout (5 game minutes). Robots with repair packs in their network repair inside its construction area by themselves."""
+        args = {"x": x, "y": y, "why": why, "radius": radius}
+        return dumps(await server.dispatch("repair", {k: v for k, v in args.items()
+                                                      if v is not None}))
 
     async def use_item(
         item: Annotated[str, Field(description="A capsule in your inventory: raw-fish, "
@@ -7253,7 +7283,7 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
             description="Where to throw it (within its range); not for raw-fish.")] = None,
         y: Annotated[float | None, Field(description="See x.")] = None,
     ) -> str:
-        """Use a capsule from your inventory, as with your hands: raw-fish heals you, a grenade or other capsule is thrown at x, y; instant. finished: report {used, count_left, health_before, health_after, position?}. blocked: no_item, not_a_capsule, out_of_range (report.range), cooldown, uncharted, cannot_use."""
+        """Use a capsule from your inventory; instant. As with your hands: raw-fish heals you, a grenade or other capsule is thrown at x, y. finished: report {used, count_left, health_before, health_after, position?}. blocked: no_item, not_a_capsule, out_of_range (report.range), cooldown, uncharted, cannot_use."""
         args = {"item": item, "x": x, "y": y, "why": why}
         return dumps(await server.dispatch("use_item", {k: v for k, v in args.items()
                                                         if v is not None}))
@@ -8008,8 +8038,8 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         x2: Annotated[float | None, Field(description="Its right edge.")] = None,
         y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
     ) -> str:
-        """Your buildings destroyed in this run that are not back yet (the spot is free, or
-        something else stands there), grouped by place: at, count, buildings {name: count},
+        """Your buildings destroyed in this run and not rebuilt, by place. The spot is free, or
+        something else stands there. Grouped by place: at, count, buildings {name: count},
         recipes, blocked (spots something else stands on), last_tick. Reads only; no game time
         passes. rebuild_plan makes the plan."""
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
@@ -8025,8 +8055,8 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         x2: Annotated[float | None, Field(description="Its right edge.")] = None,
         y2: Annotated[float | None, Field(description="Its bottom edge.")] = None,
     ) -> str:
-        """A stored plan (plan_show, plan_bill, build_plan with plan_name) of the destroyed
-        buildings whose spot is free, as they stood: name, position, direction, recipe, an
+        """Store a plan of the destroyed buildings whose spot is free. For plan_show, plan_bill,
+        build_plan with plan_name; as they stood: name, position, direction, recipe, an
         underground belt's end. Nothing is built: build_plan places it from your inventory under
         the usual rules. Spots something else stands on are counted (blocked), not planned."""
         args = {"name": name, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
@@ -8065,7 +8095,7 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
             insert, take, service, equip, unequip,
             set_filters, set_splitter, set_requests, insert_modules, remove_modules,
             wire, set_circuit, set_combinator, circuit,
-            set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
+            set_train_stop, set_schedule, shoot, attack_base, repair, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build, space_travel,
             configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, modules, focus, area_notes,
