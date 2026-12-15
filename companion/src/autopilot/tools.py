@@ -41,6 +41,7 @@ import math
 import re
 import time
 import uuid
+from collections import Counter as collections_counter
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -49,6 +50,7 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
+from autopilot import focus as focus_mod, sweep as sweep_mod
 from autopilot import areas, compact, delegate, modules as modules_mod, tiers, attacks, drops, lessons, mistakes, news, overview, perf, protocol, rebuild, shaping, space_args, wiki
 from autopilot.config import Settings, data_dir
 from autopilot.game import TILES_SIDE, GameClient, _lists, error_result
@@ -904,7 +906,10 @@ class FactorioServer(MCPServer):
         self._handlers["tool_help"] = self._tool_help
         # the planner's alert watch (areas.py): None when no specialist is woken by alerts
         self.watch: areas.AreaWatch | None = None
+        if role == "planner":
+            self._handlers["focus"] = self._focus
         if role == "planner" and delegation is not None:
+            delegation.focus_of = self._focus_now
             if delegation.executor:
                 self._handlers["delegate"] = self._delegate
                 if settings.planner_lean:
@@ -918,6 +923,8 @@ class FactorioServer(MCPServer):
                     self.watch = areas.AreaWatch(
                         tuple(settings.specialists), cooldown_s=settings.specialist_cooldown_s,
                         modules=self._module_list if "supply" in settings.specialists else None)
+                    self.watch.focus = self._focus_now
+                    self.watch.on_hold = self._hold
                     delegation.watch = self.watch
                     watch = self.watch
                     delegation.on_end = (lambda slot, status, report:
@@ -959,7 +966,7 @@ class FactorioServer(MCPServer):
         for fn in _declarations(self) + _script_declarations(self) + [_tool_help_declaration(self)]:
             if fn.__name__ not in self._handlers and (
                     role != "planner" or fn.__name__ in ("delegate", "specialist", "area_notes",
-                                                         "look", "modules")
+                                                         "look", "modules", "focus")
                     or fn.__name__ in delegate.HANDS_TOOLS):
                 continue  # not this session's tool (no split: no delegate)
             if fn.__name__ in WIKI_TOOLS and not settings.wiki_lookups:
@@ -1017,6 +1024,7 @@ class FactorioServer(MCPServer):
         args = _lenient(arguments, self._allowed.get(name), self._structured.get(name)) \
             if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
+        call_args: dict | None = None  # as given: the off-focus count (delegate.py) reads these
         try:
             if self.gate is not None:
                 refused = await self.gate()
@@ -1048,8 +1056,11 @@ class FactorioServer(MCPServer):
                 self.game.display_why = why.strip()
                 self.thinking_since, self._thinking_sent = None, None
             defaulted = None
+            call_args = args
             if self.module is not None:
                 args, defaulted = self._module_defaults(name, args)
+            if defaulted is None and name in ("map", "scan"):
+                args, defaulted = await self._focus_defaults(name, args)
             detail, limit = _compact_options(name, args)
             if detail is not None or limit is not None:
                 args = {k: v for k, v in args.items() if k not in ("detail", "limit")}
@@ -1100,6 +1111,8 @@ class FactorioServer(MCPServer):
                 self.watch.add(events)
             self._attacks.add(events.get("events") or [])
             self._rebuild.add(events.get("events") or [])
+            if self._news is not None:
+                self._news.count(events.get("events") or [])  # the sweep's defence tally
         shown = self._news_events(events)
         if shown is not None:
             # a copy: the watches above keep the events as the game sent them
@@ -1150,6 +1163,10 @@ class FactorioServer(MCPServer):
                 result["needs_production"] = _capped_list(need) if isinstance(need, list) \
                     else need
                 self._elide_unchanged(name, result, ("needs_production",))
+        if self.role == "planner" and name != "focus" and self.run_record is not None:
+            swept = await self._sweep_if_due()
+            if swept is not None:
+                result["sweep"] = swept
         if self.role == "planner" and name == "observe_self" and result.get("status") == "ok":
             robots = await self._robots_note(result)
             if robots:
@@ -1196,7 +1213,7 @@ class FactorioServer(MCPServer):
                                    if tick_after is not None and tick_before is not None
                                    else None))
         if self.role != "planner" and self.delegation is not None:
-            self.delegation.after_call(name, result)
+            self.delegation.after_call(name, result, call_args)
             low = self.delegation.budget_low()
             if low:
                 result["budget_low"] = low
@@ -1220,6 +1237,18 @@ class FactorioServer(MCPServer):
                             news.DIGEST_EVENTS + news.URGENT_EVENTS], tick)
         if self.role == "planner" and self._news is not None:
             rest += self._news.take(tick, self._news_shown)
+        f = self._focus_now() if self.role == "planner" else None
+        if f is not None:  # resources_low far from the focus and not urgent: the sweep's
+            kept = []
+            for e in rest:
+                out = None
+                if isinstance(e, dict) and e.get("event") in news.URGENT_EVENTS:
+                    e, out = focus_mod.split_event(f, e)
+                if out is not None:
+                    self._hold(out)
+                if e is not None:
+                    kept.append(e)
+            rest = kept
         if not rest and not (events or {}).get("dropped"):
             return None
         return {**(events or {}), "events": rest}
@@ -2638,7 +2667,7 @@ class FactorioServer(MCPServer):
         regions = overview.region_boxes(  # the planner's named modules there
             modules_mod.on_surface(self._module_list(), here))
         return overview.build(reply, gd, regions + overview.plan_boxes(records, here), power,
-                              research, self.watch)
+                              research, self.watch, self._focus_now())
 
     async def _all_surface_rows(self) -> tuple[list[dict], dict]:
         """Every `surfaces` row, platforms too (at most ALL_SURFACES_PAGES pages), and what was
@@ -3164,6 +3193,149 @@ class FactorioServer(MCPServer):
                 out["radius"] = max(1, min(MAX_SCAN_RADIUS, m.radius))
             return out, f"around module {m.name}'s centre"
         return args, None
+
+    # -------------------------------------------------------------- focus and sweep (focus.py)
+
+    def _focus_now(self) -> focus_mod.Focus | None:
+        """The planner's focus (focus.json), re-read when the file changed; None: none."""
+        if self.run_record is None:
+            return None
+        path = self.run_record.focus_path
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return None
+        cached = getattr(self, "_focus_cache", None)
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, focus_mod.load(path))
+            self._focus_cache = cached
+        return cached[1]
+
+    def _hold(self, event: dict) -> None:
+        """An alert held outside the focus: the run's digest keeps it for the next sweep."""
+        if self._news is not None:
+            self._news.hold(event)
+
+    async def _focus_defaults(self, name: str, args: dict) -> tuple[dict, str | None]:
+        """map with no area, radius or centre reads the focus circle; scan with no x, y reads
+        around the focus centre while the character stands outside the focus (inside it, around
+        the character, as before). Another surface asked for, or no focus: as given."""
+        f = self._focus_now()
+        if f is None or (_given(args, "surface") and not f.on(args.get("surface"))):
+            return args, None
+        if name == "map":
+            if any(_given(args, k) for k in ("ore_tiles", "radius", "x", "y") + AREA_KEYS):
+                return args, None
+            return ({**args, "x": f.x, "y": f.y, "radius": f.radius, "surface": f.surface},
+                    f"the focus circle {f.where()}: give a radius or an area to read elsewhere")
+        if name == "scan" and not (_given(args, "x") or _given(args, "y")):
+            try:
+                me = await self.game.observe_self()
+            except (GameError, RconUnavailable):
+                return args, None
+            pos = me.get("position") if isinstance(me, dict) else None
+            if isinstance(pos, dict) and f.on(me.get("surface")) and _is_number(pos.get("x")) \
+                    and _is_number(pos.get("y")) and f.contains(pos["x"], pos["y"],
+                                                                focus_mod.MARGIN):
+                return args, None
+            out = {**args, "x": f.x, "y": f.y, "surface": f.surface}
+            if not _given(args, "radius"):
+                out["radius"] = max(1, min(MAX_SCAN_RADIUS, f.radius))
+            return out, (f"around the focus centre {f.where()} (you stand outside the focus): "
+                         "give x, y to scan elsewhere")
+        return args, None
+
+    async def _focus(self, args: dict) -> dict:
+        """Show, set or clear the planner's focus; sweep on clear or when asked (focus.py)."""
+        path = self.run_record.focus_path
+        cur = self._focus_now()
+        setting = any(_given(args, k) for k in ("x", "y", "radius", "purpose", "done_when"))
+        clear, sweep = bool(args.get("clear")), bool(args.get("sweep"))
+        if setting and clear:
+            raise ArgError("bad_args", "set a focus (x, y, purpose, done_when) or clear it, "
+                           "not both")
+        out: dict[str, Any] = {"status": "ok"}
+        if setting:
+            try:
+                f = focus_mod.make(args.get("x"), args.get("y"), args.get("radius"),
+                                   args.get("surface") or await self._my_surface(),
+                                   args.get("purpose"), args.get("done_when"),
+                                   self.game.last_tick)
+            except focus_mod.FocusError as e:
+                raise ArgError("bad_args", str(e)) from None
+            focus_mod.save(path, f)
+            self.run_record.timeline.record("focus", op="set", replaced=cur is not None,
+                                            **f.to_dict())
+            out["focus"] = f.to_dict()
+            if cur is not None:
+                out["replaced"] = f"{cur.where()}: {cur.purpose}"
+            if sweep_mod.load(self.run_record.sweeps_path).get("tick") is None:
+                # the first focus of this game: the periodic sweep counts from here
+                sweep_mod.save(self.run_record.sweeps_path, {"tick": self.game.last_tick})
+        elif clear:
+            if cur is None:
+                raise ArgError("bad_args", "no focus is set")
+            focus_mod.save(path, None)
+            self.run_record.timeline.record("focus", op="clear", **cur.to_dict())
+            out["cleared"] = f"{cur.where()}: {cur.purpose}"
+            sweep = True
+        elif _given(args, "surface"):
+            raise ArgError("bad_args", "surface goes with x, y, purpose and done_when")
+        elif not sweep:
+            if cur is None:
+                return {**out, "focus": None,
+                        "note": "no focus: set one with x, y, purpose and done_when"}
+            out["focus"] = cur.to_dict()
+            if _is_int(cur.set_tick) and self.game.last_tick is not None:
+                out["set_minutes_ago"] = round((self.game.last_tick - cur.set_tick) / 3600)
+        if sweep:
+            out["sweep"] = await self._sweep("focus cleared" if clear else "asked")
+        return out
+
+    async def _sweep(self, reason: str) -> dict:
+        """A sweep of the base (sweep.py) from the overview, spm and power reads and the run's
+        digest; its state is kept for the next one and it is logged on the timeline."""
+        f = self._focus_now()
+        surface = {"surface": f.surface} if f is not None else {}
+        reply = spm = power = gd = None
+        records: list = []
+        with contextlib.suppress(GameError, RconUnavailable):
+            reply = await self.game.overview(surface)
+        with contextlib.suppress(GameError, RconUnavailable):
+            spm = await self.game.spm({})
+        with contextlib.suppress(GameError, RconUnavailable):
+            power = await self.game.power(surface=surface.get("surface"))
+        with contextlib.suppress(Exception):  # names and rates are extras
+            gd = await self.gamedata()
+        with contextlib.suppress(Exception):
+            store = self._store()
+            records = [store.load(n) for n in store.names()]
+        here = (reply or {}).get("surface") or modules_mod.HOME
+        plans = overview.region_boxes(modules_mod.on_surface(self._module_list(), here)) + \
+            overview.plan_boxes(records, here)
+        held, tally, destroyed = self._news.take_sweep() if self._news is not None else (
+            [], collections_counter(), collections_counter())
+        state = sweep_mod.load(self.run_record.sweeps_path)
+        out, new_state = sweep_mod.build(
+            reason=reason, tick=self.game.last_tick, overview_reply=reply, spm=spm, power=power,
+            held=held, tally=tally, destroyed=destroyed, state=state, gd=gd, plans=plans,
+            focus=f)
+        sweep_mod.save(self.run_record.sweeps_path, new_state)
+        self.run_record.timeline.record("sweep", why=reason, sweep=out, held=len(held))
+        return out
+
+    async def _sweep_if_due(self) -> dict | None:
+        """The periodic sweep (sweep.SWEEP_TICKS of game time since the last), while the planner
+        uses focus: a focus is set, or this game had a sweep."""
+        state = sweep_mod.load(self.run_record.sweeps_path)
+        if not state and self._focus_now() is None:
+            return None
+        if state.get("tick") is None and self.game.last_tick is not None:
+            sweep_mod.save(self.run_record.sweeps_path, {**state, "tick": self.game.last_tick})
+            return None  # the clock starts here
+        if not sweep_mod.due(state, self.game.last_tick):
+            return None
+        return await self._sweep(f"{sweep_mod.SWEEP_TICKS // 3600} game minutes")
 
     async def _look(self, args: dict) -> dict:
         """A factual question answered by a short read-only session (delegate.LOOK_TOOLS)."""
@@ -5177,6 +5349,8 @@ class FactorioServer(MCPServer):
     def _orient_notes(self, r: dict) -> str:
         notes = r.get("notes") or ""
         head = f"## notebook (notes_read){' - goal line: ' + r['goal'] if r.get('goal') else ''}"
+        if r.get("focus"):
+            head += f"\nfocus: {r['focus']}"
         total = r.get("notes_chars", len(notes))
         if len(notes) > ORIENT_NOTES_CHARS or total > len(notes):
             shown = notes[:ORIENT_NOTES_CHARS]
@@ -5204,6 +5378,9 @@ class FactorioServer(MCPServer):
         goal = self.run_record.goal_read()
         if goal:
             out["goal"] = goal
+        f = self._focus_now() if self.role == "planner" else None
+        if f is not None:
+            out["focus"] = f"{f.where()}: {f.purpose}; done when {f.done_when}"
         return out
 
     async def _goal(self, args: dict) -> dict:
@@ -7274,6 +7451,36 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("modules", {k: v for k, v in args.items()
                                                        if v is not None}))
 
+    async def focus(
+        x: Annotated[float | None, Field(description="The site's centre, map tiles.")] = None,
+        y: Annotated[float | None, Field(description="The site's centre, map tiles.")] = None,
+        radius: Annotated[int | None, Field(
+            description=f"Tiles around the centre (default {focus_mod.DEFAULT_RADIUS}, at most "
+                        f"{focus_mod.MAX_RADIUS}).")] = None,
+        purpose: Annotated[str | None, Field(description="What you do there, one short "
+                                             "sentence.")] = None,
+        done_when: Annotated[str | None, Field(description="A condition you can check.")]
+        = None,
+        surface: Annotated[str | None, Field(description="Its surface (default: yours).")]
+        = None,
+        clear: Annotated[bool | None, Field(description="true: the focus is done or dropped; "
+                                            "you get a sweep.")] = None,
+        sweep: Annotated[bool | None, Field(description="true: a sweep of the whole base "
+                                            "now.")] = None,
+    ) -> str:
+        """Show, set (x, y, purpose, done_when) or clear your focus site; sweep: true reviews the
+        whole base. While a focus is set, map and area_status with no area default to it (the
+        overview keeps detail inside it and one line per troubled site outside), scan with no x,
+        y reads its centre while you stand outside it, the executor's and specialists' briefs
+        carry it and their results count off_focus_calls, and alerts outside it that are not
+        urgent (attacks, power, research stopped, ore nearly out) wait for the next sweep. A
+        sweep (on clear, every 20 game minutes, or asked) lists what changed: sites, science,
+        ore, held alerts, defence, power, and `recurring` problems. No game time."""
+        args = {"x": x, "y": y, "radius": radius, "purpose": purpose, "done_when": done_when,
+                "surface": surface, "clear": clear, "sweep": sweep}
+        return dumps(await server.dispatch("focus", {k: v for k, v in args.items()
+                                                     if v is not None}))
+
     async def area_notes(
         text: Annotated[str | None, Field(description="All of your area's notes (replaces "
                                           "them), at most 3000 bytes.")] = None,
@@ -7717,7 +7924,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             set_train_stop, set_schedule, shoot, attack_base, use_item, grid_insert, grid_remove,
             set_train_stop, set_schedule, rocket_silo, platform_create, platform_schedule,
             platform_requests, landing_pad_requests, platform_build, space_travel,
-            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, modules, area_notes,
+            configure, set_research, wait, continue_command, cancel, do, belt_line, delegate, specialist, look, modules, focus, area_notes,
             notes_read, notes_write, goal, decide, lesson, wiki_search, wiki]
 
 

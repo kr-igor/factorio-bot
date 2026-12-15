@@ -154,6 +154,16 @@ class Run:
         return self.notes_path.parent / "modules.json"
 
     @property
+    def focus_path(self) -> Path:
+        """The planner's focus site (focus.py): `focus.json` beside the notebook."""
+        return self.notes_path.with_name("focus.json")
+
+    @property
+    def sweeps_path(self) -> Path:
+        """The last sweeps' state (sweep.py): `sweeps.json` beside the notebook."""
+        return self.notes_path.with_name("sweeps.json")
+
+    @property
     def notes_path(self) -> Path:
         """The game lineage's notebook (see the module docstring)."""
         lineage = self.lineage_dir

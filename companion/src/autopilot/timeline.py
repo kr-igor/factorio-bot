@@ -31,6 +31,9 @@ alert), `specialist_triage` (a supply alert traced and given to the planner as n
 instead: area, alert, needs_production) and `area_notes` (an area's notes written: area, text);
 their sessions are `delegation`
 entries with `area`, their tool calls carry `agent: specialist:<area>`.
+Focus (focus.py): `focus` (op set / clear, the focus's fields) and `sweep` (sweep.py: why, the
+sweep as the planner got it); a delegation's end entry carries `off_focus_calls` and
+`positional_calls` while a focus is set.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ KINDS = ("run_start", "tool_call", "notes", "run_end", "error", "claude_init", "
          "isolation", "objective_check", "script_saved", "script_deleted", "goal", "perf",
          "give_up_review", "decision", "continue", "lesson", "fresh_session", "handoff",
          "wiki", "usage", "delegation", "spm", "area_notes", "specialist_alert",
-         "specialist_triage", "modules", "orientation")
+         "specialist_triage", "modules", "orientation", "focus", "sweep")
 
 
 def utc_now_iso() -> str:

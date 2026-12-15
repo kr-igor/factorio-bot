@@ -15,9 +15,15 @@ sub-session that sees it hands it to the Digest, and the planner's next result c
 latest per group (surface, resource, place) only.
 Underused / outdated reports are snapshots: the latest per surface stands for it, and one older
 than STALE_TICKS (the mod stopped repeating it: it cleared) is dropped.
+
+The sweep's run-level inputs (sweep.py) are kept here too, since every session feeds the Digest:
+`held`, the alerts held outside the planner's focus (focus.split_event), and `tally` /
+`destroyed`, the attack and pollution events (sweep.DEFENCE_EVENTS) any session met; take_sweep
+hands them over and starts again.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 DIGEST_EVENTS = ("machines_underused", "outdated_machines", "resources_charted")
@@ -26,6 +32,11 @@ DIGEST_TICKS = 10 * 3600     # game ticks between two digests of a kind (the und
 DIGEST_GROUPS = 8            # groups (patches) listed per digest, across surfaces
 STALE_TICKS = {"machines_underused": 25 * 3600, "outdated_machines": 65 * 3600}
 MAX_PATCHES = 64             # resources_charted patches kept between two digests
+HELD_MAX = 200               # held alerts kept between two sweeps (the oldest dropped)
+HELD_KEYS = ("event", "item", "resource", "technology", "surface", "count", "minutes_left",
+             "tick")
+DEFENCE_EVENTS = ("attacked", "destroyed", "pollution_at_spawner", "pollution_near_spawners",
+                  "enemy_base_near")
 
 
 def _idle(g: dict) -> float:
@@ -42,6 +53,29 @@ class Digest:
         self.seq: dict[str, int] = {}                  # events added per kind so far
         self._n = 0
         self.urgent: dict[tuple, dict] = {}            # (kind, surface, resource, place): event
+        self.held: list[dict] = []                     # alerts held outside the focus
+        self.tally: Counter = Counter()                # DEFENCE_EVENTS since the last sweep
+        self.destroyed: Counter = Counter()            # destroyed buildings by name, the same
+
+    def hold(self, event: dict) -> None:
+        """An alert held outside the focus, for the next sweep (its key fields only)."""
+        self.held.append({k: event[k] for k in HELD_KEYS if event.get(k) is not None})
+        del self.held[:-HELD_MAX]
+
+    def count(self, events: list) -> None:
+        """Attack and pollution events any session met, for the next sweep."""
+        for e in events:
+            kind = e.get("event") if isinstance(e, dict) else None
+            if kind in DEFENCE_EVENTS:
+                self.tally[kind] += 1
+                if kind == "destroyed" and e.get("name") != "character":
+                    self.destroyed[str(e.get("name"))] += 1
+
+    def take_sweep(self) -> tuple[list[dict], Counter, Counter]:
+        """(held alerts, defence tally, destroyed by name) since the last sweep; cleared."""
+        out = (self.held, self.tally, self.destroyed)
+        self.held, self.tally, self.destroyed = [], Counter(), Counter()
+        return out
 
     def add(self, events: list[dict], tick: int | None) -> None:
         tick = tick or 0

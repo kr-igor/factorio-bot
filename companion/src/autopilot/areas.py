@@ -23,6 +23,11 @@ its box in the brief, its own notes (`areas/supply/<module>.md`), the lessons of
 defaulting to its box, and its own alert slot and cool-down. Outside every module: the whole-map
 supply specialist, as before.
 
+Focus (focus.py): while the planner has a focus, an alert whose places all lie outside it and
+that is not urgent (focus.is_urgent: attacks, power, research stopped) is held for the next
+sweep (`on_hold`) instead of waking a specialist; a grouped event is split, its places inside
+going on as before. No focus: every alert as before.
+
 Settings.specialists names the areas that are on (AUTOPILOT_SPECIALISTS, "all" or a list); none:
 no `specialist` tool, no alerts, the prompt unchanged.
 """
@@ -34,6 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from autopilot import focus as focus_mod
 from autopilot.modules import slot, split, unslot
 
 AREAS = ("power", "research", "defence", "supply")
@@ -329,6 +335,9 @@ class AreaWatch:
     batches: dict[str, list[str]] = field(default_factory=dict)  # run slot: the slots it holds
     key_wakes: dict[tuple, tuple[int, float]] = field(default_factory=dict)  # key: (n, last end)
     wakes: dict[str, list[float]] = field(default_factory=dict)  # slot: its wake times
+    focus: Callable[[], Any] | None = None  # the planner's focus (focus.Focus or None)
+    on_hold: Callable[[dict], None] | None = None  # an alert held outside the focus
+    held: int = 0  # alerts (or parts) held so far
 
     def _parts(self, area: str, e: dict) -> list[tuple[str, dict]]:
         if area != "supply" or self.modules is None:
@@ -339,12 +348,27 @@ class AreaWatch:
             mods = []
         return [(slot(area, m), part) for m, part in split(mods, e)]
 
+    def _focus(self) -> Any:
+        try:
+            return self.focus() if self.focus is not None else None
+        except Exception:  # noqa: BLE001 - an unreadable focus: no focus
+            return None
+
     def add(self, events: Any) -> None:
         now = self.clock()
+        f = self._focus()
         for ev in (events.get("events") if isinstance(events, dict) else None) or []:
             area = area_of(ev, self.areas)
             if area is None:
                 continue
+            if f is not None:
+                ev, out = focus_mod.split_event(f, ev)
+                if out is not None:
+                    self.held += 1
+                    if self.on_hold is not None:
+                        self.on_hold(out)
+                if ev is None:
+                    continue
             for s, e in self._parts(area, ev):
                 key = alert_key(s, e)
                 q = self.quiet.get(key)

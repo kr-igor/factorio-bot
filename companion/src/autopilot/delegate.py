@@ -31,6 +31,11 @@ And `look` sessions (`start(..., look=True)`): the planner asks a factual questi
 factory and a short read-only session answers it (role "look": LOOK_TOOLS only, which observe
 and change nothing; prompts/look.md; a small call budget and a short report). The planner keeps
 every decision; the look spares it the reads, each of which re-reads its whole context.
+
+Focus (focus.py): while the planner has a focus, an executor's or specialist's brief carries it
+(a look's does not: a question may be about anywhere), and the session's calls that name a
+position outside it (focus.off_focus) are counted: the result carries `off_focus_calls`, the
+timeline's end entry `off_focus_calls` and `positional_calls`. Nothing is refused for it.
 """
 from __future__ import annotations
 
@@ -43,7 +48,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from autopilot import mistakes, modules as modules_mod
+from autopilot import focus as focus_mod, mistakes, modules as modules_mod
 from autopilot.game import error_result
 
 log = logging.getLogger(__name__)
@@ -221,6 +226,10 @@ class Delegation:
         # (text, who, quote): a report's `Lesson:` line to keep (tools.py: lessons.append)
         self.on_lesson: Callable[[str, str, str], None] | None = None
         self.watch: Any = None  # the planner's areas.AreaWatch, when alerts wake specialists
+        self.focus_of: Callable[[], Any] | None = None  # the planner's focus (focus.Focus)
+        self.focus: Any = None  # the running session's focus, taken at its start
+        self.off_focus = 0
+        self.positional = 0
 
     @property
     def busy(self) -> bool:
@@ -242,6 +251,13 @@ class Delegation:
         self.halt_reason = None
         self._halt = asyncio.Event()
         self.tick0 = self.game.last_tick
+        self.focus, self.off_focus, self.positional = None, 0, 0
+        if self.focus_of is not None and not look:
+            with contextlib.suppress(Exception):  # an unreadable focus: none
+                self.focus = self.focus_of()
+        if self.focus is not None:
+            base = brief if brief is not None else brief_text(task, done_when, max_calls, notes)
+            brief = f"{base}\n{self.focus.brief()}"
         self.timeline.record("delegation", stage="start", n=self.n, task=task,
                              done_when=done_when, max_calls=max_calls, notes=notes,
                              **self._kind())
@@ -281,6 +297,7 @@ class Delegation:
         if not task.done():
             return {**(self._kind() if self.area else {}), "status": "yielded", "calls": self.calls, "max_calls": self.max_calls,
                     "game_minutes": self._minutes(), "last": self.recent[-3:],
+                    **({"off_focus_calls": self.off_focus} if self.off_focus else {}),
                     **({"woken": woken} if woken else {}),
                     "next": f"continue_command keeps waiting for the {self.who} (up to "
                             + (f"{round(self.continue_s / 60)} min" if self.continue_s >= 60
@@ -350,10 +367,14 @@ class Delegation:
             if isinstance(e, dict) and isinstance(e.get("event"), str):
                 self.events[e["event"]] += 1
 
-    def after_call(self, name: str, result: dict) -> None:
+    def after_call(self, name: str, result: dict, args: Any = None) -> None:
         if result.get("reason") == "delegation_budget" or name in FREE_TOOLS:
             return
         self.calls += 1
+        off = focus_mod.off_focus(self.focus, name, args)
+        if off is not None:
+            self.positional += 1
+            self.off_focus += int(off)
         for n in _built(name, result):
             if len(self.built) < BUILT_KEEP:
                 self.built.append(n)
@@ -429,10 +450,14 @@ class Delegation:
                   "failures": self.failures[-FAILURES_KEEP:]}
         if self.events:
             result["game_events"] = dict(self.events.most_common(8))
+        focus = {}
+        if self.focus is not None:
+            result["off_focus_calls"] = self.off_focus
+            focus = {"off_focus_calls": self.off_focus, "positional_calls": self.positional}
         self.timeline.record("delegation", stage="end", n=self.n, status=status,
                              halt=reason, calls=self.calls, game_minutes=self._minutes(),
                              model=s.model, player=s.player, usage=s.usage,
-                             exit_code=info.code, **self._kind())
+                             exit_code=info.code, **focus, **self._kind())
         watch_status = status
         if self.area and status == "done" and self.verify is not None:
             with contextlib.suppress(Exception):

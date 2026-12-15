@@ -31,7 +31,7 @@ ALL_TOOLS = {"observe_self", "scan", "research", "walk_to", "ride", "pave", "min
              "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki", "calc_rates", "calc_research",
              "where", "plan_transform", "plan_tile", "plan_footprint", "plan_check", "plan_rates",
              "route", "plan_save", "plan_show", "plan_list", "plan_delete", "plan_bill",
-             "rebuild_list", "rebuild_plan"}
+             "rebuild_list", "rebuild_plan", "focus"}
 ALL_TOOLS |= {"tool_help", "script_save", "script_edit", "place_block", "script_run", "script_show", "script_list", "script_delete"}
 
 
@@ -44,7 +44,8 @@ def _tool_calls(run):
 async def test_lists_exactly_the_game_tools_with_closed_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed) == ALL_TOOLS == set(ACTION_TOOLS) | set(OBSERVATION_TOOLS) | set(
-        PLANNING_TOOLS) | {"tool_help", "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki"}
+        PLANNING_TOOLS) | {"tool_help", "notes_read", "notes_write", "goal", "decide", "lesson", "wiki_search", "wiki",
+        "focus"}
     for t in listed.values():
         assert t.description
         assert "additionalProperties" not in t.input_schema  # unknown arguments are refused by dispatch

@@ -18,6 +18,10 @@ items and down reasons. Here each module becomes one short line:
 - `fine`: the fine modules, one short entry each with their full-speed rate (no percentages, so a
   repeat of an unchanged list is elided: tools.UNCHANGED_KEYS).
 - `power`, `research`, `alerts` (pending and quiet specialist alerts): one line each.
+- With the planner's focus (focus.py) on the surface read: the lists above hold only the modules
+  whose centre lies in the focus (radius + focus.MARGIN); outside it, `outside_focus` gives one
+  short line per module that is not fine (OUTSIDE_LINES at most, worst first) and
+  `outside_fine` counts the rest.
 
 Pure functions over plain dicts (the caller reads the game).
 """
@@ -25,12 +29,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from autopilot import focus as focus_mod
 from autopilot.planning.listing import surface_of
 
 OK_PCT = 85
 MODULE_LINES = 10
 OK_ENTRIES = 16
 POWER_LINES = 3
+OUTSIDE_LINES = 8
 PLAN_MARGIN = 2.0  # tiles around a plan's machines that still count as inside it
 
 
@@ -251,17 +257,53 @@ def alert_lines(watch: Any) -> list[str]:
     return out[:6]
 
 
+def in_focus(g: dict, focus: Any) -> bool:
+    cx = (g.get("x1", 0) + g.get("x2", 0)) / 2
+    cy = (g.get("y1", 0) + g.get("y2", 0)) / 2
+    return focus.contains(cx, cy, focus_mod.MARGIN)
+
+
+def outside_line(g: dict, gd: Any, plans: list[dict]) -> str:
+    """A module outside the focus in one short line: name, place, share, main idle state."""
+    pct = g.get("working_pct")
+    parts = [f"{pct}%" if _num(pct) else "not sampled"]
+    idle = g.get("idle") or {}
+    if isinstance(idle, dict) and idle:
+        state = max(idle.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        missing = g.get("missing") or {}
+        top = max(missing, key=lambda k: missing[k]) if isinstance(missing, dict) and missing \
+            else None
+        parts.append(state + (f" ({top})" if top else ""))
+    down = g.get("down") or {}
+    if isinstance(down, dict) and down:
+        parts.append(", ".join(f"{r} {n}" for r, n in sorted(down.items())))
+    if _num(g.get("ore_minutes")):
+        parts.append(f"ore ~{g['ore_minutes']} min")
+    return f"{_name(g, gd, plans)} {_centre(g)}: {', '.join(parts)}"
+
+
 def build(reply: dict, gd: Any = None, plans: list[dict] | None = None, power: Any = None,
-          research: Any = None, watch: Any = None) -> dict:
+          research: Any = None, watch: Any = None, focus: Any = None) -> dict:
     groups = [g for g in (reply.get("groups") or []) if isinstance(g, dict)]
     plans = plans or []
     out: dict[str, Any] = {"status": "ok"}
+    if focus is not None and focus.on(reply.get("surface")):
+        outside = [g for g in groups if not in_focus(g, focus)]
+        groups = [g for g in groups if in_focus(g, focus)]
+        out["focus"] = f"{focus.where()}: {focus.purpose}"
+        bad_out = sorted((g for g in outside if not fine(g)), key=lambda g: -_lost(g))
+        if bad_out:
+            out["outside_focus"] = [outside_line(g, gd, plans) for g in bad_out[:OUTSIDE_LINES]]
+            if len(bad_out) > OUTSIDE_LINES:
+                out["outside_not_listed"] = len(bad_out) - OUTSIDE_LINES
+        out["outside_fine"] = len(outside) - len(bad_out)
     bad = [g for g in groups if not fine(g)]
     good = [g for g in groups if fine(g)]
     out["modules"] = [module_line(g, gd, plans) for g in bad[:MODULE_LINES]]
     out["fine"] = sorted(ok_entry(g, gd, plans) for g in good)[:OK_ENTRIES]
     total = reply.get("groups_total")
-    shown = len(out["modules"]) + len(out["fine"])
+    shown = len(out["modules"]) + len(out["fine"]) + len(out.get("outside_focus") or []) + \
+        out.get("outside_not_listed", 0) + out.get("outside_fine", 0)
     if _num(total) and total > shown:
         out["modules_not_listed"] = total - shown
     if not reply.get("swept"):
