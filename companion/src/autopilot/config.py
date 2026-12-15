@@ -23,7 +23,7 @@ before it yields, default 100), AUTOPILOT_DELEGATE_CONTINUE_S (wall seconds cont
 waits for it, default 300, less when an alert comes) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
 report after its call budget is used, default 20).
 Area specialists (areas.py): AUTOPILOT_SPECIALISTS ("all" or a comma list of power, research,
-defence, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
+defence, logistics, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
 executor's, else the planner's), AUTOPILOT_SPECIALIST_<AREA> (one area's own model, e.g.
 AUTOPILOT_SPECIALIST_POWER=claude-sonnet-5-5) and AUTOPILOT_SPECIALIST_EFFORT, AUTOPILOT_SPECIALIST_AUTO (1, the
 default: alerts wake them; 0: only the planner's `specialist` call), AUTOPILOT_SPECIALIST_COOLDOWN_S

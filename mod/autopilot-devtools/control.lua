@@ -203,6 +203,50 @@ handlers.dev_teleport = function(args)
   return {position = pos_of(c.position)}
 end
 
+-- {surface?, x?, y?} | {back = true, x?, y?}: test tooling (the logistics lane): the test
+-- character stands on another surface, as a player who travelled there would (the rocket trip
+-- itself is test_ingame_space_travel's). The surface (default "ap-away") is made and its chunks
+-- around (0, 0) generated when missing; back: onto nauvis. The character is teleported there,
+-- or, where the game will not teleport it across surfaces, replaced by a new one there with its
+-- main inventory, armour, guns and ammo moved over (as drop_test_character's copy). claude-
+-- autopilot's test interface is told the new character. -> {surface, position, replaced}
+handlers.dev_away = function(args)
+  local c = need_test_character()
+  local s
+  if args.back then
+    s = game.surfaces["nauvis"]
+  else
+    local name = args.surface or "ap-away"
+    s = game.surfaces[name] or game.create_surface(name)
+    s.request_to_generate_chunks({0, 0}, 2)
+    s.force_generate_chunk_requests()
+  end
+  local want = {x = tonumber(args.x) or 0, y = tonumber(args.y) or 0}
+  local pos = s.find_non_colliding_position("character", want, 32, 0.5) or want
+  c.walking_state = {walking = false, direction = defines.direction.north}
+  c.mining_state = {mining = false}
+  local ok = pcall(function() return c.teleport(pos, s) end)
+  local replaced = false
+  if not ok or c.surface ~= s then
+    local n = s.create_entity{name = "character", position = pos, force = c.force}
+    if not n then return {ok = false, error = "create_failed"} end
+    for _, idx in ipairs({defines.inventory.character_armor, defines.inventory.character_guns,
+                          defines.inventory.character_ammo, defines.inventory.character_main}) do
+      local from, to = c.get_inventory(idx), n.get_inventory(idx)
+      if from and to then
+        for i = 1, math.min(#from, #to) do
+          if from[i].valid_for_read then to[i].transfer_stack(from[i]) end
+        end
+      end
+    end
+    c.destroy()
+    storage.test_character = n
+    if autopilot_interface() then remote.call(AUTOPILOT, "set_character", n) end
+    c, replaced = n, true
+  end
+  return {surface = c.surface.name, position = pos_of(c.position), replaced = replaced}
+end
+
 -- The test character's control state, for checks the protocol doesn't expose.
 handlers.dev_state = function(args)
   local c = need_test_character()

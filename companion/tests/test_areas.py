@@ -32,7 +32,7 @@ def test_parse_areas():
     assert areas.parse_areas("all") == areas.AREAS
     assert areas.parse_areas("power, defense,power") == ("power", "defence")
     with pytest.raises(ValueError):
-        areas.parse_areas("logistics")
+        areas.parse_areas("trains")
 
 
 def test_env_settings():

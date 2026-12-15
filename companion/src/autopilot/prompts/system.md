@@ -18,8 +18,7 @@ was cut.
 
 ## Your priorities, in order
 
-1. **The rule.** Play under exactly a human player's rules (below). Never look for a way around
-   them.
+1. **The rule.** Play under exactly a human player's rules (below).
 2. **An attack comes before everything else (the player's rule).** While any of your buildings
    are under attack, every tool result opens with `under_attack`: where, what was hit or
    destroyed, by what, how many seconds ago. Drop whatever you were doing, including a plan, a
@@ -64,7 +63,7 @@ from its start to the verified objective.
 - **Growth compounds:** every machine that makes machines, drills, plates or science sooner
   shortens everything after it. Scale up early.
 - **Measure the faster path** (`calc_rates`, `calc_research`, distance, trips) and batch what you
-  carry. Decide with the facts you have, act, and correct from the results.
+  carry.
 
 ## The rule
 
@@ -154,7 +153,7 @@ the end, every reply calls a tool.
   an area `insert_modules`.
 - **Instant, like a click:** every other action (`place`, `insert`, `take`, `configure`, the
   settings, circuit, train, platform, ghost and armor tools, `set_research`, `craft_cancel`).
-  `entity` shows the settings they set; `tool_help` says what each does.
+  `entity` shows the settings they set.
 - **Batches:** `do` runs 1 to 20 steps in one call, stopping at the first that fails; see its
   `tool_help`.
 - **Combat:** while another action runs, your gun answers an enemy that hits you (`defended`),
@@ -235,7 +234,8 @@ Don't repeat the same call; change something first.
   over this planet and a rocket ready, `space_travel {silo}` rides up into its hub;
   `platform_schedule` flies it; there, `space_travel {drop: true}` lands you with only what you
   carry. Take a kit for a first base: drills, furnaces, power, poles, belts, inserters, chests,
-  fuel and plates.
+  fuel and plates. Leave a planet only when it is robot-ready (`network {ready: true}`): its
+  robots keep, repair and rebuild it while you are away.
 
 ## Facts to build on
 

@@ -255,6 +255,7 @@ SPLITTER_PRIORITIES = ("left", "right", "none")
 MAX_FILTER_ITEMS = 5
 MAX_REQUESTS = 40
 MAX_REQUEST_COUNT = 1_000_000
+MAX_TARGETS = 40  # network {targets}: items in a surface's target stock (logistics.lua's)
 MAX_SERVICE_ITEMS = 20  # service: insert / take / keep entries
 SERVICE_REMAINING_LISTED = 100  # service: report.remaining unit_numbers listed
 PLAN_ENTITY_KEYS = ("name", "x", "y", "direction", "item", "type")
@@ -635,6 +636,21 @@ def _transfer_count(args: dict, *, required: bool) -> int | None:
     return count
 
 
+def _targets(v: Any) -> dict[str, int]:
+    """network {targets}: {item: minimum in logistic storage}; {} clears the list."""
+    if not isinstance(v, dict) or len(v) > MAX_TARGETS:
+        raise ArgError("bad_args", f"targets must be {{item: minimum}} with at most {MAX_TARGETS} "
+                       "items ({} clears them), e.g. {\"repair-pack\": 200}")
+    out = {}
+    for item, n in v.items():
+        _item_name(item, "a target's item")
+        if not _is_int(n) or not 0 <= n <= MAX_REQUEST_COUNT:
+            raise ArgError("bad_args", f"the minimum of {item} must be an integer from 0 to "
+                           f"{MAX_REQUEST_COUNT}, got {n!r}")
+        out[item] = n
+    return out
+
+
 def _item_name(v: Any, where: str) -> str:
     if not isinstance(v, str) or not PROTOTYPE_NAME_RE.match(v):
         raise ArgError("bad_args", f"{where} must be an item name like \"coal\" (lowercase, "
@@ -940,6 +956,7 @@ class FactorioServer(MCPServer):
             keep = set(delegate.LOOK_TOOLS) if role == "look" else set(delegate.EXECUTOR_TOOLS) | (
                 set(areas.EXTRA_TOOLS.get(area or "", ())) | {"area_notes"}
                 if role == "specialist" else set())
+            keep -= set(areas.NO_HANDS.get(area or "", ())) if role == "specialist" else set()
             for k in [k for k in self._handlers if k not in keep]:
                 del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
@@ -1504,6 +1521,13 @@ class FactorioServer(MCPServer):
             if not _is_int(n) or n < 1:
                 raise ArgError("bad_args", f"max must be a positive integer, got {n!r}")
             game_args["max"] = n
+        if _given(args, "robots"):
+            if not isinstance(args["robots"], bool):
+                raise ArgError("bad_args", "robots must be true or false")
+            game_args["robots"] = args["robots"]
+        if _given(args, "surface") and not game_args.get("robots"):
+            raise ArgError("bad_args", "surface goes with robots: true (upgrade orders)")
+        game_args.update(_surface_arg(args))
         result = self._action_result(await self.game.run_command(
             protocol.UPGRADE, game_args, **self._wait_kwargs()))
         report = result.get("report")
@@ -1960,6 +1984,7 @@ class FactorioServer(MCPServer):
             game_args["request_from_buffers"] = args["request_from_buffers"]
         if len(game_args) == 1:
             raise ArgError("bad_args", "give requests and / or request_from_buffers")
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.SET_REQUESTS, game_args, **self._wait_kwargs()))
 
@@ -2987,6 +3012,22 @@ class FactorioServer(MCPServer):
 
     async def _network(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
+        modes = [k for k in ("logistics", "targets", "ready") if _given(args, k)
+                 and args[k] is not False]
+        if modes:
+            if len(modes) > 1:
+                raise ArgError("bad_args", "give one of logistics, targets, ready")
+            if any(_given(args, k) for k in ("x", "y", "radius")):
+                raise ArgError("bad_args", f"{modes[0]} reads the whole surface: no x, y, radius")
+            mode = modes[0]
+            if mode == "targets":
+                game_args["targets"] = _targets(args["targets"])
+            elif args[mode] is not True:
+                raise ArgError("bad_args", f"{mode} must be true")
+            else:
+                game_args[mode] = True
+            game_args.update(_surface_arg(args))
+            return self._ok(await self.game.network(game_args))
         if _given(args, "x") or _given(args, "y"):
             game_args["x"], game_args["y"] = _number(args, "x"), _number(args, "y")
         if _given(args, "radius"):
@@ -3325,9 +3366,11 @@ class FactorioServer(MCPServer):
             spm = await self.game.spm({})
         with contextlib.suppress(GameError, RconUnavailable):
             power = await self.game.power(surface=surface.get("surface"))
-        rating = None
+        rating = ready = None
         with contextlib.suppress(GameError, RconUnavailable):
             rating = await self.game.defence_rating()
+        with contextlib.suppress(GameError, RconUnavailable):
+            ready = await self.game.network({"ready": True, **surface})
         with contextlib.suppress(Exception):  # names and rates are extras
             gd = await self.gamedata()
         with contextlib.suppress(Exception):
@@ -3342,7 +3385,7 @@ class FactorioServer(MCPServer):
         out, new_state = sweep_mod.build(
             reason=reason, tick=self.game.last_tick, overview_reply=reply, spm=spm, power=power,
             held=held, tally=tally, destroyed=destroyed, state=state, gd=gd, plans=plans,
-            focus=f, rating=rating)
+            focus=f, rating=rating, logistics=ready)
         sweep_mod.save(self.run_record.sweeps_path, new_state)
         self.run_record.timeline.record("sweep", why=reason, sweep=out, held=len(held))
         return out
@@ -3467,7 +3510,7 @@ class FactorioServer(MCPServer):
                     continue
             if event is None:
                 continue
-            if area in ("supply", "research") and "power" in w.areas:
+            if area in ("supply", "research", "logistics") and "power" in w.areas:
                 weak = await self._weak_networks(areas.POWER_FIRST_BELOW)
                 if weak:  # power first: keep the alert for later, wake nothing now
                     w.pending.setdefault(slot, event)
@@ -5370,7 +5413,8 @@ class FactorioServer(MCPServer):
         x, y = _number(args, "x"), _number(args, "y")
         label = self.book_label(name, version)
         res = self._action_result(await self.game.run_command(
-            protocol.BLUEPRINT_PLACE, {"label": label, "x": x, "y": y}, **self._wait_kwargs()))
+            protocol.BLUEPRINT_PLACE, {"label": label, "x": x, "y": y, **_surface_arg(args)},
+            **self._wait_kwargs()))
         rep = res.get("report") if isinstance(res.get("report"), dict) else {}
         if rep.get("ghost_count"):
             with contextlib.suppress(KeyError):
@@ -5999,6 +6043,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                              "fast-inserter; you must hold its items.")],
         why: Why,
         max: Annotated[int | None, Field(description="At most this many (default all).")] = None,
+        robots: Annotated[bool | None, Field(description="true: robot orders, from remote "
+                                             "view.")] = None,
+        surface: Annotated[str | None, Field(description="With robots: that surface.")] = None,
     ) -> str:
         """Swap every `from` building of yours in an area (at most 64 x 64 tiles) for `to`. Nearest
         first, walking as needed: each is a place over it (same position and direction, settings
@@ -6008,9 +6055,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         place). A building that fails is skipped and listed; 5 failures in a row stop it. Stops
         when your `to` items run out: blocked no_item, report.needed_items. Report: replaced,
         remaining_in_area, skipped [{unit_number, reason}], walked_tiles. Long jobs yield:
-        continue_command goes on, cancel stops."""
+        continue_command goes on, cancel stops. robots: true is the upgrade planner instead
+        (any surface, charted ground, at most 500): instant orders robots carry out from the
+        network's storage; report {ordered, already, uncharted, need}."""
         args = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "from": from_, "to": to, "why": why,
-                "max": max}
+                "max": max, "robots": robots, "surface": surface}
         return dumps(await server.dispatch("upgrade", {k: v for k, v in args.items()
                                                        if v is not None}))
 
@@ -6501,10 +6550,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "them.")] = None,
         request_from_buffers: Annotated[bool | None, Field(
             description="Requester chests: also request from buffer chests.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Set a requester or buffer chest's requests and / or a requester chest's request-from-buffers box, as clicks in its window: instant, within reach. finished: report.settings.requests [{item, count}] read back. blocked (nothing changed): out_of_reach. bad_args: not a requester or buffer chest."""
+        """Set a requester or buffer chest's requests and / or a requester chest's request-from-buffers box, as clicks in its window: instant, from anywhere (remote view opens its window wherever your map is charted, on any surface). finished: report.settings.requests [{item, count}] read back, remote? when out of reach. blocked (nothing changed): uncharted. bad_args: not a requester or buffer chest."""
         args = {"unit_number": unit_number, "requests": requests,
-                "request_from_buffers": request_from_buffers, "why": why}
+                "request_from_buffers": request_from_buffers, "why": why, "surface": surface}
         return dumps(await server.dispatch("set_requests", {k: v for k, v in args.items()
                                                             if v is not None}))
 
@@ -7342,6 +7392,15 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         radius: Annotated[float | None, Field(
             description="Tiles around x, y (default 64, at most 128).")] = None,
         surface: Surface = None,
+        logistics: Annotated[bool | None, Field(
+            description="true: the base as robots keep it (coverage gaps, requests, stocks, "
+                        "queue, storage, rebuild).")] = None,
+        targets: Annotated[dict | None, Field(
+            description="{item: minimum in logistic storage}: set the surface's target stock "
+                        "(your list; {} clears); returns the logistics read.")] = None,
+        ready: Annotated[bool | None, Field(
+            description="true: is this surface robot-ready (safe to leave), with the reasons "
+                        "it is not.")] = None,
     ) -> str:
         """Your logistic networks, their robots and what waits for them; no game time passes.
         networks: [{id, personal? (the armour's), roboports, positions, coverage {x1, y1, x2, y2},
@@ -7352,8 +7411,20 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
         construction area reaches them), no_robots {count, sample} (a network covers them but has
         no construction robots), missing_items {item: {ghosts, have, need}} (the network holds
         fewer than the ghosts need), not_examined. personal: your armour's roboport network
-        (robots_out, ghosts_in_range, ...) when you wear one."""
-        args = {"surface": surface, "x": x, "y": y, "radius": radius}
+        (robots_out, ghosts_in_range, ...) when you wear one.
+        logistics: {roboports, construction, logistic, jobs (ghosts in coverage), targets
+        [{item, have, want, short?}], coverage {buildings, uncovered, gaps [{place, x1, y1, x2,
+        y2, buildings, names}]} (personal roboports and rails, poles, pipes, belts between sites
+        not counted), unfilled [{unit_number, name, position, item, have, want, minutes}]
+        (requester and buffer chests), congestion {waiting_to_charge, congested, worst},
+        storage [{network, slots, free, used_pct}], rebuild {pending, rebuilt, lost, blocked?,
+        ghosts_on_death}, swept_s, sweep_age_s} from a sweep every 30 game seconds. A target
+        short 2 minutes, a request unfilled 5, too few robots, storage over 90% or buildings
+        outside coverage for 5 minutes raise logistics_short, robots_short, storage_full,
+        coverage_gap. ready: {ready, reasons, checks {coverage, robots, stocks, storage,
+        rebuild, defence}, summary}."""
+        args = {"surface": surface, "x": x, "y": y, "radius": radius, "logistics": logistics,
+                "targets": targets, "ready": ready}
         return dumps(await server.dispatch("network", {k: v for k, v in args.items()
                                                        if v is not None}))
 
@@ -7458,8 +7529,8 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
                                                         if v is not None}))
 
     async def specialist(
-        area: Annotated[str, Field(description="power, research, defence or supply (the areas "
-                                   "this run has on).")],
+        area: Annotated[str, Field(description="power, research, defence, logistics or supply "
+                                   "(the areas this run has on).")],
         task: Annotated[str, Field(description="What to achieve in that area, in at most 1500 "
                                    "characters, with the positions and numbers it needs.")],
         done_when: Annotated[str | None, Field(
@@ -7473,7 +7544,8 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
     ) -> str:
         """Hand a problem or goal in one area to that area's specialist and wait for its
         report. It owns the area (power: generation and fuel; research: the queue and lab
-        supply; defence: turrets, ammo, repairs; supply: ingredients of existing lines), may
+        supply; defence: turrets, ammo, repairs; supply: ingredients of existing lines;
+        logistics: robots, coverage, stocks, rebuilds, from remote view), may
         design within it, keeps its own area notes, and starts with only that context. Alerts of
         an area wake its specialist by themselves after your next call; its report then comes
         as `specialist` in that result. Your character is its until it replies. Result:
@@ -8160,12 +8232,13 @@ def _script_declarations(server: FactorioServer) -> list[Callable]:
         why: Why,
         version: Annotated[int | None, Field(
             description="Its blueprint's version (default: the latest).")] = None,
+        surface: Surface = None,
     ) -> str:
         """Place a block's blueprint as ghosts at x, y. From your Components blueprint book,
         its origin at x, y; construction robots build it. A saved block is also stored there as the blueprint
         "<name> v<version>". Reports as build_plan as_ghosts."""
         return dumps(await call("place_block", {"name": name, "x": x, "y": y, "why": why,
-                                                "version": version}))
+                                                "version": version, "surface": surface}))
 
     script_save.__doc__ = SCRIPT_SAVE_DOC + plan_script.reference_text()
     script_run.__doc__ = SCRIPT_RUN_DOC

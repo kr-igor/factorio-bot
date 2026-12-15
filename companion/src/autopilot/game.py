@@ -27,6 +27,21 @@ def _lists(reply: dict, *keys: str) -> dict:
     return reply
 
 
+def _logistics_lists(reply: Any) -> Any:
+    """The logistics read and the robot-ready verdict with their lists as lists (an empty Lua
+    table comes as {})."""
+    if not isinstance(reply, dict):
+        return reply
+    _lists(reply, "targets", "unfilled", "storage", "reasons")
+    for k in ("coverage", "congestion", "rebuild", "summary"):
+        if isinstance(reply.get(k), dict):
+            _lists(reply[k], "gaps", "worst", "places", "short")
+    for g in (reply.get("coverage") or {}).get("gaps") or []:
+        if isinstance(g, dict):
+            _lists(g, "names")
+    return reply
+
+
 def error_result(reason: str, detail: str = "") -> dict[str, Any]:
     return {"status": "error", "reason": reason, "detail": detail}
 
@@ -528,7 +543,11 @@ class GameClient:
 
     async def network(self, args: dict) -> dict:
         """ap_network {x?, y?, radius?}: the force's logistic networks (near a point, else all)
-        with their robots and storage, what waits for robots and what blocks it."""
+        with their robots and storage, what waits for robots and what blocks it. With
+        logistics, targets or ready: the logistics read or the robot-ready verdict
+        (logistics.lua)."""
+        if any(args.get(k) not in (None, False) for k in ("logistics", "targets", "ready")):
+            return _logistics_lists(await self._call(protocol.NETWORK, args))
         reply = _lists(await self._call(protocol.NETWORK, args), "networks")
         for n in reply["networks"]:
             _lists(n, "positions")
