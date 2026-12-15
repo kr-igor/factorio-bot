@@ -21,6 +21,9 @@ SIZE_BYTES:
   defence rating (`enemies {defence}`, read at each sweep): the evolution factor, its trend and
   the next unit tier, the sites outgunned or marginal, the nests absorbing pollution.
 - `power`: the most loaded network's demand against its max generation (headroom).
+- `logistics`: once the surface has a roboport, the robot-ready verdict (`network {ready}`):
+  coverage, construction and logistic robots, items short against the target stock, and
+  ready yes / no with the first reasons (LOGISTICS_REASONS) when not.
 - `recurring`: a site starved or idle, or an item short (a starved site's missing item, the
   science limit, a held supply_short), in at least RECURRING_OF of the last RECURRING_WINDOW
   sweeps: a local fix did not hold, so the cause is upstream (a new patch or outpost, more
@@ -48,6 +51,9 @@ SITE_LINES = 8
 ORE_LINES = 4
 HELD_LINES = 6
 RATING_SITES = 2             # sites outgunned / marginal named on the defence line
+LOGISTICS_REASONS = 3        # reasons the logistics line names when not robot-ready
+REASON_CHARS = 90
+LOGISTICS_CHARS = 360        # the logistics line at most
 RECURRING_LINES = 5
 RECURRING_WINDOW = 3         # sweeps looked at for `recurring`, this one included
 RECURRING_OF = 2
@@ -284,6 +290,36 @@ def _rating(r: Any) -> list[str]:
     return parts
 
 
+def logistics_line(r: Any) -> str | None:
+    """The robot-ready verdict (network {ready}) as one line; None before the first roboport."""
+    if not isinstance(r, dict) or not isinstance(r.get("summary"), dict):
+        return None
+    s = r["summary"]
+    if not s.get("roboports"):
+        return None
+    parts = [f"robot-ready {'yes' if r.get('ready') else 'no'}"]
+    if _num(s.get("uncovered")):
+        parts.append(f"{s['uncovered']} buildings outside coverage in {s.get('gap_sites') or 0} "
+                     "sites" if s["uncovered"] else "coverage complete")
+    c, lg = s.get("construction") or {}, s.get("logistic") or {}
+    robots = f"robots {c.get('available', 0)}/{c.get('total', 0)} construction, " \
+             f"{lg.get('available', 0)}/{lg.get('total', 0)} logistic"
+    if s.get("jobs"):
+        robots += f", {s['jobs']} jobs"
+    if s.get("congested"):
+        robots += f", {s['congested']} roboports congested"
+    parts.append(robots)
+    if s.get("short"):
+        parts.append("short: " + ", ".join(str(x) for x in s["short"][:4]))
+    reasons = [str(x)[:REASON_CHARS] for x in r.get("reasons") or []]
+    if reasons and not r.get("ready"):
+        parts.append("why: " + "; ".join(reasons[:LOGISTICS_REASONS]) +
+                     (f" (+{len(reasons) - LOGISTICS_REASONS})"
+                      if len(reasons) > LOGISTICS_REASONS else ""))
+    line = "; ".join(parts)
+    return line if len(line) <= LOGISTICS_CHARS else line[:LOGISTICS_CHARS - 3] + "..."
+
+
 def _defence(tally: Counter, destroyed: Counter, rating: Any = None) -> str | None:
     parts = []
     if tally.get("attacked"):
@@ -335,8 +371,8 @@ def _recurring(bad: list[dict], items: list[str], history: list[dict]) -> list[s
 
 def build(*, reason: str, tick: int | None, overview_reply: Any, spm: Any, power: Any,
           held: list[dict], tally: Counter, destroyed: Counter, state: dict, gd: Any = None,
-          plans: list[dict] | None = None, focus: Any = None, rating: Any = None
-          ) -> tuple[dict, dict]:
+          plans: list[dict] | None = None, focus: Any = None, rating: Any = None,
+          logistics: Any = None) -> tuple[dict, dict]:
     """(the sweep for the planner's result, the state to keep for the next one)."""
     plans = plans or []
     groups = [g for g in ((overview_reply or {}).get("groups") or []) if isinstance(g, dict)] \
@@ -369,6 +405,9 @@ def build(*, reason: str, tick: int | None, overview_reply: Any, spm: Any, power
     p = _power(power)
     if p:
         out["power"] = p
+    lg = logistics_line(logistics)
+    if lg:
+        out["logistics"] = lg
     bad_groups = [g for g in groups if state_of(g) in ("starved", "idle")]
     items = _short_items(bad_groups, spm, held)
     history = [x for x in state.get("history") or [] if isinstance(x, dict)]

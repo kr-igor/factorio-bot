@@ -89,12 +89,20 @@ function runner.inside(character)
 end
 
 -- What a player sitting in a hub can do: the hub's window (its inventory with the character's:
--- take, insert), the character's own inventory, crafting and armour, remote view's ghosts and
--- the platform and research windows, the drop-to-planet button, and letting time pass.
+-- take, insert), the character's own inventory, crafting and armour, remote view (ghosts,
+-- blueprints and the deconstruction and upgrade planners on any surface of the force, and the
+-- windows of its buildings for their settings: requests, filters, splitters), the platform and
+-- research windows, the drop-to-planet button, and letting time pass. A function: allowed only
+-- with those arguments (upgrade: as robot orders, not by hand).
 runner.IN_HUB = {drop_to_planet = true, wait = true, take = true, insert = true, craft = true,
                  craft_cancel = true, equip = true, unequip = true, grid_insert = true,
                  grid_remove = true, set_research = true, platform_create = true,
-                 platform_schedule = true, platform_requests = true, platform_build = true}
+                 platform_schedule = true, platform_requests = true, platform_build = true,
+                 place_ghost = true, deconstruct_mark = true, cancel_mark = true,
+                 cancel_ghosts = true, blueprint_place = true, blueprint_store = true,
+                 blueprint_list = true, blueprint_remove = true, set_requests = true,
+                 set_filters = true, set_splitter = true,
+                 upgrade = function(args) return type(args) == "table" and args.robots == true end}
 -- ... and in a flight: only wait.
 runner.IN_FLIGHT = {wait = true}
 
@@ -354,10 +362,14 @@ function runner.act(command_id, kind, args)
     dead_start = true
   end
   local inside = runner.inside(character)
-  if inside == "hub" and not runner.IN_HUB[kind] then
+  local hub_ok = runner.IN_HUB[kind]
+  if type(hub_ok) == "function" then hub_ok = hub_ok(args) end
+  if inside == "hub" and not hub_ok then
     refuse("in_hub", "you sit in a space platform's hub (no walking, mining or building by hand "
            .. "there); here: drop_to_planet when the platform stops over a planet, take / insert "
-           .. "with the hub, craft, equip, platform_build ghosts, platform_* settings, research, wait")
+           .. "with the hub, craft, equip, platform_build ghosts, platform_* settings, research, wait, "
+           .. "and remote view's ghosts, blueprints, deconstruction, upgrade orders (robots) and "
+           .. "building settings (set_requests, set_filters, set_splitter) on any surface")
   elseif inside == "pod" and not runner.IN_FLIGHT[kind] then
     refuse("in_flight", "you are flying in a rocket or cargo pod: wait until it lands")
   end

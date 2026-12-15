@@ -19,7 +19,11 @@
 --     your force, a building without that setting (no filter slots, not a splitter, not a
 --     requester / buffer chest, no module slots), an unknown item, request counts that are not
 --     positive integers, an item that is not a module.
---   blocked / out_of_reach: farther than reach_distance (honesty.reach_entity).
+--   blocked / out_of_reach: insert_modules / remove_modules farther than reach_distance
+--     (honesty.reach_entity). set_filters, set_splitter and set_requests work from remote view
+--     (surface?: any surface of the force; the window opens from the map): out of reach they are
+--     applied when the building's chunk is charted (report.remote, report.surface), else
+--     blocked / uncharted.
 --   blocked / no_item: insert_modules without that many modules in the main inventory
 --     (report.have). blocked / slots_full: more modules than free slots (report.free).
 --   blocked / module_not_allowed: the machine or its recipe takes no such module (the game's
@@ -37,6 +41,7 @@
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
+local surfaces = require("scripts.surfaces")
 
 local settings = {}
 local actions = {}
@@ -48,6 +53,11 @@ local PRIORITIES = {left = true, right = true, none = true}
 local MODES = {whitelist = true, blacklist = true}
 local MAX_COUNT = 4000000000
 local MAX_REQUESTS = 40
+-- The windows a player opens from remote view (Factorio 2.0: any surface of the force, wherever
+-- the map is charted) to change settings; nothing moves items. Modules need the hands.
+local REMOTE_FILTERS = {"inserter", "logistic-container"}
+local REMOTE_SPLITTER = {"splitter"}
+local REMOTE_REQUESTS = {"logistic-container"}
 
 local function get(f)
   local ok, v = pcall(f)
@@ -160,20 +170,67 @@ end
 
 ---------------------------------------------------------------------------- shared checks
 
--- The building, or nil and {error}. Then the reach check: nil or a blocked result.
-local function find(ctx, args)
+-- The building with unit_number n among the force's buildings of `types` on `surface` (a
+-- building on another surface, or far from the character, that the game can't look up by number).
+local function by_unit_on(surface, force, n, types)
+  local list = get(function()
+    return surface.find_entities_filtered{type = types, force = force}
+  end) or {}
+  for _, e in pairs(list) do
+    if e.valid and e.unit_number == n then return e end
+  end
+  return nil
+end
+
+-- The building, or nil and {error}. remote: the building types whose window opens from remote
+-- view (args.surface allowed, looked up on that surface). Then the reach check.
+local function find(ctx, args, remote)
   if args.unit_number == nil then return nil, bad("unit_number (from scan or place) is required") end
+  local c = ctx.character
+  local surface = nil
+  if args.surface ~= nil then
+    if remote == nil then return nil, bad("surface is for building settings, not for modules") end
+    local s, why = surfaces.lookup(c.force, args.surface, c)
+    if s == nil then return nil, bad(why) end
+    surface = s
+  end
   local e, why = targets.find(ctx, {unit_number = args.unit_number})
-  if e == nil then return nil, bad(why) end
+  if e ~= nil and surface ~= nil and e.surface ~= surface then e = nil end
+  if e == nil and remote ~= nil and targets.finite(args.unit_number) then
+    e = by_unit_on(surface or c.surface, c.force, args.unit_number, remote)
+  end
+  if e == nil then
+    if remote ~= nil then
+      why = "no building of yours with unit_number " .. tostring(args.unit_number) .. " on " ..
+            tostring((surface or c.surface).name)
+    end
+    return nil, bad(why)
+  end
   if NOT_BUILDINGS[e.type] then return nil, bad(e.name .. " is not a building") end
-  if e.force ~= ctx.character.force then return nil, bad(e.name .. " is not your building") end
+  if e.force ~= c.force then return nil, bad(e.name .. " is not your building") end
   return e, nil
 end
 
-local function reach(ctx, e)
+-- nil (within reach, or `remote` and the building's chunk is charted: its window opens from
+-- remote view, on any surface) or a blocked result.
+local function reach(ctx, e, remote)
   local c = ctx.character
-  local ok, d = honesty.reach_entity(c, e)
+  local same = e.surface == c.surface
+  local ok, d = false, nil
+  if same then ok, d = honesty.reach_entity(c, e) end
   if ok then return nil end
+  if remote then
+    if honesty.sight(c.force, e.surface).position(e.position) then
+      ctx.remote = true
+      return nil
+    end
+    return blocked("uncharted", e.name .. " stands in a chunk your map has not charted: its "
+                   .. "window does not open from remote view", {target = brief(e)})
+  end
+  if not same then
+    return blocked("out_of_reach", e.name .. " is on " .. tostring(e.surface.name) ..
+                   ": modules move by hand, within reach", {target = brief(e)})
+  end
   return blocked("out_of_reach", string.format("%s is %s tiles away (to its edge); reach is %s: "
                  .. "walk closer", e.name, d and round(d) or "?", c.reach_distance),
                  {target = brief(e)})
@@ -187,17 +244,23 @@ local function finish(e, extra)
   return {status = "finished", report = report}
 end
 
--- A whole-action wrapper: find, validate, reach, apply.
-local function action(validate, apply)
+-- A whole-action wrapper: find, validate, reach, apply. remote: the types whose settings a
+-- player changes from remote view (no item moves); nil: within reach only.
+local function action(validate, apply, remote)
   local a = {interrupt_on = {}}
   function a.start(ctx, args)
-    local e, err = find(ctx, args)
+    local e, err = find(ctx, args, remote)
     if e == nil then return err end
     local plan, perr = validate(ctx, e, args)
     if plan == nil then return perr end
-    local refused = reach(ctx, e)
+    local refused = reach(ctx, e, remote)
     if refused then return refused end
-    return apply(ctx, e, plan, args)
+    local res = apply(ctx, e, plan, args)
+    if ctx.remote and type(res) == "table" and type(res.report) == "table" then
+      res.report.remote = true
+      res.report.surface = e.surface.name
+    end
+    return res
   end
   function a.report(ctx) return {} end
   function a.stop(ctx) end
@@ -254,7 +317,7 @@ end, function(ctx, e, plan, args)
     e.storage_filter = plan.items[1]  -- audit: 22
   end
   return finish(e)
-end)
+end, REMOTE_FILTERS)
 
 ---------------------------------------------------------------------------- set_splitter
 
@@ -284,7 +347,7 @@ end, function(ctx, e, plan, args)
     e.splitter_output_priority = args.output_priority  -- audit: 22
   end
   return finish(e)
-end)
+end, REMOTE_SPLITTER)
 
 ---------------------------------------------------------------------------- set_requests
 
@@ -343,7 +406,7 @@ end, function(ctx, e, plan, args)
     e.request_from_buffers = args.request_from_buffers  -- audit: 22
   end
   return finish(e)
-end)
+end, REMOTE_REQUESTS)
 
 ---------------------------------------------------------------------------- modules
 

@@ -121,7 +121,8 @@ SPECIALISTS_PARAGRAPH = (
     "problems and goals to its specialist with `specialist` (an area, a task, a done "
     "condition) instead of working them yourself, for example: fuelling boilers or adding "
     "generation (power), choosing research and keeping labs fed (research), turrets and ammo "
-    "(defence), an existing line short of an ingredient (supply). You keep the factory's "
+    "(defence), robots, coverage and stocks (logistics), an existing line short of an "
+    "ingredient (supply). You keep the factory's "
     "design, the production lines, the objective and the notebook. {auto}Read its report; "
     "give the next task or take over only if it reports BLOCKED.")
 SPECIALISTS_AUTO = ("Alerts of an area (power short, research idle, defences low or attacked, "

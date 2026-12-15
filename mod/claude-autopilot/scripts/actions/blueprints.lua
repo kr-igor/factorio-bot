@@ -12,7 +12,8 @@
 --   blueprint_remove {label | prefix}   takes the blueprint `label` (or every one whose label
 --       starts with `prefix`) out of the book. Report {removed = [labels]}.
 --   blueprint_list {}   the book's blueprints: {labels = [{label, entities, description?}]}.
---   blueprint_place {label, x, y}   the blueprint's entities as ghosts with its origin at x, y,
+--   blueprint_place {label, x, y, surface?}   the blueprint's entities as ghosts with its origin
+--       at x, y (surface: any surface of the force, as remote view places a blueprint there),
 --       through build_plan_ghosts (ghosts.place: charted ground, the game's ghost check; item G).
 --       An entry's module_items are kept as the blueprint entity's `items` (its insert plan: the
 --       module requests a player's blueprint of a machine with modules carries) and come back
@@ -25,6 +26,7 @@
 
 local build_plan = require("scripts.actions.build_plan")
 local build_plan_ghosts = require("scripts.actions.build_plan_ghosts")
+local surfaces = require("scripts.surfaces")
 local targets = require("scripts.target")
 local module_slots = require("scripts.module_slots")
 
@@ -270,8 +272,14 @@ function M.place.start(ctx, args)
   if bp == nil then return bad("the Components book has no blueprint " .. args.label) end
   local entries = entries_at(bp, args.x, args.y)
   if #entries == 0 then return bad("the blueprint " .. args.label .. " is empty") end
-  return build_plan_ghosts.start(ctx, {entries = entries, skip_built = true, lines = {}},
-                                 build_plan.existing)
+  local surface = nil
+  if args.surface ~= nil then
+    local why
+    surface, why = surfaces.lookup(ctx.character.force, args.surface, ctx.character)
+    if surface == nil then return bad(why) end
+  end
+  return build_plan_ghosts.start(ctx, {entries = entries, skip_built = true, lines = {},
+                                       surface = surface}, build_plan.existing)
 end
 
 M.actions = {blueprint_store = M.store, blueprint_remove = M.remove,

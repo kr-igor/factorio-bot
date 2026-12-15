@@ -23,7 +23,8 @@ from a checkpoint see it) and logged on the timeline as `focus` entries. With a 
   whose positions all lie outside the focus (radius + MARGIN), or on another surface, is held
   for the next sweep instead of waking a specialist or reaching the planner (split_event); an
   event that lists places (groups, trains, bases) is split, its places inside going on as before.
-  An event with no position is never held. Urgent events pass wherever they are (is_urgent):
+  An event with no position is never held (but HELD_ANYWHERE, below). Urgent events pass
+  wherever they are (is_urgent):
     attacked, destroyed            the factory or the character under attack, buildings lost
     power_short, power_low         a network short of power (a brownout stops everything)
     defences_low                   turrets out of ammo: with enemies on, an outpost is lost
@@ -35,9 +36,14 @@ from a checkpoint see it) and logged on the timeline as `focus` entries. With a 
                                    is being researched: areas.AreaWatch)
     resources_low                  only with minutes_left <= URGENT_MINUTES, or with at least
                                    URGENT_DRY_SHARE of its drills dry (depletion.lua's stage 2)
+    coverage_gap                   only when a site of it is `attacked` (a building there died
+                                   lately: robots can not rebuild what lies outside coverage)
   The rest (supply_short, machines_down, belt_contaminated, construction_stalled, train_stuck,
-  resources_low at 30 minutes) wait for the sweep, which lists them grouped and counted; the
-  sweep's defence line carries the defence rating too.
+  resources_low at 30 minutes, coverage_gap with no site attacked) wait for the sweep, which
+  lists them grouped and counted; the sweep's defence line carries the defence rating too.
+  The logistics alerts about a whole network (HELD_ANYWHERE: logistics_short, robots_short,
+  storage_full) are held while a focus is set even though they name no place: a stock or a
+  robot count wants a look at the next sweep (its logistics line), not a pull off the focus.
 With no focus set, nothing here applies: every read, brief and alert is as before.
 """
 from __future__ import annotations
@@ -61,6 +67,7 @@ URGENT_EVENTS = ("attacked", "destroyed", "power_short", "power_low", "research_
                  "defences_low", "defence_outgunned", "evolution_tier", "nest_absorbing_pollution",
                  "enemy_base_near", "pollution_at_spawner", "pollution_near_spawners",
                  "defence_review")
+HELD_ANYWHERE = ("logistics_short", "robots_short", "storage_full")
 URGENT_MINUTES = 10   # resources_low at or under this many minutes left is urgent
 URGENT_DRY_SHARE = 0.5  # ... or with this share of its drills dry (depletion.lua: 2 x DRY_SHARE)
 FILE = "focus.json"
@@ -205,6 +212,8 @@ def is_urgent(event: Any) -> bool:
     kind = event.get("event")
     if kind in URGENT_EVENTS:
         return True
+    if kind == "coverage_gap":
+        return any(isinstance(x, dict) and x.get("attacked") for x in event.get("sites") or [])
     if kind == "resources_low":
         m = event.get("minutes_left")
         if _num(m) and m <= URGENT_MINUTES:
@@ -228,6 +237,8 @@ def split_event(f: Focus | None, event: dict) -> tuple[dict | None, dict | None]
     if f is None or not isinstance(event, dict) or is_urgent(event):
         return event, None
     if event.get("surface") is not None and not f.on(event.get("surface")):
+        return None, event
+    if event.get("event") in HELD_ANYWHERE:
         return None, event
     key = next((k for k in GROUP_KEYS if isinstance(event.get(k), list) and event[k]), None)
     if key is None:

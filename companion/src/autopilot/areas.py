@@ -2,10 +2,10 @@
 
 The planner keeps the factory's design and goals. An area's specialist is a short session (the
 delegate.py mechanism: its own process, MCP server, prompt and a fresh context) that owns one
-area: power, research, defence or supply. It starts with a brief made of its area's guide, its
-own area notes (kept per game lineage, `areas/<area>.md` beside the notebook, written only by
-that area's specialist with `area_notes`), and either the planner's task or the alert that woke
-it. It may design within its area (choose research, add boilers and engines, place turrets),
+area: power, research, defence, logistics or supply. It starts with a brief made of its area's
+guide, its own area notes (kept per game lineage, `areas/<area>.md` beside the notebook,
+written only by that area's specialist with `area_notes`), and either the planner's task or the
+alert that woke it. It may design within its area (choose research, add boilers and engines, place turrets),
 unlike the executor, which only carries out a settled task.
 
 Two ways in:
@@ -39,6 +39,17 @@ reads the rating (one read, no model) and wakes the specialist (event defence_re
 something does not hold (review_event). A defence report line `NEEDS: <item>: why` (a production
 line it cannot build) goes to the planner at once as needs_production.
 
+Logistics (the base as robots keep it, so it runs while the character is on another planet):
+roboport coverage over every site, robots against the work, target stocks in logistic storage,
+requests filled, storage room, destroyed buildings rebuilt and upgrades rolled out by robots. It
+works through remote view only (network {logistics, targets, ready}, ghosts, blueprints,
+deconstruction, upgrade orders, set_requests: any surface of the force): it has no walking or
+hand-building tools (NO_HANDS). Wake order (`order`): defence, power, logistics, then the rest:
+after defence because a rebuild follows an attack; after power because roboports charge from it
+(a brownout grounds the robots, and its alerts follow from it: power first, as supply's). A
+production line it needs (belts, inserters, roboports, robots, repair packs) goes to the planner
+as a `NEEDS:` line, as defence's (area_needs).
+
 Settings.specialists names the areas that are on (AUTOPILOT_SPECIALISTS, "all" or a list); none:
 no `specialist` tool, no alerts, the prompt unchanged.
 """
@@ -53,7 +64,9 @@ from typing import Any
 from autopilot import focus as focus_mod
 from autopilot.modules import slot, split, unslot
 
-AREAS = ("power", "research", "defence", "supply")
+AREAS = ("power", "research", "defence", "logistics", "supply")
+# Wake order (AreaWatch.order): the module docstring says why.
+PRIORITY = ("defence", "power", "logistics")
 
 # Game events (mod: events.lua, machines.lua, defences.lua, supply.lua) that wake an area.
 # Every game event that asks for action has an area (watch.lua lists the events). The rest are
@@ -66,6 +79,10 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
     "defence": ("defences_low", "attacked", "destroyed", "enemy_base_near",
                 "pollution_at_spawner", "pollution_near_spawners", "defence_outgunned",
                 "evolution_tier", "nest_absorbing_pollution", "defence_review"),
+    # logistics before supply in AREAS: construction_stalled is the robots' (logistics) when that
+    # area is on, else supply's
+    "logistics": ("logistics_short", "robots_short", "storage_full", "coverage_gap",
+                  "construction_stalled"),
     "supply": ("supply_short", "belt_contaminated", "machines_down", "construction_stalled",
                "train_stuck"),
 }
@@ -80,6 +97,14 @@ EXTRA_TOOLS: dict[str, tuple[str, ...]] = {
     "research": ("set_research", "calc_research", "calc_rates"),
     "defence": ("enemies", "shoot", "attack_base", "use_item", "grid_insert", "grid_remove"),
     "supply": ("calc_rates", "where", "route", "belt_line", "trace"),
+    "logistics": ("place_block", "rebuild_list", "rebuild_plan", "enemies"),
+}
+# Tools an area's specialist does not get: logistics works from remote view (the character may
+# be on another planet), so nothing that walks or builds by hand.
+NO_HANDS: dict[str, tuple[str, ...]] = {
+    "logistics": ("walk_to", "ride", "pave", "mine", "mine_area", "pickup", "pickup_many",
+                  "belt_clear", "insert", "take", "service", "place", "place_line", "equip",
+                  "unequip", "insert_modules", "remove_modules", "configure"),
 }
 
 GUIDES: dict[str, str] = {
@@ -127,6 +152,19 @@ GUIDES: dict[str, str] = {
         "line is the planner's: report it. Drills out of ore: report that to the planner "
         "with the nearest untouched patches of that ore (`map` resources), not only BLOCKED: "
         "a new outpost is the planner's."),
+    "logistics": (
+        "You own the base as robots keep it, so it runs, is repaired and rebuilt while the "
+        "player is on another planet. You work from remote view only (any surface: pass "
+        "`surface`), never walking. `network {logistics: true}` reads coverage gaps by site, "
+        "unfilled requests, robots, the charging queue, storage and destroyed buildings; "
+        "`network {ready: true}` says what keeps the planet from being left. Keep: roboports "
+        "covering every site with buildings (ghosts or a blueprint, chained in reach of the "
+        "network), robots sized to the work and the queue, a target stock of building "
+        "materials, repair packs and ammo (`network {targets}`: your list), requests filled, "
+        "storage below 90%, destroyed buildings rebuilt (ghosts need their items in storage), "
+        "upgrades as robot orders (`upgrade` with robots). A production line you need (belts, "
+        "inserters, roboports, robots, repair packs) is the planner's: put it on its own report "
+        "line `NEEDS: <item>: why`."),
 }
 
 # Defence first (module docstring).
@@ -196,6 +234,18 @@ ALERT_ASK = {
     "defence_review": "A periodic defence review: the rating below shows what does not hold. "
                       "Fix that (better ammo, turrets, walls, clearing a weak nest absorbing "
                       "pollution); if everything holds when you read it, report DONE at once.",
+    "coverage_gap": "Buildings stand outside every roboport's construction area, so robots can "
+                    "not repair or rebuild them. Extend coverage to each site named (roboports "
+                    "as ghosts within reach of the network, or a new network with its own "
+                    "robots), the attacked ones first.",
+    "logistics_short": "Items are short in logistic storage against your target stock or a "
+                       "chest's request. Find why (nothing makes it, too few robots, no "
+                       "provider), fix it remotely, or report NEEDS for a missing line.",
+    "robots_short": "Robots fall behind: more work than construction robots, a congested "
+                    "charging queue, or requests waiting with no logistic robot free. Add robots "
+                    "(a request for them) or roboports where the queue is.",
+    "storage_full": "Storage chests are nearly full: robots soon have nowhere to put what they "
+                    "pick up. Add storage chests (ghosts) or find what floods them.",
     "research_finished": "Nothing is being researched now: queue the next several researches "
                          "toward the objective. If the labs lack packs or power, name what is "
                          "missing in your report and stop there: making packs is the supply "
@@ -248,6 +298,9 @@ EVENT_DONE = {
                                 "you report why not",
     "defence_review": "every site rates holds and no nest near the base absorbs pollution "
                       "unanswered, or you report why not",
+    "coverage_gap": "every site named is inside construction coverage (`network {logistics}`), "
+                    "or you report why not",
+    "construction_stalled": "the ghosts named are built, or you report why not",
 }
 
 
@@ -269,6 +322,8 @@ ALERT_DONE = {
                 "research",
     "defence": "the attacked place has working, supplied turrets and no enemies are near it",
     "supply": "the short item is made at least as fast as it is used, or you report why not",
+    "logistics": "`network {logistics}` shows no coverage gap, no item short against its target "
+                 "and no request unfilled for long, or you report why not",
 }
 
 
@@ -494,9 +549,9 @@ class AreaWatch:
         return now - self.key_wakes.get(key, (0, -1e18))[1] >= self.backoff(key, now)
 
     def order(self) -> tuple[str, ...]:
-        """The areas in wake order: defence first."""
-        return tuple(a for a in self.areas if a == "defence") + \
-            tuple(a for a in self.areas if a != "defence")
+        """The areas in wake order: PRIORITY first (defence, power, logistics), then the rest."""
+        return tuple(a for a in PRIORITY if a in self.areas) + \
+            tuple(a for a in self.areas if a not in PRIORITY)
 
     def due(self) -> str | None:
         """The first slot with a pending alert past its cool-down and its key's back-off (areas
@@ -553,8 +608,8 @@ class AreaWatch:
         if event is not None and status in ("blocked", "budget", "unverified"):
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
             self.quiet[alert_key(s, event)] = (now + self.quiet_s, status, head)
-        if unslot(s)[0] == "defence":
-            self.needs[:0] = defence_needs(report)  # the planner's top item
+        if unslot(s)[0] in NEEDS_AREAS:
+            self.needs[:0] = area_needs(report, unslot(s)[0])  # the planner's top item
 
 
 def _brief_event(e: dict) -> dict:
@@ -562,9 +617,12 @@ def _brief_event(e: dict) -> dict:
                                                 "demand_per_s", "satisfaction", "name", "tick")}
 
 
-def defence_needs(report: Any) -> list[dict]:
-    """The production lines a defence report asks the planner for: its `NEEDS: <item>: why`
-    lines, as needs_production entries."""
+NEEDS_AREAS = ("defence", "logistics")  # areas whose reports hand NEEDS: lines to the planner
+
+
+def area_needs(report: Any, area: str = "defence") -> list[dict]:
+    """The production lines an area's report asks the planner for: its `NEEDS: <item>: why`
+    lines, as needs_production entries ({item, verdict: <area>_needs, detail {why, area}})."""
     out = []
     for line in str(report or "").splitlines():
         line = line.strip().lstrip("-* ").strip()
@@ -573,10 +631,14 @@ def defence_needs(report: Any) -> list[dict]:
         body = line[len(NEEDS_PREFIX):].strip()
         item, _, why = body.partition(":")
         if item.strip():
-            out.append({"item": item.strip()[:60], "verdict": "defence_needs",
+            out.append({"item": item.strip()[:60], "verdict": f"{area}_needs",
                         "detail": {"why": (why.strip() or body)[:NOTE_REPORT_CHARS],
-                                   "area": "defence"}})
+                                   "area": area}})
     return out
+
+
+def defence_needs(report: Any) -> list[dict]:
+    return area_needs(report, "defence")
 
 
 def review_event(rating: Any) -> dict | None:

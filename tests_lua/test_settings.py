@@ -185,10 +185,15 @@ def test_too_many_filters(np):
                                        items=["coal", "iron-plate"]))
 
 
-def test_filters_out_of_reach(np):
+def test_filters_out_of_reach_from_remote_view_only_where_charted(np):
     e = ent(np, "fast-inserter", "inserter", 90, "inserter", x=40)
-    r = blocked(run(np, "set_filters", unit_number=90, items=["coal"]), "out_of_reach")
-    assert e.get_filter(1) is None and "walk closer" in r["detail"]
+    np.world.uncharted["1,0"] = True
+    r = blocked(run(np, "set_filters", unit_number=90, items=["coal"]), "uncharted")
+    assert e.get_filter(1) is None and "remote view" in r["detail"]
+    np.world.uncharted["1,0"] = None
+    s = run(np, "set_filters", cid="s2", unit_number=90, items=["coal"])
+    assert s["status"] == "finished" and s["report"]["remote"] is True, s
+    assert e.get_filter(1).name == "coal"
 
 
 # ------------------------------------------------------------------ storage chest filter
