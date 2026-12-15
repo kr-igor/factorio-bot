@@ -247,7 +247,7 @@ local function do_place(ctx, i)
   local t = slot.list[i]
   local pctx = sub(ctx, {})
   local res = place.start(pctx, {item = slot.item, x = t.position.x, y = t.position.y,
-                                 direction = t.direction})
+                                 direction = t.direction, through_enemies = true})  -- it stands
   if res == nil then res = place.tick(pctx) end
   if res.error then return skip(ctx, i, res.error) end
   if res.status ~= "finished" then
