@@ -1284,6 +1284,12 @@ class FakeGame:
     def _cmd_enemies(self, args: dict) -> dict:
         self._require_run()
         self.enemies_calls = getattr(self, "enemies_calls", []) + [dict(args)]
+        if args.get("defence"):
+            reply = json.loads(json.dumps(getattr(self, "defence_reply", {
+                "evolution": {"factor": 0.0, "units_pct": {"small-biter": 100}}, "bonuses": {},
+                "sites": {}, "sites_total": 0, "outgunned": 0, "marginal": 0,
+                "nests_absorbing": {}})))
+            return {**reply, "tick": self.tick}
         reply = json.loads(json.dumps(getattr(self, "enemies_reply", {
             "units": [], "spawners": [], "worms": [], "others": [], "bases": [],
             "units_total": 0, "spawners_total": 0, "worms_total": 0,

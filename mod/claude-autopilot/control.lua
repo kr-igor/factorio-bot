@@ -18,6 +18,7 @@ local efficiency = require("scripts.efficiency")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
 local bases = require("scripts.bases")
+local rating = require("scripts.rating")
 local combat = require("scripts.combat")
 combat.set_push(events.push)
 local space = require("scripts.space")
@@ -921,7 +922,14 @@ end)
 
 -- {x?, y?, radius?}: enemy units, spawners, worms and bases near a point (default: the
 -- character), only what the force has charted or the character sees (bases.read).
+-- {defence = true}: the defence rating instead (rating.read): the force's sites against the
+-- units the evolution sends, the evolution's trend, the nests absorbing pollution.
 bridge.register("ap_enemies", function(args)
+  if args.defence ~= nil and args.defence ~= false then
+    if args.defence ~= true then bridge.fail("bad_args", "defence must be true or false") end
+    local _, force, surface = observer(args)
+    return rating.read(force, surface)
+  end
   for _, k in ipairs({"x", "y"}) do
     if args[k] ~= nil and not targets.finite(args[k]) then bridge.fail("bad_args", k .. " must be a number") end
   end

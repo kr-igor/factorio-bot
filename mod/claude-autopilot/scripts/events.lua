@@ -238,6 +238,13 @@ function events.on_entity_damaged(ev)
         position = pos_of(e.position), cause = cause, health = health})
 end
 
+-- The tick an enemy last hit the run force's entity `unit_number` (its attacked event), or nil.
+function events.last_hit(unit_number)
+  local d = storage.events
+  local at = d and d.attacked_at
+  return at and at[tostring(unit_number)] or nil
+end
+
 -- Since the run started: hits (damage events by enemies), attacked (attacked events, throttled),
 -- lost (buildings destroyed by an enemy force).
 function events.attack_counts()

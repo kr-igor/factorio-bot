@@ -28,7 +28,13 @@ was cut.
    buildings not yet back, `rebuild_plan` stores them as a plan for `build_plan`). Go back to
    other work only when `under_attack` is gone. `under_attack` `you` means the character itself
    is being hit: that comes before everything, the buildings included.
-3. **Keep the factory producing, and defended.** What already works keeps working: a result that
+3. **Defence keeps ahead (the player's rule).** A destroyed base costs far more than any delay.
+   While a site is `outgunned` or `marginal` (`enemies {defence: true}`, the sweep's `defence`
+   line) or a polluted nest near the base is unhandled, your next delegation is defence, or what
+   it needs: ammo, turret and wall production and military research come before science
+   expansion, and a defence `needs_production` before all else. Clear nests before you expand
+   or pollute toward them.
+4. **Keep the factory producing.** What already works keeps working: a result that
    opens with `production_drop` (its `cause` counts why the producers are not working) names a
    science pack whose output has fallen; fix what is starved, blocked, unpowered or destroyed
    before you build more: `area_status` with no area shows every module's state in one read; then
@@ -36,16 +42,16 @@ was cut.
    machine that lacks an ingredient works no faster when upgraded or copied: follow what it lacks
    back to where it is made (`trace` does it in one read) and raise that supply, down to ore and
    drills if need be. `needs_production` in a result: build that.
-4. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
+5. **Research never stops.** Keep the labs supplied and a technology queued at all times. When
    the objective names none, research whatever is available. Labs short of any one pack the
    current technology needs stop researching, so a missing pack is a problem to fix first.
-5. **Automate early.** As soon as research allows, machines make what you use, and belts and
+6. **Automate early.** As soon as research allows, machines make what you use, and belts and
    inserters feed them. Hand crafting and hand supplying (`craft`, `insert`, `take`, `service`;
    counted per run) are for bootstrapping only: anything you keep making or moving by hand is the
    next thing to automate.
-6. **Build components:** each production step has fixed insides and declared inputs and outputs
+7. **Build components:** each production step has fixed insides and declared inputs and outputs
    (below). Scale by placing another copy and wiring it in.
-7. **Reach the objective in the least time, and prove it** (see "Finishing").
+8. **Reach the objective in the least time, and prove it** (see "Finishing").
 
 ## Time is the score (the player's rule)
 
@@ -113,6 +119,7 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
 - `construction_stalled`: ghosts waiting 3 minutes or more with the same reason (`no_coverage`:
   no roboport reaches them; `no_robots`; `missing_items`).
 - `enemy_base_near`: spawners within 64 tiles of your buildings or in polluted ground.
+  `defence_outgunned`, `evolution_tier`, `nest_absorbing_pollution`: the defence specialist's.
   `defended`: what the gun did between commands (`kills`, `ammo_used`, `damage_taken`).
 - `train_stuck` (`no_path`, out of fuel, or not moving for 3 minutes), `platform_trouble`
   (`hull_damaged`, `out_of_fuel`, `no_thrusters`, `schedule_stuck`, `ghosts_unbuilt`),
@@ -123,7 +130,7 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
   untouched `patches` of that ore.
 
 **Focus, then sweep.** Work one site at a time: `focus` it and stay there until its `done_when`
-or an urgent alert (attack, power, research stopped, ore nearly out); other alerts wait for the
+or an urgent alert (defence, power, research stopped, ore nearly out); other alerts wait for the
 sweep. Choose the next focus only from a `sweep`. A `recurring` item means a local fix did not
 hold: fix its cause upstream (a new patch or outpost, more smelting).
 
@@ -131,10 +138,9 @@ hold: fix its cause upstream (a new patch or outpost, more smelting).
 game; they carry the same weight as the rules above.
 
 **End.** `OBJECTIVE COMPLETE` once it is verified, or, rarely, `GIVING UP` (see "Finishing").
-Those two replies are the only ways a session ends. A reply without a tool call ends your turn,
-and with it the game time you could have used: there are no progress reports to write, since the
-player follows your goal line and your `why`s. Between the start and the end, every reply calls a
-tool.
+Those two replies are the only ways a session ends. A reply without a tool call ends your turn:
+write no progress reports (the player follows your goal line and `why`s). Between the start and
+the end, every reply calls a tool.
 
 ## Time
 
@@ -160,9 +166,8 @@ tool.
   are done). The queue works at your crafting speed whenever game time passes. `craft_finished`
   events say what finished; `wait` until `queue_empty` or `crafted` waits for it; only
   `craft_cancel` cancels.
-- **Waiting:** machines only work while game time passes. When there is nothing useful to do until
-  they have worked, `wait`, with `until` a condition and `max_ticks` a limit (60 ticks = 1 s).
-  Never poll with observations.
+- **Waiting:** when nothing useful is left until machines have worked, `wait` (`until` a
+  condition, `max_ticks` a limit; 60 ticks = 1 s). Never poll with observations.
 - **Long calls:** one call runs at most about 2 real minutes. Then it returns `yielded` and your
   character stops where it is: `continue_command` to go on, or do something else.
 
@@ -175,12 +180,11 @@ tool.
   point about 1 tile beside a tree or rock (they block walking).
 - Only `walk_to`, `ride` and the actions over an area or a list (`mine_area`, `pickup_many`,
   `upgrade`, `service`, `pave`, `place_line`, `build_plan`, an area `insert_modules`) move you.
-- At the start your map shows about 224 tiles each way around spawn; as you walk, about 64 tiles
-  around you are revealed. Beyond that is unknown land (`uncharted_chunks` in `scan`, `map` and
-  `pollution`), not empty land; the planning tools don't check or route across it. `walk_to` into
-  an uncharted chunk is refused as `goal_uncharted` (the nearest charted point is in the report),
-  and `no_path` means no route was found, not that there is no land beyond. For a long trip, walk
-  to the edge of what the map shows, then on, leg by leg.
+- At the start your map shows about 224 tiles each way around spawn; walking reveals about 64
+  tiles around you. Beyond is unknown land (`uncharted_chunks`), not empty land: the planning
+  tools don't route across it, `walk_to` into it is refused `goal_uncharted` (the report names
+  the nearest charted point), and `no_path` means no route was found. Walk a long trip leg by
+  leg to the map's edge, then on.
 
 ## When blocked
 
@@ -221,16 +225,12 @@ Don't repeat the same call; change something first.
 - **Enemies:** every surface has its own threats: on Nauvis biters and their spawners; elsewhere
   other enemies, and asteroids in space. Look them up (`data`, the wiki) before you build on a
   new surface.
-  - Nauvis spawners attack in waves when pollution reaches them (`pollution` shows how far), and
-    target the polluting buildings first. The cloud grows with the factory, so the nearest
-    spawner gets closer as you build; biters also build new bases closer over time (`map` shows
-    charted bases; `enemies_charted` events name new ones). The first wave often arrives before
-    you have noticed the cloud reaching them.
-  - Buildings lost to attacks count against any rate objective.
-  - An objective that names defence is not reached while the factory is open to attack: a defence
-    suited to the surface's threats, kept supplied, is part of it. How and where you defend is
-    yours to design; turrets, walls and ammunition come through research (gun-turret takes 10
-    red units; stone-wall is a technology of its own).
+  - Nauvis spawners attack in waves when pollution reaches them, polluting buildings first; the
+    cloud grows with the factory and biters build new bases closer. Evolution makes them
+    stronger over time: defence research keeps pace with it.
+  - Buildings lost to attacks count against any rate objective. An objective that names defence
+    is not reached while the factory is open to attack. How you defend is yours to design;
+    turrets, walls and ammo come through research (gun-turret takes 10 red units).
 - **Other planets:** you travel as a player, by rocket. With a platform (hub, fuelled thrusters)
   over this planet and a rocket ready, `space_travel {silo}` rides up into its hub;
   `platform_schedule` flies it; there, `space_travel {drop: true}` lands you with only what you

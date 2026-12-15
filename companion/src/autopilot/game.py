@@ -331,6 +331,15 @@ class GameClient:
                 b["worm_names"] = {}
         return reply
 
+    async def defence_rating(self) -> dict:
+        """The defence rating (ap_enemies {defence}): sites, evolution trend, polluted nests."""
+        reply = _lists(await self._call(protocol.ENEMIES, {"defence": True}), "sites",
+                       "nests_absorbing")
+        for site in reply["sites"]:
+            if isinstance(site, dict):
+                _lists(site, "weapons")
+        return reply
+
     async def trains(self, args: dict) -> dict:
         """{id?, unit_number?, station?, limit?}: the force's trains (state, station, schedule,
         cargo, fuel, speed, position) and train stops (name, limit, trains on their way)."""

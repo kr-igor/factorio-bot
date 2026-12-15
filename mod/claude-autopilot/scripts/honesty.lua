@@ -364,6 +364,10 @@
 --     first when it does not fit). Only the worn armor's grid and the character's main
 --     inventory: sums of main + grid items stay equal (tests). scripts/bases.lua (ap_enemies,
 --     the enemy_base_near alert) reads only what the force charted or the character sees.
+--     scripts/rating.lua (ap_enemies {defence}, defence_outgunned, evolution_tier,
+--     nest_absorbing_pollution) reads the force's own turrets, walls and research bonuses, the
+--     evolution factor, prototypes (data-final-fixes.lua's mod-data: weapon damage) and charted
+--     spawners and worms; it changes nothing.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

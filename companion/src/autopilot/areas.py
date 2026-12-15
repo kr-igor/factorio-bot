@@ -24,9 +24,20 @@ defaulting to its box, and its own alert slot and cool-down. Outside every modul
 supply specialist, as before.
 
 Focus (focus.py): while the planner has a focus, an alert whose places all lie outside it and
-that is not urgent (focus.is_urgent: attacks, power, research stopped) is held for the next
-sweep (`on_hold`) instead of waking a specialist; a grouped event is split, its places inside
-going on as before. No focus: every alert as before.
+that is not urgent (focus.is_urgent: every defence alert, power, research stopped) is held for
+the next sweep (`on_hold`) instead of waking a specialist; a grouped event is split, its places
+inside going on as before. No focus: every alert as before.
+
+Defence first (the player's rule: a destroyed base costs far more than any delay): a pending
+defence alert wakes the defence specialist before any other area's (`due`), with the shorter
+DEFENCE_COOLDOWN_S, and a proactive one (FRESH_DEFENCE: the mod raises them only on news) is
+never held back by its key's back-off or a quiet period; a planner's `delegate` or other
+`specialist` call made while one is due runs the defence specialist instead (tools.py,
+`defence_first`). Every defence alert passes the focus (focus.is_urgent). Without alerts the
+defence area is reviewed every REVIEW_TICKS of game time once a spawner is charted: the companion
+reads the rating (one read, no model) and wakes the specialist (event defence_review) only when
+something does not hold (review_event). A defence report line `NEEDS: <item>: why` (a production
+line it cannot build) goes to the planner at once as needs_production.
 
 Settings.specialists names the areas that are on (AUTOPILOT_SPECIALISTS, "all" or a list); none:
 no `specialist` tool, no alerts, the prompt unchanged.
@@ -53,7 +64,8 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
     "power": ("power_short", "power_low"),
     "research": ("research_finished",),
     "defence": ("defences_low", "attacked", "destroyed", "enemy_base_near",
-                "pollution_at_spawner", "pollution_near_spawners"),
+                "pollution_at_spawner", "pollution_near_spawners", "defence_outgunned",
+                "evolution_tier", "nest_absorbing_pollution", "defence_review"),
     "supply": ("supply_short", "belt_contaminated", "machines_down", "construction_stalled",
                "train_stuck"),
 }
@@ -66,7 +78,7 @@ NEWS_ONLY = ("built", "defended", "alert", "enemies_charted", "resources_charted
 EXTRA_TOOLS: dict[str, tuple[str, ...]] = {
     "power": ("calc_rates", "where", "route"),
     "research": ("set_research", "calc_research", "calc_rates"),
-    "defence": ("enemies", "shoot", "use_item", "grid_insert", "grid_remove"),
+    "defence": ("enemies", "shoot", "attack_base", "use_item", "grid_insert", "grid_remove"),
     "supply": ("calc_rates", "where", "route", "belt_line", "trace"),
 }
 
@@ -84,13 +96,26 @@ GUIDES: dict[str, str] = {
         "next research toward the objective (calc_research gives the cost and what it needs), "
         "queue several with set_research, and keep the labs supplied with every pack the "
         "current research needs, by hand when there is no belt yet. If a pack type is not "
-        "made at all, say so in your report: building a science line is the planner's."),
+        "made at all, say so in your report: building a science line is the planner's. While "
+        "the enemy's evolution climbs (`enemies {defence: true}`: per_hour, the next unit tier, "
+        "sites marginal or outgunned), military research keeps pace in the queue: weapon "
+        "damage and shooting speed, stronger turrets and ammo, walls, armour."),
     "defence": (
-        "You own defence: turrets around what is attacked have ammunition, damaged walls and "
-        "turrets are replaced, and the attackers are gone. Read `enemies` for bases and "
-        "attacks. Refill turrets (insert ammo), add turrets where buildings were attacked or "
-        "destroyed, and keep a stock of ammo. Don't attack enemy bases unless the task says "
-        "so."),
+        "You own defence: every defended site holds ahead of the enemy's evolution, and attacks "
+        "are stopped before they cost buildings. `enemies {defence: true}` rates each site "
+        "(holds / marginal / outgunned, the `reason` and the unit that limits it, in_30_min), "
+        "the evolution's trend and next tier, and the nests absorbing your pollution. Keep "
+        "every site at holds before the evolution gets there: better ammo, more turrets on the "
+        "side facing the nests, walls in front, flamethrower or laser turrets once researched; "
+        "keep turrets supplied, a stock of ammo, and rebuild what attacks destroyed. A nest "
+        "absorbing pollution near the base is cleared while it is weak (`attack_base` with "
+        "your gear, or turrets placed within range of it and supplied) when its threat is "
+        "within what your gear and the rating can beat; else defend the side facing it and "
+        "report. Name the research you need (weapon damage, shooting speed, stronger turrets "
+        "or ammo, armour) in your report. A production line you need (ammo, turrets, walls) is "
+        "the planner's: put it on its own report line `NEEDS: <item>: why`, and the planner "
+        "gets it at once. A review whose rating holds everywhere ends at once with DONE. "
+        "Attack other bases only when the task says so."),
     "supply": (
         "You own supply: machines get their ingredients. Start from `trace` of the short item "
         "(your task may hold one): its verdict names the cause. Else find where it is made "
@@ -103,6 +128,14 @@ GUIDES: dict[str, str] = {
         "with the nearest untouched patches of that ore (`map` resources), not only BLOCKED: "
         "a new outpost is the planner's."),
 }
+
+# Defence first (module docstring).
+DEFENCE_COOLDOWN_S = 60.0
+FRESH_DEFENCE = ("defence_outgunned", "nest_absorbing_pollution", "evolution_tier",
+                 "defence_review", "attacked", "destroyed")
+REVIEW_TICKS = 15 * 3600      # game ticks between two defence reviews without alerts
+REVIEW_ETA_MINUTES = 30       # a next unit tier closer than this is worth a review wake
+NEEDS_PREFIX = "NEEDS:"
 
 AREA_NOTES_MAX_BYTES = 3000
 AREAS_DIR = "areas"
@@ -149,6 +182,20 @@ ALERT_ASK = {
     "belt_contaminated": "A belt carries an item its consumers do not take. Find where it gets on "
                          "(the event's via / enters_at, else its suspects: inserters that may put "
                          "it there), stop that leak, then clear the item off the belts.",
+    "defence_outgunned": "A site will not hold against what the evolution sends (now, or in 30 "
+                         "minutes at its trend). Read `enemies {defence: true}`, strengthen the "
+                         "site until it rates holds (its reason names what limits it), and name "
+                         "the research that would help.",
+    "evolution_tier": "Stronger enemies come soon or just came. Read `enemies {defence: true}` "
+                      "and bring every site that does not hold against the new mix up to holds; "
+                      "name the research that would help.",
+    "nest_absorbing_pollution": "These nests absorb your pollution and will send attacks. If "
+                                "your gear and the rating beat a nest's threat, clear it now "
+                                "(attack_base, or supplied turrets within range of it); else "
+                                "make the sites facing it hold and report.",
+    "defence_review": "A periodic defence review: the rating below shows what does not hold. "
+                      "Fix that (better ammo, turrets, walls, clearing a weak nest absorbing "
+                      "pollution); if everything holds when you read it, report DONE at once.",
     "research_finished": "Nothing is being researched now: queue the next several researches "
                          "toward the objective. If the labs lack packs or power, name what is "
                          "missing in your report and stop there: making packs is the supply "
@@ -158,6 +205,8 @@ ALERT_ASK = {
 # An alert's call budget where the area's usual one is too much: queueing research takes a few
 # calls (5-12 in the live run of 2026-12-13); the rest was spent on packs, another area's work.
 ALERT_CALLS = {"research": 15}
+# A defence review that finds everything holding ends in a few calls; one that finds work gets
+# the area's budget (the event says which: review_event).
 
 
 def alert_text(event: dict) -> str:
@@ -192,6 +241,13 @@ EVENT_DONE = {
                                "edge toward them is defended, or you report why not",
     "belt_contaminated": "nothing puts the item on the line any more and its belts are clear of "
                          "it, or you report why not",
+    "defence_outgunned": "every site named rates holds (`enemies {defence: true}`), or you "
+                         "report why not",
+    "evolution_tier": "every site rates holds against the new mix, or you report why not",
+    "nest_absorbing_pollution": "the nests named are cleared or the sites facing them hold, or "
+                                "you report why not",
+    "defence_review": "every site rates holds and no nest near the base absorbs pollution "
+                      "unanswered, or you report why not",
 }
 
 
@@ -372,6 +428,8 @@ class AreaWatch:
             for s, e in self._parts(area, ev):
                 key = alert_key(s, e)
                 q = self.quiet.get(key)
+                if area == "defence" and e.get("event") in FRESH_DEFENCE:
+                    q = None  # news, not the alert the specialist could not fix
                 if q is not None and now < q[0] and q[1] == NEEDS_STATUS:
                     continue  # the planner was told (needs_production)
                 if q is not None and now < q[0]:
@@ -426,16 +484,25 @@ class AreaWatch:
         return min(BACKOFF_MAX_S, self.cooldown_s * 2 ** (n - 1))
 
     def _ready(self, s: str, now: float) -> bool:
-        if now - self.last_end.get(s, -1e18) < self.cooldown_s:
+        defence = unslot(s)[0] == "defence"
+        cool = min(self.cooldown_s, DEFENCE_COOLDOWN_S) if defence else self.cooldown_s
+        if now - self.last_end.get(s, -1e18) < cool:
             return False
+        if defence and self.pending[s].get("event") in FRESH_DEFENCE:
+            return True  # news: never held back by an older alert's back-off
         key = alert_key(s, self.pending[s])
         return now - self.key_wakes.get(key, (0, -1e18))[1] >= self.backoff(key, now)
 
+    def order(self) -> tuple[str, ...]:
+        """The areas in wake order: defence first."""
+        return tuple(a for a in self.areas if a == "defence") + \
+            tuple(a for a in self.areas if a != "defence")
+
     def due(self) -> str | None:
         """The first slot with a pending alert past its cool-down and its key's back-off (areas
-        in order, an area's whole-map slot before its modules), or None."""
+        in order, defence first, an area's whole-map slot before its modules), or None."""
         now = self.clock()
-        for area in self.areas:
+        for area in self.order():
             for s in sorted((s for s in self.pending if unslot(s)[0] == area),
                             key=lambda s: unslot(s)[1] is not None):
                 if self._ready(s, now):
@@ -486,8 +553,58 @@ class AreaWatch:
         if event is not None and status in ("blocked", "budget", "unverified"):
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
             self.quiet[alert_key(s, event)] = (now + self.quiet_s, status, head)
+        if unslot(s)[0] == "defence":
+            self.needs[:0] = defence_needs(report)  # the planner's top item
 
 
 def _brief_event(e: dict) -> dict:
     return {k: v for k, v in e.items() if k in ("event", "item", "technology", "produced_per_s",
                                                 "demand_per_s", "satisfaction", "name", "tick")}
+
+
+def defence_needs(report: Any) -> list[dict]:
+    """The production lines a defence report asks the planner for: its `NEEDS: <item>: why`
+    lines, as needs_production entries."""
+    out = []
+    for line in str(report or "").splitlines():
+        line = line.strip().lstrip("-* ").strip()
+        if not line.upper().startswith(NEEDS_PREFIX):
+            continue
+        body = line[len(NEEDS_PREFIX):].strip()
+        item, _, why = body.partition(":")
+        if item.strip():
+            out.append({"item": item.strip()[:60], "verdict": "defence_needs",
+                        "detail": {"why": (why.strip() or body)[:NOTE_REPORT_CHARS],
+                                   "area": "defence"}})
+    return out
+
+
+def review_event(rating: Any) -> dict | None:
+    """The defence_review event for a periodic review (the rating read just now), or None when
+    there is nothing to do: no spawner charted, or every site holds now and in 30 minutes with
+    no turret idle or empty, no nest absorbs pollution, and no new unit tier is near."""
+    if not isinstance(rating, dict) or not rating.get("spawners_charted"):
+        return None
+    sites = [x for x in rating.get("sites") or [] if isinstance(x, dict)]
+    weak = [x for x in sites if x.get("verdict") != "holds"
+            or (x.get("in_30_min") or {}).get("verdict") not in (None, "holds")
+            or x.get("idle") or x.get("empty")]
+    nests = [n for n in rating.get("nests_absorbing") or [] if isinstance(n, dict)]
+    ev = rating.get("evolution") if isinstance(rating.get("evolution"), dict) else {}
+    nxt = ev.get("next") if isinstance(ev.get("next"), dict) else {}
+    eta = nxt.get("eta_minutes")
+    near = isinstance(eta, (int, float)) and eta <= REVIEW_ETA_MINUTES
+    if not (weak or nests or near):
+        return None
+    out: dict[str, Any] = {"event": "defence_review", "factor": ev.get("factor"),
+                           "per_hour": ev.get("per_hour")}
+    if near:
+        out["next"] = nxt
+    if weak:
+        out["sites"] = [{k: x[k] for k in ("place", "verdict", "in_30_min", "beats", "vs",
+                                           "reason", "idle", "empty") if x.get(k) is not None}
+                        for x in weak[:3]]
+    if nests:
+        out["nests"] = [{k: n[k] for k in ("place", "spawners", "worms", "threat", "distance")
+                         if k in n} for n in nests[:3]]
+    return out

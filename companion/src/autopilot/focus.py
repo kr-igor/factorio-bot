@@ -27,13 +27,17 @@ from a checkpoint see it) and logged on the timeline as `focus` entries. With a 
     attacked, destroyed            the factory or the character under attack, buildings lost
     power_short, power_low         a network short of power (a brownout stops everything)
     defences_low                   turrets out of ammo: with enemies on, an outpost is lost
+    every other defence alert      defence first (the player's rule: a destroyed base costs far
+                                   more than any delay, and acting early pays): defence_outgunned,
+                                   evolution_tier, nest_absorbing_pollution, enemy_base_near,
+                                   pollution_at_spawner, pollution_near_spawners, defence_review
     research_finished              research has stopped (an alert counts only while nothing
                                    is being researched: areas.AreaWatch)
     resources_low                  only with minutes_left <= URGENT_MINUTES, or with at least
                                    URGENT_DRY_SHARE of its drills dry (depletion.lua's stage 2)
   The rest (supply_short, machines_down, belt_contaminated, construction_stalled, train_stuck,
-  enemy_base_near, pollution_at_spawner, pollution_near_spawners, resources_low
-  at 30 minutes) wait for the sweep, which lists them grouped and counted.
+  resources_low at 30 minutes) wait for the sweep, which lists them grouped and counted; the
+  sweep's defence line carries the defence rating too.
 With no focus set, nothing here applies: every read, brief and alert is as before.
 """
 from __future__ import annotations
@@ -54,14 +58,16 @@ MARGIN = 32           # tiles beyond the radius that still count as the focus
 PURPOSE_MAX = 160
 DONE_MAX = 200
 URGENT_EVENTS = ("attacked", "destroyed", "power_short", "power_low", "research_finished",
-                 "defences_low")
+                 "defences_low", "defence_outgunned", "evolution_tier", "nest_absorbing_pollution",
+                 "enemy_base_near", "pollution_at_spawner", "pollution_near_spawners",
+                 "defence_review")
 URGENT_MINUTES = 10   # resources_low at or under this many minutes left is urgent
 URGENT_DRY_SHARE = 0.5  # ... or with this share of its drills dry (depletion.lua: 2 x DRY_SHARE)
 FILE = "focus.json"
 
 # where an event (or one of its places) is: modules' keys and defences_low / enemy_base_near's
 POSITION_KEYS = MODULE_POSITION_KEYS + ("place",)
-GROUP_KEYS = ("groups", "trains", "bases")
+GROUP_KEYS = ("groups", "trains", "bases", "sites", "nests")
 # where a tool call is: its own coordinates, an area's centre, a route's ends, a `do`'s steps
 CALL_POINT_KEYS = ("position", "at", "start", "goal", "from", "to")
 

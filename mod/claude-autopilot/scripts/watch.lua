@@ -56,6 +56,17 @@
 --   enemy_base_near       a known spawner within bases.NEAR_TILES of a building or in a polluted
 --                          chunk (bases.lua): {count, bases = [{place, spawners, polluted?,
 --                          nearest_building?}], more_bases?}.
+--   defence_outgunned     a defended site (turrets chained within 24 tiles) beats too small an
+--                          attack group of the units the evolution sends, now or in 30 minutes
+--                          at the current trend (rating.lua): {count, sites = [{place, verdict,
+--                          in_30_min?, beats, vs, reason, turrets, under_attack?,
+--                          attacks_coming?}], evolution}.
+--   evolution_tier        a new enemy unit starts to spawn within 20 game minutes ("soon") or
+--                          just did ("changed") (rating.lua): {stage, at, units, factor,
+--                          per_hour?, eta_minutes?}.
+--   nest_absorbing_pollution charted spawners in polluted chunks within 224 tiles of a building
+--                          (rating.lua): {count, nests = [{place, spawners, worms, threat,
+--                          distance, nearest_building}], more?}.
 --   platform_trouble      a space platform with a damaged hull, thrusters without fuel, a stuck
 --                          schedule or ghosts unbuilt for 5 minutes (space.lua): {count, platforms =
 --                          [{index, name, state, location?, trouble = [{reason, detail, minutes}]}]}.
@@ -89,6 +100,7 @@ local machines = require("scripts.machines")
 local construction = require("scripts.construction")
 local trains = require("scripts.trains")
 local bases = require("scripts.bases")
+local rating = require("scripts.rating")
 local perf = require("scripts.perf")
 local space = require("scripts.space")
 local surfaces = require("scripts.surfaces")
@@ -101,6 +113,7 @@ local machines_tick = perf.wrap("tick_machines", machines.tick)
 local trains_check = perf.wrap("tick_trains", trains.check)
 local space_check = perf.wrap("tick_space", space.check)
 local defences_check = perf.wrap("tick_defences", defences.check)
+local rating_check = perf.wrap("tick_rating", rating.check)
 
 watch.SCAN_PER_TICK = 2
 watch.BASELINE_PER_TICK = 100     -- chunks looked at per tick to queue the already charted map
@@ -644,6 +657,7 @@ function watch.on_tick()
   defences_check(d, force, surface, push)
   trains_check(d, force, surface, push)
   bases.check(d, force, surface, push)
+  rating_check(d, force, surface, push)
   space_check(d, force, surface, push)
   contamination_tick(d, force, surface, push)
   construction_tick(d, force, surface, push)

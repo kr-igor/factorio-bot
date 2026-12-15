@@ -1155,6 +1155,7 @@ class FactorioServer(MCPServer):
         if self.watch is not None and name not in ("delegate", "specialist", "continue_command",
                                                    "cancel") \
                 and not self.delegation.busy and not (self.guard is not None and self.guard.check()):
+            await self._defence_review_if_due()
             woke = await self._wake_specialist(time.monotonic() - t0)
             if woke is not None:
                 result["specialist"] = woke
@@ -2136,6 +2137,15 @@ class FactorioServer(MCPServer):
             protocol.SET_SCHEDULE, game_args, **self._wait_kwargs()))
 
     async def _enemies(self, args: dict) -> dict:
+        if _given(args, "defence"):
+            if not isinstance(args["defence"], bool):
+                raise ArgError("bad_args", f"defence must be true or false, got "
+                               f"{args['defence']!r}")
+            if args["defence"]:
+                if any(_given(args, k) for k in ("x", "y", "radius")):
+                    raise ArgError("bad_args", "defence rates every site of yours: give no x, y "
+                                   "or radius")
+                return self._ok(await self.game.defence_rating())
         game_args: dict[str, Any] = {}
         for key in ("x", "y"):
             if _given(args, key):
@@ -2661,6 +2671,9 @@ class FactorioServer(MCPServer):
         power = research = None
         with contextlib.suppress(GameError, RconUnavailable):
             power = await self.game.power(surface=surface.get("surface"))
+        rating = None
+        with contextlib.suppress(GameError, RconUnavailable):
+            rating = await self.game.defence_rating()
         with contextlib.suppress(GameError, RconUnavailable):
             research = await self.game.research()
         here = reply.get("surface") or modules_mod.HOME  # the surface the overview read
@@ -3054,6 +3067,9 @@ class FactorioServer(MCPServer):
         if not _is_int(calls) or not 1 <= calls <= delegate.MAX_CALLS:
             raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
                            f"{delegate.MAX_CALLS}, got {calls!r}")
+        first = await self._defence_first()
+        if first is not None:
+            return first
         notes = args.get("notes")
         if notes is not None and (not isinstance(notes, str)
                                   or len(notes) > delegate.MAX_NOTES_CHARS):
@@ -3083,6 +3099,10 @@ class FactorioServer(MCPServer):
             area = "defence"
         if area not in on:
             raise ArgError("bad_args", f"area must be one of: {', '.join(on)}, got {area!r}")
+        if area != "defence":
+            first = await self._defence_first()
+            if first is not None:
+                return first
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() \
                 or len(task) > delegate.MAX_TASK_CHARS:
@@ -3305,6 +3325,9 @@ class FactorioServer(MCPServer):
             spm = await self.game.spm({})
         with contextlib.suppress(GameError, RconUnavailable):
             power = await self.game.power(surface=surface.get("surface"))
+        rating = None
+        with contextlib.suppress(GameError, RconUnavailable):
+            rating = await self.game.defence_rating()
         with contextlib.suppress(Exception):  # names and rates are extras
             gd = await self.gamedata()
         with contextlib.suppress(Exception):
@@ -3319,7 +3342,7 @@ class FactorioServer(MCPServer):
         out, new_state = sweep_mod.build(
             reason=reason, tick=self.game.last_tick, overview_reply=reply, spm=spm, power=power,
             held=held, tally=tally, destroyed=destroyed, state=state, gd=gd, plans=plans,
-            focus=f)
+            focus=f, rating=rating)
         sweep_mod.save(self.run_record.sweeps_path, new_state)
         self.run_record.timeline.record("sweep", why=reason, sweep=out, held=len(held))
         return out
@@ -3375,6 +3398,49 @@ class FactorioServer(MCPServer):
                                  wait_s=wait_s, module=module)
         finally:
             self.thinking_since = self._clock()
+
+    async def _defence_first(self) -> dict | None:
+        """Defence first (areas.py): a defence alert is due when the planner delegates other
+        work, so the defence specialist runs now instead; the refused call's result, or None."""
+        w = self.watch
+        if w is None or "defence" not in w.areas or self.role != "planner":
+            return None
+        due = w.due()
+        if due is None or modules_mod.unslot(due)[0] != "defence":
+            return None
+        woke = await self._wake_specialist(0.0)
+        if woke is None:
+            return None
+        return {"status": "blocked", "reason": "defence_first",
+                "detail": "a defence alert was pending, so the defence specialist ran first "
+                          "(its report is in `specialist`); call again for your own task",
+                "specialist": woke}
+
+    async def _defence_review_if_due(self) -> None:
+        """The periodic defence review (areas.REVIEW_TICKS of game time): one rating read; a
+        defence_review alert only when something does not hold (areas.review_event)."""
+        w = self.watch
+        if w is None or "defence" not in w.areas or self.role != "planner":
+            return
+        tick = self.game.last_tick
+        if not _is_int(tick):
+            return
+        last = getattr(self, "_review_tick", None)
+        if last is not None and 0 <= tick - last < areas.REVIEW_TICKS:
+            return
+        self._review_tick = tick
+        try:
+            rating = await self.game.defence_rating()
+        except (GameError, RconUnavailable):
+            return
+        ev = areas.review_event(rating)
+        if isinstance(rating, dict) and rating.get("spawners_charted"):
+            self.run_record.timeline.record("defence_review", woke=ev is not None,
+                                            outgunned=rating.get("outgunned"),
+                                            marginal=rating.get("marginal"),
+                                            nests=len(rating.get("nests_absorbing") or []))
+        if ev is not None:
+            w.add({"events": [ev]})
 
     async def _wake_specialist(self, spent_s: float) -> dict | None:
         """An alert's specialist (areas.py), when one is due: its result or `yielded`. It waits
@@ -7089,9 +7155,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float | None, Field(description="See x.")] = None,
         radius: Annotated[float | None, Field(
             description="Tiles around the centre (default 64, most 256).")] = None,
+        defence: Annotated[bool | None, Field(
+            description="true: your defence rating instead (no x, y, radius).")] = None,
     ) -> str:
-        """Enemy units, spawners, worms and bases near a point, as your map and your eyes show them (charted chunks, or within 40 tiles of you); no game time passes. units (nearest 30), spawners, worms, others (demolishers): each unit_number, name, kind, position, health, max_health, distance; *_total counts. bases: spawner clusters with place, radius, spawners, worms, worm_names, units nearby, distance (from you to the nearest part), nearest (that position), threat {score, level low / medium / high} (worms weighted by size, spawners by the evolution factor), nearest_base. evolution {factor, unit_tier}. Game event enemy_base_near comes by itself."""
-        args = {"x": x, "y": y, "radius": radius}
+        """Enemy units, spawners, worms and bases near a point, as your map and your eyes show them (charted chunks, or within 40 tiles of you), or your defence rating; no game time passes. units (nearest 30), spawners, worms, others (demolishers): each unit_number, name, kind, position, health, max_health, distance; *_total counts. bases: spawner clusters with place, radius, spawners, worms, worm_names, units nearby, distance (from you to the nearest part), nearest (that position), threat {score, level low / medium / high} (worms weighted by size, spawners by the evolution factor), nearest_base. evolution {factor, unit_tier}. Game event enemy_base_near comes by itself.
+
+defence: true rates each defended site (your turrets chained within 24 tiles) against the units the evolution sends: evolution {factor, per_hour, units_pct (the mix now), next {at, units, eta_minutes}}; bonuses {ammo category: {damage, speed}} (research); sites (worst first): place, turrets, weapons [{turret, ammo | fluid, n}], empty / idle turrets, fill_pct, walls {total, facing (toward the nearest nest)}, nearest_nest, beats (the largest attack group of the mix it kills without losing a turret, from the prototypes' health, resistances, speed and the turrets' damage), verdict holds (20+) / marginal (8+) / outgunned, vs (the unit that slows it most), reason, in_30_min {verdict, beats} (at the current trend), under_attack, attacks_coming; outgunned, marginal counts; nests_absorbing: charted spawners in polluted chunks within 224 tiles of your buildings (they send the attacks): place, spawners, worms, threat, distance, nearest_building. Game events defence_outgunned, evolution_tier and nest_absorbing_pollution come by themselves."""
+        args = {"x": x, "y": y, "radius": radius, "defence": defence}
         return dumps(await server.dispatch("enemies", {k: v for k, v in args.items()
                                                        if v is not None}))
 

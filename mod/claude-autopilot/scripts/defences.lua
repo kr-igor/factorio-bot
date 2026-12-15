@@ -199,6 +199,10 @@ end
 
 function defences.reset_cache() cache = {} end
 
+-- For the defence rating (rating.lua): one turret's supply, and the ammo items a turret takes.
+defences.supply_of = supply_of
+defences.ammo_items = ammo_items
+
 -- One step; `d` is watch's storage table (d.defence is ours). A sweep (sweep.lua's chunk cursor)
 -- starts every CHECK_TICKS and visits PER_TICK turrets per tick, whatever their number; a turret
 -- counts as low after CONFIRM_CHECKS of its own visits in a row found it low.

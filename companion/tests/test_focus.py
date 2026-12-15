@@ -48,14 +48,16 @@ def test_make_checks_and_defaults(tmp_path):
 
 def test_urgent_events():
     for kind in ("attacked", "destroyed", "power_short", "power_low", "research_finished",
-                 "defences_low"):
-        assert focus_mod.is_urgent({"event": kind})
+                 "defences_low", "defence_outgunned", "evolution_tier",
+                 "nest_absorbing_pollution", "enemy_base_near", "pollution_at_spawner",
+                 "pollution_near_spawners", "defence_review"):
+        assert focus_mod.is_urgent({"event": kind})  # defence first: none waits for the sweep
     low = {"event": "resources_low", "minutes_left": 25, "drills": 8}
     assert not focus_mod.is_urgent(low)
     assert focus_mod.is_urgent({**low, "minutes_left": 9})
     assert not focus_mod.is_urgent({**low, "dry_drills": 2})  # stage 1
     assert focus_mod.is_urgent({**low, "dry_drills": 4})      # stage 2: half dry
-    for kind in ("supply_short", "machines_down", "enemy_base_near"):
+    for kind in ("supply_short", "machines_down", "belt_contaminated"):
         assert not focus_mod.is_urgent({"event": kind})
 
 
@@ -82,7 +84,11 @@ def test_split_event_by_place():
     turrets = {"event": "defences_low", "groups": [{"place": {"x": 600, "y": 0}}]}
     assert focus_mod.split_event(F, turrets) == (turrets, None)  # urgent: ammo out far away
     nest = {"event": "enemy_base_near", "bases": [{"place": {"x": 600, "y": 0}}]}
-    assert focus_mod.split_event(F, nest) == (None, nest)
+    assert focus_mod.split_event(F, nest) == (nest, None)  # defence first
+    absorbing = {"event": "nest_absorbing_pollution", "nests": [{"place": {"x": 600, "y": 0}}]}
+    assert focus_mod.split_event(F, absorbing) == (absorbing, None)
+    belts = {"event": "construction_stalled", "groups": [{"place": {"x": 600, "y": 0}}]}
+    assert focus_mod.split_event(F, belts) == (None, belts)
 
 
 def test_off_focus_calls():

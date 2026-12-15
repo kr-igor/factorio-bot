@@ -6,7 +6,7 @@ time while it uses focus (a focus is set, or a sweep was made in this game), and
 (`focus {sweep: true}`). It is composed here from reads the companion already has, no new mod
 read: the overview (ap_overview: sites, their working share, idle states, missing items, down
 reasons, ore minutes), spm (full_set, limited_by), power (each network's demand and max
-generation), and the run's news digest (news.Digest: the alerts held outside the focus and the
+generation), the defence rating (ap_enemies {defence}), and the run's news digest (news.Digest: the alerts held outside the focus and the
 attack / pollution events since the last sweep). Only what changed or matters, well under
 SIZE_BYTES:
 - `sites`: the overview's sites (one recipe, resource or lab group each) that are not working,
@@ -17,7 +17,9 @@ SIZE_BYTES:
 - `science`: full sets per minute and the pack that limits it, with the change.
 - `ore`: mining sites with ore minutes left (under an hour) or dry drills, worst first.
 - `held_alerts`: the alerts held outside the focus since the last sweep, grouped and counted.
-- `defence`: attacked / destroyed and pollution-on-spawner events since the last sweep.
+- `defence`: attacked / destroyed and pollution-on-spawner events since the last sweep, and the
+  defence rating (`enemies {defence}`, read at each sweep): the evolution factor, its trend and
+  the next unit tier, the sites outgunned or marginal, the nests absorbing pollution.
 - `power`: the most loaded network's demand against its max generation (headroom).
 - `recurring`: a site starved or idle, or an item short (a starved site's missing item, the
   science limit, a held supply_short), in at least RECURRING_OF of the last RECURRING_WINDOW
@@ -45,6 +47,7 @@ MATCH_TILES = 20             # a site this close to the last sweep's of its name
 SITE_LINES = 8
 ORE_LINES = 4
 HELD_LINES = 6
+RATING_SITES = 2             # sites outgunned / marginal named on the defence line
 RECURRING_LINES = 5
 RECURRING_WINDOW = 3         # sweeps looked at for `recurring`, this one included
 RECURRING_OF = 2
@@ -235,7 +238,53 @@ def _held(held: list[dict]) -> list[str]:
     return rows
 
 
-def _defence(tally: Counter, destroyed: Counter) -> str | None:
+def _n(v: Any) -> str:
+    return f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _rating(r: Any) -> list[str]:
+    """The defence rating's summary (enemies {defence}): the evolution and its trend, the sites
+    outgunned or marginal, the nests absorbing pollution."""
+    if not isinstance(r, dict):
+        return []
+    parts = []
+    ev = r.get("evolution") if isinstance(r.get("evolution"), dict) else {}
+    if _num(ev.get("factor")):
+        text = f"evolution {_n(ev['factor'])}"
+        if _num(ev.get("per_hour")):
+            text += f" ({ev['per_hour']:+g}/h)"
+        nxt = ev.get("next") if isinstance(ev.get("next"), dict) else None
+        if nxt and nxt.get("units"):
+            text += f", {'/'.join(nxt['units'][:2])} from {_n(nxt.get('at'))}"
+            if _num(nxt.get("eta_minutes")):
+                text += f" in ~{nxt['eta_minutes']} min"
+        parts.append(text)
+    sites = [s for s in r.get("sites") or [] if isinstance(s, dict)]
+    total = r.get("sites_total") if _num(r.get("sites_total")) else len(sites)
+    bad = [s for s in sites if s.get("verdict") in ("outgunned", "marginal")]
+    soon = [s for s in sites if s.get("verdict") == "marginal"
+            and (s.get("in_30_min") or {}).get("verdict") == "outgunned"]
+    if bad:
+        where = ", ".join(f"{s['verdict']} @{_n(s['place']['x'])},{_n(s['place']['y'])} vs "
+                          f"{s.get('vs')}" for s in bad[:RATING_SITES]
+                          if isinstance(s.get("place"), dict))
+        parts.append(f"sites {r.get('outgunned', 0)} outgunned, {r.get('marginal', 0)} marginal "
+                     f"of {total} ({where})" + (f"; {len(soon)} outgunned in 30 min"
+                                                if soon else ""))
+    elif total:
+        parts.append(f"all {total} sites hold")
+    else:
+        parts.append("no turrets")
+    nests = [n for n in r.get("nests_absorbing") or [] if isinstance(n, dict)]
+    if nests:
+        n = nests[0]
+        lvl = (n.get("threat") or {}).get("level")
+        parts.append(f"nests absorbing pollution {len(nests) + (r.get('nests_more') or 0)} "
+                     f"(nearest {_n(n.get('distance'))} tiles, threat {lvl})")
+    return parts
+
+
+def _defence(tally: Counter, destroyed: Counter, rating: Any = None) -> str | None:
     parts = []
     if tally.get("attacked"):
         parts.append(f"attacked {tally['attacked']}")
@@ -247,6 +296,7 @@ def _defence(tally: Counter, destroyed: Counter) -> str | None:
         parts.append(f"pollution reaching spawners {pol}")
     if tally.get("enemy_base_near"):
         parts.append(f"enemy bases near {tally['enemy_base_near']}")
+    parts += _rating(rating)
     return "; ".join(parts) or None
 
 
@@ -285,7 +335,8 @@ def _recurring(bad: list[dict], items: list[str], history: list[dict]) -> list[s
 
 def build(*, reason: str, tick: int | None, overview_reply: Any, spm: Any, power: Any,
           held: list[dict], tally: Counter, destroyed: Counter, state: dict, gd: Any = None,
-          plans: list[dict] | None = None, focus: Any = None) -> tuple[dict, dict]:
+          plans: list[dict] | None = None, focus: Any = None, rating: Any = None
+          ) -> tuple[dict, dict]:
     """(the sweep for the planner's result, the state to keep for the next one)."""
     plans = plans or []
     groups = [g for g in ((overview_reply or {}).get("groups") or []) if isinstance(g, dict)] \
@@ -312,7 +363,7 @@ def build(*, reason: str, tick: int | None, overview_reply: Any, spm: Any, power
     h = _held(held)
     if h:
         out["held_alerts"] = h
-    d = _defence(tally, destroyed)
+    d = _defence(tally, destroyed, rating)
     if d:
         out["defence"] = d
     p = _power(power)
