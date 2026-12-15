@@ -384,7 +384,8 @@
 --     nest_absorbing_pollution) reads the force's own turrets, walls and research bonuses, the
 --     evolution factor, prototypes (data-final-fixes.lua's mod-data: weapon damage) and charted
 --     spawners and worms; it changes nothing.
---     scripts/danger.lua (walk_to's enemy zones: detours, refusals, the unarmed warning) reads
+--     scripts/danger.lua (walk_to's enemy zones: detours, refusals, the unarmed warning; place's
+--     in_worm_range refusal: the worms and enemy turrets whose range reaches the spot) reads
 --     only the enemy forces' spawners, worms and turrets in chunks the force has charted (sight
 --     below) and prototypes' attack ranges; it writes mod storage only (storage.danger).
 -- 32. actions/repair.lua (repair): a player holding the repair click on a damaged building of the

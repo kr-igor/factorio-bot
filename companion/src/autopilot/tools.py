@@ -363,15 +363,21 @@ _NUMBER_TEXT_RE = re.compile(r"^\s*-?\d+(\.\d+)?\s*$")
 
 
 def _lenient(args: dict, allowed: set | frozenset | None,
-             structured: frozenset | None = None) -> dict:
+             structured: frozenset | None = None, booleans: frozenset | None = None) -> dict:
     """Forgive the slips the models make most (live runs 2026-12-13: ~300 failed calls): `why`
     given to a tool that has none is dropped, and a number sent as text is the number. A list or
     object sent as JSON text to a parameter that takes one (`structured`: a second-tier tool's
     schema is not listed, and the model then writes its lists as text; live runs 2026-12-14:
-    platform_build 10 refusals) is that list or object."""
+    platform_build 10 refusals) is that list or object. "true" / "false" (any case) sent to a
+    boolean parameter (`booleans`; live run 2026-12-15: enemies {defence: "true"}) is the
+    boolean."""
     out = dict(args)
     if allowed is not None and "why" in out and "why" not in allowed:
         del out["why"]
+    for k in (booleans or frozenset()) & out.keys():
+        v = out[k]
+        if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+            out[k] = v.strip().lower() == "true"
     for k in NUMERIC_KEYS & out.keys():
         v = out[k]
         if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
@@ -389,17 +395,27 @@ def _lenient(args: dict, allowed: set | frozenset | None,
     return out
 
 
-def _structured_params(schema: dict) -> frozenset:
-    """The parameters whose schema takes a list or an object and never a string."""
+def _params_taking(schema: dict, kinds: set) -> frozenset:
+    """The parameters whose schema takes one of `kinds` and never a string."""
     out = set()
     for k, p in (schema.get("properties") or {}).items():
         if not isinstance(p, dict):
             continue
         types = {x.get("type") for x in p.get("anyOf") or [] if isinstance(x, dict)}
         types.add(p.get("type"))
-        if types & {"array", "object"} and "string" not in types:
+        if types & kinds and "string" not in types:
             out.add(k)
     return frozenset(out)
+
+
+def _structured_params(schema: dict) -> frozenset:
+    """The parameters whose schema takes a list or an object and never a string."""
+    return _params_taking(schema, {"array", "object"})
+
+
+def _boolean_params(schema: dict) -> frozenset:
+    """The parameters whose schema takes a boolean and never a string."""
+    return _params_taking(schema, {"boolean"})
 
 
 def _target_args(args: dict, example: str) -> dict[str, Any]:
@@ -1009,6 +1025,7 @@ class FactorioServer(MCPServer):
         self._allowed = {t.name: set(t.parameters.get("properties", {})) for t in tools}
         self._full = {t.name: (t.description, t.parameters) for t in tools}
         self._structured = {t.name: _structured_params(t.parameters) for t in tools}
+        self._booleans = {t.name: _boolean_params(t.parameters) for t in tools}
         for t in tools:
             t.description, t.parameters = tiers.listed(t.name, *self._full[t.name])
         super().__init__(name=SERVER_NAME, instructions=INSTRUCTIONS, tools=tools)
@@ -1039,8 +1056,8 @@ class FactorioServer(MCPServer):
         t0 = time.monotonic()
         call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
-        args = _lenient(arguments, self._allowed.get(name), self._structured.get(name)) \
-            if isinstance(arguments, dict) else {}
+        args = _lenient(arguments, self._allowed.get(name), self._structured.get(name),
+                        self._booleans.get(name)) if isinstance(arguments, dict) else {}
         why = args.get("why") if name in ACTION_TOOLS else None
         call_args: dict | None = None  # as given: the off-focus count (delegate.py) reads these
         try:
@@ -1629,6 +1646,10 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"type must be input or output (an underground belt's "
                                f"end), got {args['type']!r}")
             game_args["type"] = args["type"]
+        if _given(args, "through_enemies"):
+            if not isinstance(args["through_enemies"], bool):
+                raise ArgError("bad_args", "through_enemies must be true or false")
+            game_args["through_enemies"] = args["through_enemies"]
         return self._action_result(await self.game.run_command(
             protocol.PLACE, game_args, **self._wait_kwargs()))
 
@@ -3792,7 +3813,8 @@ class FactorioServer(MCPServer):
             why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
             sargs["why"] = why
         try:
-            sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool))
+            sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool),
+                             self._booleans.get(tool))
             unknown = sorted(set(sargs) - self._allowed[tool])
             if unknown:
                 raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
@@ -6129,9 +6151,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
     async def place(
         item: Annotated[str, Field(description="The item to build from your inventory, e.g. "
                                                "stone-furnace, burner-mining-drill.")],
-        x: Annotated[float, Field(description="The building's centre in map tiles; snapped to "
-                                              "the grid as the game's cursor does "
-                                              "(report.entity.position is where it went).")],
+        x: Annotated[float, Field(description="The building's centre in map tiles, snapped "
+                                              "to the grid (report.entity.position).")],
         y: Annotated[float, Field(description="See x.")],
         why: Why,
         direction: Annotated[str | None, Field(
@@ -6146,15 +6167,18 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "places straight-rail, curved-rail-a, curved-rail-b and "
                         "half-diagonal-rail).")] = None,
         type: Annotated[str | None, Field(
-            description="Underground belts only: input or output, which end of a pair this is "
-                        "(direction is the way items travel for both ends).")] = None,
+            description="Underground belts only: input or output end (direction: the way "
+                        "items travel).")] = None,
+        through_enemies: Annotated[bool | None, Field(
+            description="true: build in a known worm's reach.")] = None,
     ) -> str:
         """Build one building from your inventory, as a player's click: instant (at most one
         tick). You do not move: the building's box must be within build reach, 10 tiles from you
         to its nearest edge. finished: report.entity {name, position, direction, unit_number};
         report.picked_up: items from the ground under it. blocked (nothing used): no_item
         (craft it), out_of_reach (walk_to closer), cannot_place (spot taken by a building, tree
-        or rock; water; a drill not on ore). Placing a belt over a belt turns it. Placing an
+        or rock; water; a drill not on ore), in_worm_range (a known worm or enemy turret reaches
+        it: report.worms, safe_distance). Placing a belt over a belt turns it. Placing an
         assembling-machine-2 over an assembling-machine-1, or an inserter over a burner-inserter,
         upgrades it in place (report.replaced): the recipe and the machine's contents stay, the
         old building (and a burner-inserter's fuel) comes back to your inventory. Rail pieces
@@ -6165,7 +6189,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         or fluid-wagon is placed on a rail at its centre; wagons 7 tiles apart (centre to centre)
         on one rail couple into one train; report.entity.orientation is the way it faces."""
         args = {"item": item, "x": x, "y": y, "why": why, "direction": direction,
-                "entity": entity, "type": type}
+                "entity": entity, "type": type, "through_enemies": through_enemies}
         return dumps(await server.dispatch("place", {k: v for k, v in args.items()
                                                      if v is not None}))
 

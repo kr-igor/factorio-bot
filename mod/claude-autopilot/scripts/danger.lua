@@ -23,6 +23,9 @@
 -- half a cell and a tile) are walls, pulled taut to few waypoints that keep CLEAR tiles off every
 -- zone. A zone holding `from` (the character is already in it) is ignored, so the way out is free.
 --
+-- in_range(pos, box): the known worms and enemy turrets whose attack reaches a building there
+-- (actions/place.lua refuses it: in_worm_range).
+--
 -- Reads only (the enemy's entities in charted chunks, prototypes); writes mod storage only
 -- (honesty.lua's audit list, R).
 
@@ -505,6 +508,86 @@ function danger.plan(force, surface, from, goal, passable)
             direct = r1(direct)}
   end
   return {legs = pts, near = true, detour = {bases = rows, extra = r1(len - direct)}}
+end
+
+---------------------------------------------------------------------------- place's check
+
+local attack_memo = {}
+
+-- {range, mode, box} of a worm's or turret's attack: attack_parameters.range and range_mode
+-- (2.1.25: worms and gun turrets center-to-center, laser turrets center-to-bounding-box), its
+-- collision box; nil when the prototype names no range. Measured 2.1.25, a small worm (range 25,
+-- center-to-center) and gun turrets: hit at centre distance 25.46 (diagonal), not at 26 (along an
+-- axis): the target's radius counts, so center-to-center is taken as the centre distance less
+-- the target's radius (half its box's diagonal).
+local function attack_of(name)
+  local a = attack_memo[name]
+  if a == nil then
+    a = try(function()
+      local p = prototypes.entity[name]
+      local ap = p.attack_parameters
+      return {range = ap.range, mode = ap.range_mode or "center-to-center", box = p.collision_box}
+    end) or false
+    if a and (type(a.range) ~= "number" or a.range <= 0) then a = false end
+    attack_memo[name] = a
+  end
+  return a or nil
+end
+
+-- Distance from point p to box b ({left_top, right_bottom}).
+local function point_box(p, b)
+  local dx = math.max(b.left_top.x - p.x, 0, p.x - b.right_bottom.x)
+  local dy = math.max(b.left_top.y - p.y, 0, p.y - b.right_bottom.y)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Distance between two boxes.
+local function box_box(a, b)
+  local dx = math.max(b.left_top.x - a.right_bottom.x, 0, a.left_top.x - b.right_bottom.x)
+  local dy = math.max(b.left_top.y - a.right_bottom.y, 0, a.left_top.y - b.right_bottom.y)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+local function half_diag(b)
+  local w, h = b.right_bottom.x - b.left_top.x, b.right_bottom.y - b.left_top.y
+  return math.sqrt(w * w + h * h) / 2
+end
+
+-- The known worms and enemy turrets (not spawners: they do not shoot) whose attack reaches a
+-- building with collision box `box` centred at `pos`, measured as the game measures the attacker's
+-- range (range_mode): [{name, kind (worm | turret), position, range, distance (centre to centre),
+-- safe_distance (centre to centre beyond which it is out of reach, rounded up, +1)}], nearest
+-- first; {} when none.
+function danger.in_range(force, surface, pos, box)
+  local st = fresh(force, surface)
+  local out = {}
+  for u, m in pairs(st.list) do
+    if m.kind ~= "spawner" and m.e.valid then
+      local a = attack_of(m.name)
+      local d = dist(m, pos)
+      if a and d <= a.range + 16 then
+        local wbox = {left_top = {x = m.x + a.box.left_top.x, y = m.y + a.box.left_top.y},
+                      right_bottom = {x = m.x + a.box.right_bottom.x,
+                                      y = m.y + a.box.right_bottom.y}}
+        local gap, extra = d - half_diag(box), half_diag(box)
+        if a.mode == "center-to-bounding-box" then
+          gap, extra = point_box(m, box), half_diag(box)
+        elseif a.mode == "bounding-box-to-bounding-box" then
+          gap, extra = box_box(wbox, box), half_diag(box) + half_diag(a.box)
+        end
+        if gap <= a.range then
+          out[#out + 1] = {name = m.name, kind = m.kind, position = {x = r1(m.x), y = r1(m.y)},
+                           range = r1(a.range), distance = r1(d),
+                           safe_distance = math.ceil(a.range + extra) + 1}
+        end
+      end
+    elseif not m.e.valid then
+      st.list[u] = nil
+      st.version = st.version + 1
+    end
+  end
+  table.sort(out, function(a, b) return a.distance < b.distance end)
+  return out
 end
 
 -- True when the character has no gun with ammunition and no armour.

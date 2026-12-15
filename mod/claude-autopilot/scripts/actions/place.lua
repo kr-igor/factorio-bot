@@ -1,4 +1,4 @@
--- place {item, x, y, direction?, entity?, type?}: build one item from the character's inventory,
+-- place {item, x, y, direction?, entity?, type?, through_enemies?}: build one item from the character's inventory,
 -- as a player's click does: instant (the player path needs one game tick, see Timing below).
 --
 -- type ("input" | "output", underground belts only): which end of a pair it is. `direction` is the
@@ -13,7 +13,12 @@
 -- docs/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
 -- the item in the character's main inventory (no_item), box distance <= build_distance
 -- (out_of_reach: also on the player path, where build_from_cursor does not check reach), the
--- game's manual placement check (cannot_place). A refusal changes nothing and consumes nothing.
+-- game's manual placement check (cannot_place). Then the known worms and enemy turrets
+-- (danger.in_range: charted, their prototype's range as the game measures it; a live run lost 7
+-- gun turrets of a turret creep to small worms that outranged them): within reach of any ->
+-- blocked / in_worm_range, report.worms = [{name, kind, position, range, distance,
+-- safe_distance}] (the nearest MAX_WORMS); `through_enemies = true` builds anyway, with
+-- report.warning. A refusal changes nothing and consumes nothing.
 --
 -- Then one of two paths, reported as `path`:
 --   player    the run's player is attached to this character and in character view
@@ -40,17 +45,19 @@
 -- cannot_place.
 -- Report: {entity = {name, position, direction, unit_number, type? (underground belts)}, path,
 -- path_reason?, picked_up?, left_on_ground?, replaced?, cursor_restored? (player path), ticks =
--- 0}; when blocked: {detail, position}.
+-- 0, warning?}; when blocked: {detail, position, worms? (in_worm_range)}.
 
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
 local events = require("scripts.events")
+local danger = require("scripts.danger")
 
 local place = {interrupt_on = {}}
 
 local rails = require("scripts.rails")
 
 local DIRECTIONS = {"north", "east", "south", "west"}
+local MAX_WORMS = 3
 
 -- A direction name's value: the four compass directions for most entities; rails, rail signals and
 -- rolling stock take all sixteen (rails.lua).
@@ -88,6 +95,9 @@ local function parse(args)
   end
   if not (targets.finite(args.x) and targets.finite(args.y)) then
     return nil, "x and y (numbers) are required"
+  end
+  if args.through_enemies ~= nil and type(args.through_enemies) ~= "boolean" then
+    return nil, "through_enemies must be true or false"
   end
   if args.type ~= nil and args.type ~= "input" and args.type ~= "output" then
     return nil, "type must be input or output (an underground belt's end), got " ..
@@ -278,6 +288,32 @@ local function check(ctx)
   return nil
 end
 
+-- The known worms and enemy turrets whose attack reaches the building at slot.pos: a blocked
+-- result (in_worm_range), or nil (none, or `through`: report.warning names them).
+local function worm_check(ctx, through)
+  local c, slot = ctx.character, ctx.slot
+  local q = slot.req
+  local _, box = honesty.snap(q.name, slot.pos, q.direction)
+  if box == nil then return nil end
+  local list = danger.in_range(c.force, c.surface, slot.pos, box)
+  if #list == 0 then return nil end
+  local w = list[1]
+  local shown = {}
+  for i = 1, math.min(#list, MAX_WORMS) do shown[i] = list[i] end
+  slot.report.worms = shown
+  local what = string.format("%s at (%s, %s), range %s, %s tiles away", w.name, w.position.x,
+                             w.position.y, w.range, w.distance)
+  if #list > 1 then what = what .. string.format(" (and %d more)", #list - 1) end
+  if through then
+    slot.report.warning = q.name .. " stands within reach of " .. what .. ": it will be shot at"
+    return nil
+  end
+  return blocked(slot, "in_worm_range", string.format(
+    "%s at (%s, %s) would stand within reach of %s, and be destroyed: place it at least %s tiles "
+    .. "from it (centre to centre), or kill it first; through_enemies: true builds anyway",
+    q.name, slot.pos.x, slot.pos.y, what, w.safe_distance))
+end
+
 -- Build what slot.req asks for at slot.pos: the player path when `player_ok` and it is available
 -- now, else the fallback. The finished / blocked result.
 local function build(ctx, player_ok)
@@ -358,6 +394,8 @@ function place.start(ctx, args)
   local refused = check(ctx)
   if refused and refused.error == "bad_args" then return refused end
   if refused then return blocked(slot, refused.error, refused.detail) end
+  local worms = worm_check(ctx, args.through_enemies == true)
+  if worms then return worms end
   slot.path_refusal = player_path_refusal(ctx)
   if slot.path_refusal == nil and args.type ~= nil then
     slot.path_refusal = "an underground belt's input / output can't be chosen from the cursor"
