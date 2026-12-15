@@ -1411,6 +1411,10 @@ class FactorioServer(MCPServer):
             if not isinstance(args["car"], bool):
                 raise ArgError("bad_args", f"car must be true or false, got {args['car']!r}")
             game_args["car"] = args["car"]
+        if _given(args, "through_enemies"):
+            if not isinstance(args["through_enemies"], bool):
+                raise ArgError("bad_args", "through_enemies must be true or false")
+            game_args["through_enemies"] = args["through_enemies"]
         return shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.WALK_TO, game_args, **self._wait_kwargs())))
 
@@ -5874,16 +5878,19 @@ def _declarations(server: FactorioServer) -> list[Callable]:
 
     async def walk_to(x: Coord, y: Coord, why: Why, car: Annotated[bool | None, Field(
             description="false: always walk (else 100+ tiles ride a fuelled car within 24 "
-                        "tiles: report.via).")] = None) -> str:
-        """Walk to (x, y) at walking speed along a path the game finds; you stop within about 1
-        tile of it. Game time passes while you walk. finished: report.position,
-        distance_walked. blocked: goal_uncharted (the point is in ungenerated or uncharted land;
+                        "tiles: report.via).")] = None,
+                      through_enemies: Annotated[bool | None, Field(
+            description="true: ignore known enemy bases (when armed).")] = None) -> str:
+        """Walk to (x, y) at walking speed along a path the game finds, detouring around known
+        enemy bases; you stop within about 1 tile of it. Game time passes while you walk. finished:
+        report.position, distance_walked, detour?, warning?. blocked: goal_in_enemy_zone,
+        enemy_on_route (report.bases, waypoints), goal_uncharted (the point is in ungenerated or uncharted land;
         report.nearest_charted is the last charted point toward it), no_path (nothing leads
         there: choose another point) or stuck
         (something is in the way: walk around it in shorter legs). Paths go only through land
         your map shows (about 2 chunks around you are revealed as you walk): for a long trip,
         walk to the edge of what your map shows and go on from there."""
-        args = {"x": x, "y": y, "why": why, "car": car}
+        args = {"x": x, "y": y, "why": why, "car": car, "through_enemies": through_enemies}
         return dumps(await server.dispatch("walk_to", {k: v for k, v in args.items()
                                                        if v is not None}))
 

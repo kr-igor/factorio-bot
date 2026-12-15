@@ -33,7 +33,11 @@
 -- walk_to's `car` mode (ride.walk_to, registered as walk_to): a walk of at least AUTO_MIN tiles,
 -- with a fuelled free car within AUTO_NEAR tiles of the character, rides it instead (note
 -- `via_car`); when the car finds no path, or gets stuck, the character gets out and walks
--- (note `car_failed`). walk_to {car = false} always walks.
+-- (note `car_failed`). walk_to {car = false} always walks. Enemies as walk.lua's walk_to: the
+-- route is planned first (walk.enemy_plan: refused, or a detour's waypoints driven as legs, each
+-- reached within CAR_LEG tiles without stopping); a car path that enters an enemy zone gets a
+-- waypoint pushed out of it, at most MAX_SPLITS times, then the character gets out and walks
+-- (car_failed enemy_on_route), and every walk on the way keeps the same rules.
 --
 -- Honesty: entering and leaving are the enter key's moves (`set_driver(character)` only within
 -- enter_vehicle_distance of the vehicle's box; `driving = false` puts the character beside it
@@ -44,6 +48,7 @@ local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
 local targets = require("scripts.target")
 local walk = require("scripts.actions.walk")
+local danger = require("scripts.danger")
 
 local ride = {interrupt_on = {"damaged"}}
 
@@ -68,6 +73,8 @@ local CHORD = 0.5           -- tiles the line to it may pass from the path
 local VMAX = 0.5            -- tiles per tick the steering allows on a straight
 local VTURN = 0.12          -- ... in a sharp turn
 local DECEL = 0.006         -- tiles per tick per tick assumed for braking
+local CAR_LEG = 8           -- tiles: a detour's waypoint is passed
+local MAX_SPLITS = 4        -- car paths pushed out of an enemy zone per trip
 local TRAIN_TYPES = {"locomotive", "cargo-wagon", "fluid-wagon", "artillery-wagon"}
 
 local not_boarded -- forward
@@ -159,7 +166,7 @@ local function start_walk(ctx, goal, tol, purpose)
   local slot = ctx.slot
   local ws = {}
   slot.walk = {slot = ws, purpose = purpose}
-  local res = walk.start(sub(ctx, ws), {x = goal.x, y = goal.y, tolerance = tol})
+  local res = walk.start(sub(ctx, ws), {x = goal.x, y = goal.y, tolerance = tol}, slot.walk_opts)
   if res and res.error then
     slot.walk = nil
     return blocked(slot, "bad_args", res.detail)
@@ -177,6 +184,9 @@ local function close_walk(ctx)
   slot.walked = (slot.walked or 0) + ((rep and rep.distance_walked) or 0)
   if rep and rep.detail then slot.detail = rep.detail end
   if rep and rep.nearest_charted then slot.nearest_charted = rep.nearest_charted end
+  for _, k in ipairs({"detour", "warning", "bases", "waypoints", "base"}) do
+    if rep and rep[k] ~= nil then slot[k] = rep[k] end
+  end
   slot.walk = nil
 end
 
@@ -263,13 +273,14 @@ local function request_car_path(ctx, try)
   local slot, v = ctx.slot, ctx.slot.vehicle
   slot.try = try
   local t = TRIES[try]
+  local leg = slot.legs and slot.legs[1]
   slot.path_id = v.surface.request_path{
     bounding_box = car_box(v, t.small),
     collision_mask = v.prototype.collision_mask,
     start = v.position,
-    goal = slot.goal,
+    goal = leg or slot.goal,
     force = v.force,
-    radius = t.far and FAR_PARK or slot.park,
+    radius = leg and CAR_LEG or (t.far and FAR_PARK or slot.park),
     entity_to_ignore = v,
     can_open_gates = false,
     pathfind_flags = {cache = false, prefer_straight_paths = true},
@@ -305,6 +316,14 @@ local function drive_tick(ctx)
     return car_failed(ctx, "stuck", "no progress toward the goal")
   end
   if not fuelled(v) then return car_failed(ctx, "no_fuel", label(v) .. " ran out of fuel") end
+  -- a detour's waypoint passed: on to the next leg without stopping
+  if slot.legs and #slot.legs > 0 and (geom.within(pos, slot.legs[1], CAR_LEG) or left <= 1.5) then
+    table.remove(slot.legs, 1)
+    set_riding(c, "nothing", "straight")
+    slot.phase = "path"
+    request_car_path(ctx, 1)
+    return nil
+  end
 
   if left <= 1.5 or (geom.within(pos, slot.goal, slot.park) and slot.wp >= #path) then
     if math.abs(speed) < STOPPED then
@@ -746,6 +765,24 @@ function ride.on_event(ctx, name, ev)
   end
   local pts = {}
   for _, wp in ipairs(ev.path) do pts[#pts + 1] = {x = wp.position.x, y = wp.position.y} end
+  if slot.enemies then
+    local v = slot.vehicle
+    local z, deep = danger.first_hit(danger.zones(v.force, v.surface), v.position, pts)
+    if z then
+      slot.splits = (slot.splits or 0) + 1
+      if slot.splits > MAX_SPLITS then
+        return car_failed(ctx, "enemy_on_route", "the car's paths go through a known enemy base")
+      end
+      local w = danger.push_out(z, deep)
+      slot.legs = slot.legs or {}
+      table.insert(slot.legs, 1, w)
+      slot.detour = slot.detour or {bases = {}, extra = 0}
+      if #slot.detour.bases < danger.MAX_LISTED then slot.detour.bases[#slot.detour.bases + 1] = danger.row(z) end
+      ctx.note("enemy_detour", {waypoint = w})
+      request_car_path(ctx, 1)
+      return nil
+    end
+  end
   slot.path, slot.wp = pts, 1
   local v = slot.vehicle
   slot.last = {x = v.position.x, y = v.position.y}
@@ -827,21 +864,37 @@ function auto.start(ctx, args)
     -- left in a vehicle (the player's doing): out first, as a player would
     leave(ctx)
   end
+  if args.through_enemies ~= nil and type(args.through_enemies) ~= "boolean" then
+    return {error = "bad_args", detail = "through_enemies must be true or false"}
+  end
+  local opts = {enemies = true, through = args.through_enemies == true}
   if args.car ~= false and targets.finite(args.x) and targets.finite(args.y) and
      geom.distance(c.position, {x = args.x, y = args.y}) >= AUTO_MIN and c.vehicle == nil then
     local tol = args.tolerance or 1
     local v = auto_car(c)
     if v and targets.finite(tol) and tol >= 0.25 and tol <= 32 and
        walk.chunk_problem(c, {x = args.x, y = args.y}) == nil then
+      local goal = {x = args.x, y = args.y}
+      local refused, info = walk.enemy_plan(ctx, goal, opts)
+      if refused then return refused end
       slot.via = "ride"
       start_common(ctx, args)
-      slot.goal, slot.tolerance, slot.fallback = {x = args.x, y = args.y}, tol, true
+      slot.goal, slot.tolerance, slot.fallback = goal, tol, true
+      slot.walk_opts, slot.enemies = opts, not opts.through
+      slot.detour, slot.warning = info.detour, info.warning
+      if info.detour then
+        ctx.note("enemy_detour", {bases = #info.detour.bases, extra = info.detour.extra})
+      end
+      if #info.legs > 1 then
+        slot.legs = {}
+        for i = 1, #info.legs - 1 do slot.legs[i] = info.legs[i] end
+      end
       ctx.note("via_car", {vehicle = label(v)})
       return start_car(ctx, args, v)
     end
   end
   slot.via = "walk"
-  return walk.start(ctx, args)
+  return walk.start(ctx, args, opts)
 end
 
 function auto.tick(ctx)
@@ -861,6 +914,9 @@ function auto.report(ctx)
   if r.vehicle then out.via = r.vehicle end
   out.driven, out.car_failed, out.detail = r.driven, r.car_failed, r.detail
   out.nearest_charted = r.nearest_charted
+  local slot = ctx.slot
+  out.detour, out.warning, out.bases, out.waypoints, out.base =
+    slot.detour, slot.warning, slot.bases, slot.waypoints, slot.base
   return out
 end
 

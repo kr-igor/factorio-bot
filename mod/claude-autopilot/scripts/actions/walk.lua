@@ -9,7 +9,8 @@
 --
 -- Ends: finished within `tolerance` of the goal; blocked no_path (the pathfinder found none);
 -- blocked stuck (distance to the current waypoint not reduced by 0.1 tiles in 60 ticks: the
--- character walks into something with walking still set, item 2b); blocked goal_uncharted (the
+-- character walks into something with walking still set, item 2b; not while the self-defence
+-- fires, combat.fighting); blocked goal_uncharted (the
 -- goal lies in a chunk that is not generated or, while a player is connected, not charted by the
 -- force: no path is requested; the report's `detail` and `nearest_charted` name the last charted point toward
 -- the goal, probed every 32 tiles along the straight line, at most 200 probes).
@@ -32,11 +33,23 @@
 -- belt-immunity equipment is not checked.
 -- Report: {position, distance_walked, ticks}.
 --
+-- Enemies (walk_to only: opts.enemies; scripts/danger.lua): the known enemy bases (charted
+-- spawners, worms, turrets) are zones the walk keeps out of. A goal in one is refused
+-- (blocked goal_in_enemy_zone, report.base); a straight line through one gets a detour of
+-- waypoints, each walked as a leg with its own path (report.detour {bases, extra}); a detour
+-- longer than danger.plan allows, or none, is refused (blocked enemy_on_route, report.bases and
+-- report.waypoints, the detour found if any). Each leg's path from the game is checked too: one
+-- that enters a zone gets a waypoint pushed out of it (MAX_SPLITS per walk, then blocked
+-- enemy_on_route). opts.through walks anyway. A character with no gun + ammunition and no armour
+-- whose route passes near a zone or near uncharted land gets report.warning.
+--
 -- Honesty: walking needs no reach or inventory check; the speed and collisions are the game's own.
 -- The walking_state it writes is item 1 of the audit list in scripts/honesty.lua.
 
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
+local danger = require("scripts.danger")
+local combat = require("scripts.combat")
 
 local walk = {interrupt_on = {"damaged"}}
 
@@ -44,6 +57,9 @@ local ADVANCE = 0.5       -- tiles: a waypoint is reached
 local STUCK_TICKS = 60
 local STUCK_PROGRESS = 0.1
 local MIN_TOLERANCE, MAX_TOLERANCE = 0.25, 32
+local LEG_TOLERANCE = 3   -- tiles: a detour's waypoint is reached
+local MAX_SPLITS = 4      -- paths pushed out of an enemy zone per walk
+local WARNING = "you have no gun with ammunition and no armour, and the route passes near "
 
 local function finite(v)
   return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -308,6 +324,74 @@ local function stand_off_belt(c, goal, tol)
   return nil
 end
 
+---------------------------------------------------------------------------- enemies
+
+local function pos_of(p) return {x = round(p.x), y = round(p.y)} end
+
+-- True when the chunk of p or one around it is ungenerated or uncharted (chunk_problem's rules).
+local function near_edge(c, p)
+  for dy = -1, 1 do
+    for dx = -1, 1 do
+      if chunk_problem(c, {x = p.x + dx * CHUNK, y = p.y + dy * CHUNK}) then return true end
+    end
+  end
+  return false
+end
+
+-- The route's points every PROBE_STEP tiles reach the charted edge.
+local function route_near_edge(c, legs)
+  local prev = c.position
+  for _, q in ipairs(legs) do
+    local d = geom.distance(prev, q)
+    local n = math.max(1, math.ceil(d / PROBE_STEP))
+    for i = 1, n do
+      local t = i / n
+      if near_edge(c, {x = prev.x + (q.x - prev.x) * t, y = prev.y + (q.y - prev.y) * t}) then
+        return true
+      end
+    end
+    prev = q
+  end
+  return false
+end
+
+-- The route to `goal` against the known enemy bases (danger.plan). Returns a blocked result, or
+-- nil and {legs (waypoints, the goal last), detour?, warning?}. opts.through: no refusal, no
+-- detour (the warning only).
+function walk.enemy_plan(ctx, goal, opts)
+  local c = ctx.character
+  local plan = danger.plan(c.force, c.surface, c.position, goal,
+                           function(p) return chunk_problem(c, p) == nil end)
+  local info = {legs = {goal}}
+  local here = {position = pos_of(c.position), distance_walked = 0}
+  if not opts.through then
+    if plan.blocked == "goal_in_enemy_zone" then
+      here.base = plan.base
+      here.detail = "the goal lies within a known enemy base's reach (through_enemies: true " ..
+                    "walks anyway, when armed and armoured)"
+      return {status = "blocked", reason = plan.blocked, report = here}
+    elseif plan.blocked then
+      here.bases = plan.bases
+      here.waypoints = plan.waypoints
+      here.detail = plan.waypoints and
+        ("the way around the enemy bases is " .. plan.length .. " tiles, the straight line " ..
+         plan.direct .. ": walk_to the waypoints in turn, or through_enemies: true")
+        or "no way around the enemy bases found: through_enemies: true walks anyway"
+      return {status = "blocked", reason = plan.blocked, report = here}
+    end
+    info.legs = plan.legs
+    info.detour = plan.detour
+  end
+  if danger.unarmed(c) then
+    if plan.near or plan.blocked or plan.detour then
+      info.warning = WARNING .. "enemy bases: biters outrun you"
+    elseif route_near_edge(c, info.legs) then
+      info.warning = WARNING .. "uncharted land, where enemies may be: biters outrun you"
+    end
+  end
+  return nil, info
+end
+
 local function request(ctx, start)
   local c, slot = ctx.character, ctx.slot
   local proto = c.prototype
@@ -324,7 +408,7 @@ local function request(ctx, start)
   }
 end
 
-function walk.start(ctx, args)
+function walk.start(ctx, args, opts)
   local x, y, tol = args.x, args.y, args.tolerance
   if not (finite(x) and finite(y)) then
     return {error = "bad_args", detail = "x and y must be finite numbers"}
@@ -366,6 +450,42 @@ function walk.start(ctx, args)
       slot.tolerance = math.max(MIN_TOLERANCE, math.min(tol - r, 0.5))
     end
   end
+  slot.dest, slot.dest_tol = slot.goal, slot.tolerance
+  slot.belt_check0 = slot.belt_check
+  if opts and opts.enemies then
+    local refused, info = walk.enemy_plan(ctx, slot.goal, opts)
+    if refused then return refused end
+    slot.enemies = not opts.through
+    slot.warning = info.warning
+    if info.detour then
+      slot.detour = info.detour
+      ctx.note("enemy_detour", {bases = #info.detour.bases, extra = info.detour.extra})
+    end
+    if #info.legs > 1 then
+      slot.legs = {}
+      for i = 1, #info.legs - 1 do slot.legs[i] = info.legs[i] end
+      slot.goal, slot.tolerance = slot.legs[1], LEG_TOLERANCE
+    end
+  end
+  request(ctx)
+end
+
+-- The next leg: the next waypoint, or the goal.
+local function aim_at(ctx, goal, tol)
+  local slot = ctx.slot
+  slot.goal, slot.tolerance = goal, tol
+  slot.path, slot.path_id, slot.best, slot.lead_in = nil, nil, nil, nil
+  slot.belt_check, slot.avoid_belts, slot.direct = slot.belt_check0, false, nil
+end
+
+local function next_leg(ctx)
+  local slot = ctx.slot
+  table.remove(slot.legs, 1)
+  if #slot.legs > 0 then
+    aim_at(ctx, slot.legs[1], LEG_TOLERANCE)
+  else
+    aim_at(ctx, slot.dest, slot.dest_tol)
+  end
   request(ctx)
 end
 
@@ -384,13 +504,18 @@ function walk.tick(ctx)
   slot.walked = slot.walked + geom.distance(slot.last_pos, pos)
   slot.last_pos = {x = pos.x, y = pos.y}
   if geom.within(pos, slot.goal, slot.tolerance) then
+    if slot.legs and #slot.legs > 0 then
+      next_leg(ctx)
+      return nil
+    end
     return {status = "finished"}
   end
   if slot.path == nil then return nil end -- waiting for the pathfinder
 
   local target = target_of(slot, pos)
   local d = geom.distance(pos, target)
-  if slot.best == nil or d < slot.best - STUCK_PROGRESS then
+  if slot.best == nil or d < slot.best - STUCK_PROGRESS or combat.fighting() then
+    -- (biters in the way while the gun answers them: not stuck, the walk goes on once they die)
     slot.best, slot.best_tick = d, game.tick
   elseif game.tick - slot.best_tick >= STUCK_TICKS then
     return {status = "blocked", reason = "stuck"}
@@ -398,6 +523,39 @@ function walk.tick(ctx)
   local dir = geom.direction_to(pos, target) or slot.dir or defines.direction.north
   slot.dir = dir
   c.walking_state = {walking = true, direction = dir}  -- audit: 1
+  return nil
+end
+
+-- The path found for this leg: walked, unless it enters an enemy zone (walk_to): then a
+-- waypoint pushed out of the zone becomes the next leg (blocked after MAX_SPLITS).
+local function accept(ctx, pts)
+  local slot = ctx.slot
+  if slot.enemies then
+    local c = ctx.character
+    local z, deep = danger.first_hit(danger.zones(c.force, c.surface), c.position, pts)
+    if z then
+      slot.splits = (slot.splits or 0) + 1
+      if slot.splits > MAX_SPLITS then
+        slot.bases = {danger.row(z, c.position, deep)}
+        slot.detail = "the paths the game finds go through a known enemy base " ..
+                      "(through_enemies: true walks anyway)"
+        return {status = "blocked", reason = "enemy_on_route"}
+      end
+      local w = danger.push_out(z, deep)
+      slot.legs = slot.legs or {}
+      table.insert(slot.legs, 1, w)
+      slot.detour = slot.detour or {bases = {}, extra = 0}
+      if #slot.detour.bases < danger.MAX_LISTED then
+        slot.detour.bases[#slot.detour.bases + 1] = danger.row(z)
+      end
+      ctx.note("enemy_detour", {waypoint = w})
+      aim_at(ctx, w, LEG_TOLERANCE)
+      request(ctx)
+      return nil
+    end
+  end
+  slot.path, slot.wp, slot.best = pts, 1, nil
+  ctx.note("path_found", {waypoints = #pts})
   return nil
 end
 
@@ -411,10 +569,9 @@ function walk.on_event(ctx, name, ev)
   end
   if ev.path == nil and slot.avoid_belts and slot.direct then
     -- No way off the belts: walk the first path, moved off them where it can be.
-    slot.path, slot.wp, slot.best = walk_belts(ctx, slot.direct.pts, slot.direct.on_belt), 1, nil
+    local pts = walk_belts(ctx, slot.direct.pts, slot.direct.on_belt)
     slot.direct, slot.avoid_belts = nil, false
-    ctx.note("path_found", {waypoints = #slot.path})
-    return nil
+    return accept(ctx, pts)
   end
   if ev.path == nil then
     -- The pathfinder refuses a start the character's box overlaps (a cliff edge, a building
@@ -459,16 +616,15 @@ function walk.on_event(ctx, name, ev)
     end
     slot.belt_check = false
   end
-  slot.path, slot.wp, slot.best = pts, 1, nil
-  ctx.note("path_found", {waypoints = #pts})
-  return nil
+  return accept(ctx, pts)
 end
 
 function walk.report(ctx)
   local slot, c = ctx.slot, ctx.character
   local pos = (c and c.valid) and c.position or slot.last_pos
   return {position = {x = round(pos.x), y = round(pos.y)},
-          distance_walked = round(slot.walked or 0)}
+          distance_walked = round(slot.walked or 0), detour = slot.detour,
+          warning = slot.warning, bases = slot.bases, detail = slot.detail}
 end
 
 function walk.stop(ctx)

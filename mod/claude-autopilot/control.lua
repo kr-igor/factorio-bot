@@ -30,6 +30,7 @@ local trace = require("scripts.trace")
 local belts = require("scripts.belts")
 local belt_line = require("scripts.belt_line")
 local belt_flow = require("scripts.belt_flow")
+local danger = require("scripts.danger")
 
 local ride = require("scripts.actions.ride")
 runner.register("walk_to", ride.walk_to)
@@ -190,6 +191,7 @@ script.on_event(defines.events.on_entity_died, perf.wrap("ev_died", function(ev)
   runner.on_died(ev)
   events.on_entity_died(ev)
   watch.on_entity_died(ev)
+  danger.on_entity_died(ev)
 end))
 script.on_event(defines.events.on_player_died, runner.on_died)
 -- A chunk charted (again) for a force: map.lua's cached view of it is read again when stale.
@@ -198,10 +200,13 @@ local charted_watch = perf.wrap("ev_charted_watch", watch.on_chunk_charted)
 script.on_event(defines.events.on_chunk_charted, function(ev)
   charted_map(ev)
   charted_watch(ev)
+  danger.on_chunk_charted(ev)  -- walk_to's enemy zones
 end)
 script.on_event(defines.events.on_chunk_generated, sweep.on_chunk_generated)
-script.on_event(defines.events.on_biter_base_built,
-                perf.wrap("ev_base_built", watch.on_biter_base_built))
+script.on_event(defines.events.on_biter_base_built, perf.wrap("ev_base_built", function(ev)
+  watch.on_biter_base_built(ev)
+  danger.on_biter_base_built(ev)
+end))
 
 ------------------------------------------------------------------------------ game events
 
@@ -315,6 +320,7 @@ bridge.register("ap_start", function(args)
   runner.reset()
   events.reset()
   watch.reset()
+  danger.reset()
   panel.reset_run()
   panel.set_model(args.model, args.player)
   gui.refresh_all()
@@ -1301,6 +1307,7 @@ if script.active_mods["autopilot-devtools"] then
       map.forget(surface, cx1, cy1, cx2, cy2, clear)
       local marked = honesty.test_chart_mark(surface, cx1, cy1, cx2, cy2, clear)
       if not clear then watch.test_charted(cx1, cy1, cx2, cy2, surface) end
+      danger.forget(surface)
       return {marked = marked}
     end,
     -- devtools' respawn emulation (the test server has no player, so the game respawns no

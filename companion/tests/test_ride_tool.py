@@ -41,6 +41,14 @@ async def test_walk_to_passes_car_false_and_refuses_a_non_boolean(tools, fake_ga
     assert r["reason"] == "bad_args"
 
 
+async def test_walk_to_passes_through_enemies_and_refuses_a_non_boolean(tools, fake_game):
+    r = await tools.call("walk_to", {"x": 1, "y": 2, "through_enemies": True, "why": "armed"})
+    assert r["status"] == "finished", r
+    assert fake_game.acts == [("walk_to", {"x": 1, "y": 2, "through_enemies": True})]
+    r = await tools.call("walk_to", {"x": 1, "y": 2, "through_enemies": 1, "why": "walk"})
+    assert r["reason"] == "bad_args"
+
+
 async def test_walk_to_without_car_sends_no_car_argument(tools, fake_game):
     await tools.call("walk_to", {"x": 1, "y": 2, "why": "walk"})
     assert fake_game.acts == [("walk_to", {"x": 1, "y": 2})]

@@ -2,15 +2,21 @@
 -- shoot and attack_base actions (actions/combat.lua) and the automatic self-defence (runner.lua
 -- calls combat.defend during every other command and between commands).
 --
--- Firing is `character.shooting_state = {state = shooting_selected, position}` written every
--- tick the character should fire, and `selected_gun_index` to the gun that has ammo it takes.
+-- Firing is `character.shooting_state = {state = shooting_enemies, position}` (the shoot-enemy
+-- key aimed at the target) written every tick the character should fire, and
+-- `selected_gun_index` to the gun that has ammo it takes.
 -- The game does the rest: range, reloading from the ammo slot, ammo use, damage. Targets are only
 -- the enemy force's entities the character can see (honesty.sight or within bases.SIGHT_TILES).
 --
--- Self-defence: an enemy's hit on the character (note_hit, from runner.on_damaged) opens a
--- DEFEND_TICKS window; while it is open the character fires at the nearest enemy in range (the
--- attacker first), re-chosen every RETARGET_TICKS. It never walks: a walk, a craft, a wait goes
--- on as it was. The tally (kills, ammo_used) goes into the command's report as `defended`;
+-- Self-defence: an enemy's hit on the character (note_hit, from runner.on_damaged), or a visible
+-- enemy unit (biter, spitter) within the gun's range (looked for every RETARGET_TICKS), opens a
+-- DEFEND_TICKS window; while it is open the character fires at the target choose() picks,
+-- re-chosen every RETARGET_TICKS: the units in range first (the ones that chase and bite: the
+-- attacker if it is one, else the nearest), worms and turrets in range only when no unit is;
+-- never a spawner. It never walks: a walk, a craft, a wait goes on as it was (a walk does not end
+-- stuck while the gun fires: walk.lua asks fighting()). A live run's character with a pistol
+-- fired 9 rounds in a 1213-tick chase and died: the nearest enemy within range + 2 was a worm
+-- just out of range, so no target was chosen and the biters in range were never shot. The tally (kills, ammo_used) goes into the command's report as `defended`;
 -- between commands, into a `defended` game event when the fight is over.
 
 local honesty = require("scripts.honesty")
@@ -26,6 +32,7 @@ combat.DEFAULT_RANGE = 18
 combat.RANGE_MARGIN = 1
 combat.ENEMY_TYPES = {"unit", "turret", "spider-unit", "unit-spawner", "segmented-unit"}
 combat.MOBILE_TYPES = {"unit", "spider-unit", "segmented-unit"}
+combat.FIXED_TYPES = {"turret", "ammo-turret", "electric-turret", "fluid-turret"}
 
 local push = nil
 function combat.set_push(fn) push = fn end
@@ -139,25 +146,26 @@ function combat.in_range(c, e, gun)
   return combat.gap(c, e) <= gun.range - combat.RANGE_MARGIN
 end
 
--- Fire at `target` this tick: the enemy under the cursor (`selected`, as when the mouse hovers
--- it) and the shoot key held (shooting_selected; measured on 2.1.25: without `selected` the
--- game fires nothing), selected_gun_index to the usable gun first.
+-- Fire at `target` this tick: the shoot-enemy key (Space: `shooting_enemies` at the target's
+-- position; the game aims at the enemy nearest that position: measured on 2.1.25, a spawner aimed
+-- at was hit with a worm nearer the character), and selected_gun_index to the usable gun first.
+-- No selection: with a player attached, `selected` follows that player's cursor, so the shoot
+-- key with the mouse over the target (shooting_selected, which fires only while the target is
+-- selected) may never see it: the likely reason a live run's defence fired 9 rounds in a
+-- 1213-tick chase, while the player-less test server's killed every biter. Callers pick the
+-- target in order (units first), so the position names the one meant.
 function combat.fire(c, gun, target)
   local sel = try(function() return c.selected_gun_index end)
   if sel ~= gun.index then
     c.selected_gun_index = gun.index  -- audit: 25
   end
-  c.selected = target  -- audit: 25
-  c.shooting_state = {state = defines.shooting.shooting_selected,  -- audit: 25
+  c.shooting_state = {state = defines.shooting.shooting_enemies,  -- audit: 25
                       position = {x = target.position.x, y = target.position.y}}
 end
 
 function combat.cease(c)
   if c and c.valid then
     c.shooting_state = {state = defines.shooting.not_shooting}  -- audit: 25
-    local sel = try(function() return c.selected end)
-    local f = sel and try(function() return sel.force.name end)
-    if f == "enemy" then c.clear_selected_entity() end  -- audit: 25
   end
 end
 
@@ -188,6 +196,45 @@ function combat.nearest(c, types, within)
     end
   end
   return best
+end
+
+-- The nearest visible enemy of `types` the gun reaches; the attacker when it is one of them.
+local function in_reach(c, gun, types, attacker)
+  if attacker ~= nil and attacker.valid then
+    local t = attacker.type
+    for _, ty in ipairs(types) do
+      if t == ty and combat.shootable(c, attacker) and combat.in_range(c, attacker, gun) then
+        return attacker
+      end
+    end
+  end
+  local list = try(function()
+    return c.surface.find_entities_filtered{position = c.position, radius = gun.range + 4,
+                                            force = "enemy", type = types}
+  end)
+  local best, bd = nil, math.huge
+  for _, e in ipairs(list or {}) do
+    if e.valid and combat.shootable(c, e) and combat.in_range(c, e, gun) then
+      local d = dist(c.position, e.position)
+      if d < bd or (d == bd and (e.unit_number or 0) < (best.unit_number or 0)) then
+        best, bd = e, d
+      end
+    end
+  end
+  return best
+end
+
+-- The self-defence's target: a unit in range (the attacker first), else a worm or turret in
+-- range (the attacker first); nil when none is.
+function combat.choose(c, gun, attacker)
+  return in_reach(c, gun, combat.MOBILE_TYPES, attacker) or
+         in_reach(c, gun, combat.FIXED_TYPES, attacker)
+end
+
+-- True while the self-defence holds the shoot key.
+function combat.fighting()
+  local d = storage.combat
+  return d ~= nil and d.firing == true
 end
 
 function combat.health_frac(c)
@@ -224,6 +271,13 @@ end
 function combat.defend(c, tally)
   local d = data()
   local tick = game.tick
+  if (d.hit_tick == nil or tick - d.hit_tick > combat.DEFEND_TICKS) and
+     tick - (d.looked or -math.huge) >= combat.RETARGET_TICKS then
+    -- a biter closing in opens the window as its bite would, before it bites
+    d.looked = tick
+    local gun = combat.gun(c)
+    if gun ~= nil and in_reach(c, gun, combat.MOBILE_TYPES, nil) ~= nil then d.hit_tick = tick end
+  end
   if d.hit_tick == nil or tick - d.hit_tick > combat.DEFEND_TICKS then
     if d.firing then combat.cease(c) end
     d.firing, d.target, d.last_total, d.last_hp = false, nil, nil, nil
@@ -253,12 +307,9 @@ function combat.defend(c, tally)
   if t == nil or tick - (d.retarget or 0) >= combat.RETARGET_TICKS then
     d.retarget = tick
     local a = d.attacker
-    if a ~= nil and a.valid and combat.shootable(c, a) and combat.in_range(c, a, gun) then
-      t = a
-    else
-      t = combat.nearest(c, combat.ENEMY_TYPES, gun.range + 2)
-      if t ~= nil and not combat.in_range(c, t, gun) then t = nil end
-    end
+    if a ~= nil and not a.valid then a = nil end
+    t = combat.choose(c, gun, a)
+    if t ~= nil then d.hit_tick = math.max(d.hit_tick, tick - combat.DEFEND_TICKS + combat.RETARGET_TICKS * 2) end
     if t ~= d.target then d.fired_at = false end
     d.target = t
   end
