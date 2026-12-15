@@ -47,14 +47,15 @@ def test_make_checks_and_defaults(tmp_path):
 
 
 def test_urgent_events():
-    for kind in ("attacked", "destroyed", "power_short", "power_low", "research_finished"):
+    for kind in ("attacked", "destroyed", "power_short", "power_low", "research_finished",
+                 "defences_low"):
         assert focus_mod.is_urgent({"event": kind})
     low = {"event": "resources_low", "minutes_left": 25, "drills": 8}
     assert not focus_mod.is_urgent(low)
     assert focus_mod.is_urgent({**low, "minutes_left": 9})
     assert not focus_mod.is_urgent({**low, "dry_drills": 2})  # stage 1
     assert focus_mod.is_urgent({**low, "dry_drills": 4})      # stage 2: half dry
-    for kind in ("supply_short", "machines_down", "defences_low", "enemy_base_near"):
+    for kind in ("supply_short", "machines_down", "enemy_base_near"):
         assert not focus_mod.is_urgent({"event": kind})
 
 
@@ -79,7 +80,9 @@ def test_split_event_by_place():
     assert [g["reason"] for g in keep["groups"]] == ["no_fuel"] and keep["count"] == 1
     assert [g["reason"] for g in held["groups"]] == ["no_power"]
     turrets = {"event": "defences_low", "groups": [{"place": {"x": 600, "y": 0}}]}
-    assert focus_mod.split_event(F, turrets) == (None, turrets)
+    assert focus_mod.split_event(F, turrets) == (turrets, None)  # urgent: ammo out far away
+    nest = {"event": "enemy_base_near", "bases": [{"place": {"x": 600, "y": 0}}]}
+    assert focus_mod.split_event(F, nest) == (None, nest)
 
 
 def test_off_focus_calls():

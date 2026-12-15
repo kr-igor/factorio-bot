@@ -26,12 +26,13 @@ from a checkpoint see it) and logged on the timeline as `focus` entries. With a 
   An event with no position is never held. Urgent events pass wherever they are (is_urgent):
     attacked, destroyed            the factory or the character under attack, buildings lost
     power_short, power_low         a network short of power (a brownout stops everything)
+    defences_low                   turrets out of ammo: with enemies on, an outpost is lost
     research_finished              research has stopped (an alert counts only while nothing
                                    is being researched: areas.AreaWatch)
     resources_low                  only with minutes_left <= URGENT_MINUTES, or with at least
                                    URGENT_DRY_SHARE of its drills dry (depletion.lua's stage 2)
   The rest (supply_short, machines_down, belt_contaminated, construction_stalled, train_stuck,
-  defences_low, enemy_base_near, pollution_at_spawner, pollution_near_spawners, resources_low
+  enemy_base_near, pollution_at_spawner, pollution_near_spawners, resources_low
   at 30 minutes) wait for the sweep, which lists them grouped and counted.
 With no focus set, nothing here applies: every read, brief and alert is as before.
 """
@@ -52,7 +53,8 @@ MAX_RADIUS = 200
 MARGIN = 32           # tiles beyond the radius that still count as the focus
 PURPOSE_MAX = 160
 DONE_MAX = 200
-URGENT_EVENTS = ("attacked", "destroyed", "power_short", "power_low", "research_finished")
+URGENT_EVENTS = ("attacked", "destroyed", "power_short", "power_low", "research_finished",
+                 "defences_low")
 URGENT_MINUTES = 10   # resources_low at or under this many minutes left is urgent
 URGENT_DRY_SHARE = 0.5  # ... or with this share of its drills dry (depletion.lua: 2 x DRY_SHARE)
 FILE = "focus.json"
