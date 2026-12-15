@@ -127,7 +127,8 @@ def require_mod(lua):
 FAKE_EVENTS = ["on_tick", "on_gui_click", "on_gui_selection_state_changed", "on_player_created", "on_player_joined_game",
                "on_player_removed", "on_script_path_request_finished", "on_entity_damaged",
                "on_entity_died", "on_player_died", "on_research_finished", "on_built_entity",
-               "script_raised_built", "on_chunk_charted", "on_biter_base_built"]
+               "script_raised_built", "on_chunk_charted", "on_biter_base_built",
+               "on_post_entity_died"]
 
 FAKE_GAME_API = r"""
 fake = { commands = {}, events = {}, rcon_out = {}, logs = {}, interfaces = {} }

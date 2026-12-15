@@ -50,6 +50,10 @@
 --                          covers them, no construction robots, items missing in the network),
 --                          grouped by reason (construction.lua): {count, oldest_minutes, groups =
 --                          [{reason, item?, count, oldest_minutes, places, example}]}.
+--   logistics_short, robots_short, storage_full, coverage_gap: the base as robots keep it
+--                          (logistics.lua's header: target stocks and requests unfilled, robots
+--                          against the work or a congested charging queue, storage chests over
+--                          90%, buildings outside construction coverage).
 --   train_stuck           a train in no_path, out of fuel or not moving when it should be (trains.lua):
 --                          {count, trains = [{id, reason, detail, state, minutes, position,
 --                          destination?, locomotives}]}.
@@ -98,6 +102,7 @@ local defences = require("scripts.defences")
 local contamination = require("scripts.contamination")
 local machines = require("scripts.machines")
 local construction = require("scripts.construction")
+local logistics = require("scripts.logistics")
 local trains = require("scripts.trains")
 local bases = require("scripts.bases")
 local rating = require("scripts.rating")
@@ -109,6 +114,7 @@ local watch = {}
 
 local contamination_tick = perf.wrap("tick_contamination", contamination.tick)
 local construction_tick = perf.wrap("tick_construction", construction.tick)
+local logistics_tick = perf.wrap("tick_logistics", logistics.tick)
 local machines_tick = perf.wrap("tick_machines", machines.tick)
 local trains_check = perf.wrap("tick_trains", trains.check)
 local space_check = perf.wrap("tick_space", space.check)
@@ -617,6 +623,7 @@ local function other_surface_tick(d, force, home)
   trains_check(x, force, r.surface, push)
   contamination_tick(x, force, r.surface, push)
   construction_tick(x, force, r.surface, push)
+  logistics_tick(x, force, r.surface, push)
   machines_tick(x, force, r.surface, push)
 end
 local other_surface = perf.wrap("tick_other_surfaces", other_surface_tick)
@@ -661,6 +668,7 @@ function watch.on_tick()
   space_check(d, force, surface, push)
   contamination_tick(d, force, surface, push)
   construction_tick(d, force, surface, push)
+  logistics_tick(d, force, surface, push)
   machines_tick(d, force, surface, push)
   other_surface(d, force, surface)
   if d.pass then

@@ -191,7 +191,11 @@
 --     `storage_filter`, `splitter_filter`, `splitter_input_priority`, `splitter_output_priority`,
 --     `request_from_buffers`, and the first logistic section's `add_section`, `clear_slot`,
 --     `set_slot`, on a building of the character's force within reach_entity; no item is
---     involved. Modules: `take_items` from the character's main inventory and `insert` into the
+--     involved. Settings only (filters, splitter, requests) also from remote view: Factorio 2.0
+--     opens a building's window from the map on any surface of the force and changes its
+--     settings there (requests set on Nauvis from Vulcanus), never moving items; so out of reach
+--     or on another surface (`surface`) they apply when the building's chunk is charted
+--     (honesty.sight), else blocked / uncharted. Modules move items: within reach only. Modules: `take_items` from the character's main inventory and `insert` into the
 --     machine's module inventory (the game's own check decides: productivity limits by machine
 --     and recipe, module slots; what does not go in is `give_items` back); `remove` out of the
 --     module inventory and `give_items` into main (refused first when it does not fit). Nothing
@@ -287,6 +291,14 @@
 --     enemy), at most 500 per call, areas at most 64 tiles per side; `ghost.destroy()` on the
 --     force's ghosts in charted chunks (the planner's removal of a ghost; cancel_ghosts). Nothing
 --     is built, mined or moved by the mod: robots do it from the network's storage.
+--     The upgrade planner (actions/upgrade.lua robots = true): `entity.order_upgrade{target,
+--     force, player}` on the force's buildings named `from` in a charted area of any surface of
+--     the force, after the same checks as the hand upgrade (same fast_replaceable_group, `to`
+--     unlocked), at most 500 per call; robots bring `to` from the network and return the old
+--     building. blueprint_place takes a surface too (remote view pastes blueprints anywhere the
+--     map shows). From a platform's hub (runner.IN_HUB) a player still has remote view: ghosts,
+--     blueprints, the deconstruction and upgrade planners and building settings are allowed
+--     there; building, mining or walking by hand are not.
 -- 23. actions/trains.lua (set_train_stop, set_schedule): the clicks of a train stop's window and of
 --     a train's window, all at once in the command's start (instant), on a train stop or a
 --     locomotive of the character's force within reach_entity; no item is involved. Stop:
@@ -393,7 +405,13 @@
 --  R. Not world changes: construction.lua (ap_network, observe_self's personal_network and the
 --     construction_stalled alert: the force's logistic networks, cells, robots, network contents,
 --     ghosts and deconstruction orders, find_logistic_networks_by_construction_area; reads only,
---     the alert keeps its own mod storage); observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
+--     the alert keeps its own mod storage); logistics.lua (network {logistics, targets, ready},
+--     logistics_short, robots_short, storage_full, coverage_gap: the force's own buildings, the
+--     requests and contents of its requester / buffer chests (what their windows show), its
+--     storage chests' free slots, its roboports' charging queues, its networks' robots and
+--     contents, on_post_entity_died's ghost of its own destroyed buildings, and the defence
+--     rating; the target stock list is the agent's own, mod storage only, read by nothing in
+--     the world; nothing else is written); observe.lua (find_entities_filtered, reads; ap_entity, ap_data,
 --     ap_production and ap_dump read an entity, prototypes (ap_dump: every recipe, item,
 --     placeable entity and technology, with the force's enabled / researched flags) and the
 --     force's production statistics; ap_area_status, ap_power, ap_pollution, ap_tiles and

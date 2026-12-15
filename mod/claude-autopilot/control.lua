@@ -16,6 +16,7 @@ local sweep = require("scripts.sweep")
 local supply = require("scripts.supply")
 local efficiency = require("scripts.efficiency")
 local construction = require("scripts.construction")
+local logistics = require("scripts.logistics")
 local trains = require("scripts.trains")
 local bases = require("scripts.bases")
 local rating = require("scripts.rating")
@@ -190,8 +191,16 @@ script.on_event(defines.events.on_entity_died, perf.wrap("ev_died", function(ev)
   runner.on_died(ev)
   events.on_entity_died(ev)
   watch.on_entity_died(ev)
+  if run.state() == "running" then logistics.on_entity_died(ev) end
 end))
 script.on_event(defines.events.on_player_died, runner.on_died)
+-- After a death: the ghost the game left for robots to rebuild (logistics.lua's rebuild read and
+-- coverage_gap's attacked). Only while a run runs, only a player force's buildings (the event's
+-- force is the killer's: the owner comes from the ghost or on_entity_died, logistics.lua).
+script.on_event(defines.events.on_post_entity_died, perf.wrap("ev_post_died", function(ev)
+  if run.state() ~= "running" then return end
+  logistics.on_post_entity_died(ev)
+end))
 -- A chunk charted (again) for a force: map.lua's cached view of it is read again when stale.
 local charted_map = perf.wrap("ev_charted", map.on_chunk_charted)
 local charted_watch = perf.wrap("ev_charted_watch", watch.on_chunk_charted)
@@ -867,7 +876,32 @@ end)
 
 -- {x?, y?, radius?}: the force's logistic networks (near a point, else all), their robots and
 -- storage, what waits for robots and what blocks it (construction.read). Reads only.
+-- {logistics = true}: the base as robots keep it (logistics.read). {targets = {item = min}}: sets
+-- the surface's target stock (mod storage; {} clears) and returns the logistics read.
+-- {ready = true}: the robot-ready verdict (logistics.verdict) with the defence rating.
 bridge.register("ap_network", function(args)
+  local modes = 0
+  for _, k in ipairs({"logistics", "targets", "ready"}) do
+    if args[k] ~= nil and args[k] ~= false then modes = modes + 1 end
+  end
+  if modes > 1 then bridge.fail("bad_args", "give one of logistics, targets, ready") end
+  if modes == 1 then
+    if args.x ~= nil or args.radius ~= nil then
+      bridge.fail("bad_args", "logistics, targets and ready read the whole surface: no x, y, radius")
+    end
+    local _, force, surface = observer(args)
+    if args.targets ~= nil then
+      local why = logistics.set_targets(surface, args.targets)
+      if why then bridge.fail("bad_args", why) end
+    end
+    local v = logistics.read(force, surface)
+    if args.ready then
+      local out = logistics.verdict(v, rating.read(force, surface))
+      out.surface = surface.name
+      return out
+    end
+    return v
+  end
   local ok = true
   if args.x ~= nil or args.y ~= nil then
     ok = targets.finite(args.x) and targets.finite(args.y)
