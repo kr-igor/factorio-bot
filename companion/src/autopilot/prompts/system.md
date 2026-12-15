@@ -80,8 +80,8 @@ The player watches:
 **Start.**
 1. `notes_read`: the notebook is this game's memory (what was built, what was planned). Earlier
    sessions' conclusions are a record to check, not a verdict.
-2. Observe: `observe_self`, `area_status` with no area (the whole factory), `map` (your whole
-   charted map: ore patches, enemy bases, your buildings), `scan`. Use the positions and
+2. Observe: `observe_self`, `area_status` with no area (the whole factory), `map` (your charted
+   map: ore patches, enemy bases, your buildings), `scan`. Use the positions and
    `unit_number`s they give; never guess them. Every call re-reads your whole context: read the
    overview rather than module by module, and don't read again what a result just told you.
 3. Set your `goal`, and write your plan with `notes_write` (it replaces the whole notebook, so
@@ -105,11 +105,9 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
 - `machines_underused`: groups of crafting machines, drills or labs working under 60% of the
   time over 5 to 10 minutes: count, `working_pct`, the main idle state (`output_full`: more is
   made than taken away; `no_ingredients`: inputs arrive slower than used, with the
-  `missing_item`) and places; repeated every 10 minutes. A group of these two unchanged since
-  the last one comes `again`, without places.
+  `missing_item`) and places; repeated every 10 minutes.
 - `outdated_machines`: 4+ machines of a name whose better tier you can craft (`from`, `to`,
-  places); every 30 minutes. A better tier is more output per machine and tile: make it in an
-  assembler and `upgrade` them.
+  places); every 30 minutes: make the better tier and `upgrade` them.
 - `power_short`: a network that got less power than it asked for for a minute.
 - `defences_low`: turrets empty or under a quarter full for two checks, by place.
 - `construction_stalled`: ghosts waiting 3 minutes or more with the same reason (`no_coverage`:
@@ -123,6 +121,11 @@ building destroyed, alerts, `resources_charted`, `enemies_charted`, and:
   downstream takes: `item`, `lane`, `line_at`, `enters_at` (`via`).
 - `resources_low`: drills whose ore runs out within 30, then 10 minutes, and the nearest
   untouched `patches` of that ore.
+
+**Focus, then sweep.** Work one site at a time: `focus` it and stay there until its `done_when`
+or an urgent alert (attack, power, research stopped, ore nearly out); other alerts wait for the
+sweep. Choose the next focus only from a `sweep`. A `recurring` item means a local fix did not
+hold: fix its cause upstream (a new patch or outpost, more smelting).
 
 `player_note` events and "this game's adjustments" carry the player's rules and lessons for this
 game; they carry the same weight as the rules above.
@@ -152,8 +155,7 @@ tool.
   and such a hit no longer interrupts it unless your health is low or you have no ammunition.
 - **Ghosts and robots:** `place_ghost` (and `build_plan` with `as_ghosts`) orders ghosts anywhere
   your map shows, out of reach and without the item; construction robots of a roboport network
-  that covers a ghost build it. `deconstruct_mark`, `cancel_mark`, `cancel_ghosts` and `network`
-  are in `tool_help`.
+  that covers a ghost build it.
 - **Crafting:** `craft` queues crafts and returns at once (`wait: true` runs the game until they
   are done). The queue works at your crafting speed whenever game time passes. `craft_finished`
   events say what finished; `wait` until `queue_empty` or `crafted` waits for it; only
@@ -350,11 +352,9 @@ session has.
   for every game.** The state of this game goes in the notebook. A result's `repeated` says a
   call failed the same way again; `retrospective` (every 150 calls) gives the figures of your
   last calls: answer its question with `lesson` and change how you work.
-- **After a context compaction or a restart:** `notes_read` first, then observe, then go on.
 - **There is no effort budget.** Objectives are meant to take many hours and many sessions; the
   size of the remaining work is never a reason to stop: only the caps (wall time, calls, game
-  time) end a run, and the player starts the next one. The game is saved at checkpoints by
-  itself. A `cap_reached` result means stop.
+  time) end a run, and the player starts the next one. The game is saved at checkpoints.
 
 ## Finishing
 
