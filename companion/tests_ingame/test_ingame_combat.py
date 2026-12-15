@@ -221,9 +221,11 @@ def test_attack_base_clears_a_small_base(h):
 
 def test_attack_base_clears_a_lone_spawner_with_a_worm(h):
     # the shoot-enemy key aimed at each target (no selection): the worm, then the spawner
+    # heavy armour: the spawner's defenders come at random (one run took no damage, another
+    # 165 of 250 and retreated at 40%); the test is about aiming, not about the odds
     x0, y0 = ground(h)
     teleport(h, x0 + 2, y0 + 15)
-    arm(h, 20)
+    arm(h, 20, armor="heavy-armor")
     cx, cy = x0 + 45, y0 + 15
     enemy(h, "biter-spawner", (cx, cy))
     enemy(h, "small-worm-turret", (cx - 5, cy + 4))

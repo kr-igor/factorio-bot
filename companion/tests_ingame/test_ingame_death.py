@@ -22,6 +22,9 @@ RESPAWN_TICKS = 600
 @pytest.fixture
 def h(harness):
     end_any_run(harness)
+    # corpses an earlier test left (the paused-death test leaves its own) would count here
+    harness.rcon_raw("/silent-command for _, e in pairs(game.surfaces.nauvis.find_entities_filtered"
+                     "{name = 'character-corpse'}) do e.destroy() end")
     yield harness
     end_any_run(harness)
     # a test character for the next tests, whatever happened here

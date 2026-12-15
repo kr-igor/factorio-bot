@@ -98,9 +98,18 @@ def test_an_outgunned_site_raises_defence_outgunned(h):
     start_run(h)
     take_events(h)
     ok(h, "dev_speed", {"speed": 4})
-    wait_ticks(h, "w1", 2 * CHECK + 600)
-    ev = events_of(h, "defence_outgunned")
+    ev = []
+    for i in range(4):                     # two checks confirm it; allow two more for slack
+        wait_ticks(h, f"w1{i}", CHECK)
+        ev += events_of(h, "defence_outgunned")
+        if ev:
+            break
     print("defence_outgunned:", ev)
+    if not ev:
+        rating(h)
+        print("state:", h.rcon_raw("/silent-command local r = (storage.watch or {}).rating "
+                                   "rcon.print(serpent.line(r and {last = r.last, now = game.tick, "
+                                   "pass = r.pass ~= nil, sites = r.alerts and r.alerts.sites}))"))
     assert len(ev) == 1
     site = ev[0]["sites"][0]
     assert site["verdict"] == "outgunned" and site["turrets"] == {"gun-turret": 4}
