@@ -441,8 +441,10 @@ async def test_place_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     schema = listed["place"].input_schema
     assert set(schema["required"]) == {"item", "x", "y", "why"}
-    assert set(schema["properties"]) == {"item", "x", "y", "why", "direction", "entity", "type"}
-    assert "reach" in listed["place"].description
+    assert set(schema["properties"]) == {"item", "x", "y", "why", "direction", "entity", "type",
+                                         "through_enemies"}
+    assert "reach" in listed["place"].description and "in_worm_range" in \
+        listed["place"].description
     pickup = listed["pickup"].input_schema
     assert pickup["required"] == ["why"]
     assert set(pickup["properties"]) == {"why", "unit_number", "x", "y", "name"}
@@ -1967,6 +1969,29 @@ async def test_numbers_as_text_and_both_target_forms_are_forgiven(tools, fake_ga
     assert fake_game.acts and fake_game.acts[-1][1]["x"] == 5
     r = await tools.call("entity", {"unit_number": 103, "x": 1, "y": 2, "name": "x"})
     assert r.get("reason") != "bad_args", r  # the unit_number names it
+
+
+async def test_place_passes_through_enemies(tools, fake_game, run):
+    r = await tools.call("place", {"item": "gun-turret", "x": 1, "y": 2, "why": "w",
+                                   "through_enemies": "true"})
+    assert r.get("reason") != "bad_args", r
+    assert fake_game.acts[-1] == ("place", {"item": "gun-turret", "x": 1, "y": 2,
+                                            "through_enemies": True})
+    r = await tools.call("place", {"item": "gun-turret", "x": 1, "y": 2, "why": "w",
+                                   "through_enemies": 1})
+    assert r["reason"] == "bad_args" and "through_enemies" in r["detail"]
+
+
+async def test_booleans_as_text_are_forgiven(tools, fake_game, run):
+    r = await tools.call("enemies", {"defence": "true"})
+    assert r.get("reason") != "bad_args", r
+    r = await tools.call("enemies", {"defence": " FALSE "})
+    assert r.get("reason") != "bad_args", r
+    r = await tools.call("walk_to", {"x": 5, "y": 2, "through_enemies": "True", "why": "w"})
+    assert r.get("reason") != "bad_args", r
+    assert fake_game.acts[-1][1]["through_enemies"] is True
+    r = await tools.call("enemies", {"defence": "yes"})
+    assert r["reason"] == "bad_args"
 
 
 async def test_out_of_reach_walks_to_the_target_and_tries_once_more(tools, fake_game, run):
