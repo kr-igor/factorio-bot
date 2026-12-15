@@ -231,6 +231,13 @@ function combat.choose(c, gun, attacker)
          in_reach(c, gun, combat.FIXED_TYPES, attacker)
 end
 
+-- True when an enemy hit the character (or a visible biter came within the gun's range) at or
+-- after `tick`: the self-defence's window opened then (actions/repair.lua stops for it).
+function combat.hit_since(tick)
+  local d = storage.combat
+  return d ~= nil and d.hit_tick ~= nil and d.hit_tick >= tick
+end
+
 -- True while the self-defence holds the shoot key.
 function combat.fighting()
   local d = storage.combat

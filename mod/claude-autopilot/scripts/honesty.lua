@@ -387,6 +387,16 @@
 --     scripts/danger.lua (walk_to's enemy zones: detours, refusals, the unarmed warning) reads
 --     only the enemy forces' spawners, worms and turrets in chunks the force has charted (sight
 --     below) and prototypes' attack ranges; it writes mod storage only (storage.danger).
+-- 32. actions/repair.lua (repair): a player holding the repair click on a damaged building of the
+--     force: `character.repair_state = {repairing = true, position = the building's position}`
+--     written every tick while the building is within reach_entity (walk.lua's steps, item 1,
+--     bring it in reach) until it is at full health, and `{repairing = false}` to let go. The
+--     game does the repair: it uses the repair packs (repair-tool items) of the main inventory,
+--     spends their durability and raises the health at the pack's speed; the mod never writes
+--     health and moves no item. Measured on 2.1.25: a character with no player attached ignores
+--     repair_state (it reads back false, nothing repaired), so such a character is refused.
+--     scripts/damaged.lua (the buildings_damaged alert, damaged rows of area_status and of the
+--     defence rating's sites) reads the force's turrets, walls and gates and their health only.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player
 --     path (the run's player attached and in character view) moves the item's stack from the
 --     inventory into `player.cursor_stack` (`transfer_stack`), calls `can_build_from_cursor` and

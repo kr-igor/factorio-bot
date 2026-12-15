@@ -28,6 +28,9 @@
 --   defences_low          turrets of any kind (ammo, fluid, electric, artillery) empty or low on
 --                          supply, grouped by place and kind (defences.lua): {count, empty,
 --                          groups = [{place, count, empty, kind, worst, needs}]}.
+--   buildings_damaged     turrets, walls and gates under half health with no enemy hit on them for
+--                          30 s (damaged.lua): {count, worst = [{name, unit_number, position,
+--                          health_pct}], places = [{place, count}]}.
 --   machines_down         crafting machines, furnaces, drills, labs, inserters, pumps, boilers and
 --                          generators in no_fuel, no_power, low_power, no_minable_resources or
 --                          low_input_fluid for 2 minutes or more, grouped by reason and name
@@ -99,6 +102,7 @@ local honesty = require("scripts.honesty")
 local events = require("scripts.events")
 local supply = require("scripts.supply")
 local defences = require("scripts.defences")
+local damaged = require("scripts.damaged")
 local contamination = require("scripts.contamination")
 local machines = require("scripts.machines")
 local construction = require("scripts.construction")
@@ -119,6 +123,7 @@ local machines_tick = perf.wrap("tick_machines", machines.tick)
 local trains_check = perf.wrap("tick_trains", trains.check)
 local space_check = perf.wrap("tick_space", space.check)
 local defences_check = perf.wrap("tick_defences", defences.check)
+local damaged_check = perf.wrap("tick_damaged", damaged.check)
 local rating_check = perf.wrap("tick_rating", rating.check)
 
 watch.SCAN_PER_TICK = 2
@@ -620,6 +625,7 @@ local function other_surface_tick(d, force, home)
   x.supply = x.supply or supply.new_state()
   supply.tick(x.supply, force, r.surface, push)
   defences_check(x, force, r.surface, push)
+  damaged_check(x, force, r.surface, push)
   trains_check(x, force, r.surface, push)
   contamination_tick(x, force, r.surface, push)
   construction_tick(x, force, r.surface, push)
@@ -662,6 +668,7 @@ function watch.on_tick()
   d.supply = d.supply or supply.new_state()
   supply.tick(d.supply, force, surface, push)
   defences_check(d, force, surface, push)
+  damaged_check(d, force, surface, push)
   trains_check(d, force, surface, push)
   bases.check(d, force, surface, push)
   rating_check(d, force, surface, push)

@@ -15,6 +15,7 @@ local crafting = require("scripts.crafting")
 local equipment = require("scripts.equipment")
 local building_settings = require("scripts.actions.settings")
 local contamination = require("scripts.contamination")
+local damaged = require("scripts.damaged")
 local module_slots = require("scripts.module_slots")
 local space_travel = require("scripts.actions.space_travel")
 local MODULE_TYPES = {}
@@ -1365,6 +1366,8 @@ observe._h = {get = get, r2 = r2, json_size = json_size, belt_runs = belt_runs,
 --   contaminated: (only when there are some, at most 3) belt lines in the area that carry an item
 --              no consumer along them takes, as contamination.lua found them (the belt_contaminated
 --              alert's fields), confirmed by two passes.
+--   damaged:   (only when there are some) turrets, walls and gates below full health
+--              (damaged.summary): {count, worst = [{name, unit_number, position, health_pct}]}.
 function observe.area_status(force, surface, area)
   local box = {{area.x1, area.y1}, {area.x2, area.y2}}
   local found = surface.find_entities_filtered{area = box, force = force}
@@ -1421,6 +1424,7 @@ function observe.area_status(force, surface, area)
                inserters = inserters, belts = belt_counts, runs = runs, tick = game.tick}
   local contaminated = contamination.in_area(area)
   if #contaminated > 0 then out.contaminated = contaminated end
+  out.damaged = damaged.summary(found)
   fit_lists(out, {problems, runs})
   return out
 end

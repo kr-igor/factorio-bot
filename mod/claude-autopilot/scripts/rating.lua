@@ -8,7 +8,8 @@
 --
 -- Sites: the force's turrets (ammo, fluid and electric; artillery is not rated) chained within
 -- SITE_LINK tiles; walls and gates within WALL_LINK of a site's turret belong to it, `facing` the
--- ones on the side of the nearest charted nest.
+-- ones on the side of the nearest charted nest. A site's `damaged` (damaged.summary): its turrets
+-- and walls below full health, {count, worst = [{name, unit_number, position, health_pct}]}.
 --
 -- Units: the spawners' result_units (the charted spawners' prototypes; none charted: those the
 -- surface's map settings place), each unit's weight interpolated at the evolution factor; the mix is the
@@ -66,6 +67,7 @@ local honesty = require("scripts.honesty")
 local bases = require("scripts.bases")
 local defences = require("scripts.defences")
 local events = require("scripts.events")
+local damaged = require("scripts.damaged")
 
 local rating = {}
 
@@ -718,6 +720,9 @@ local function rate_site(force, surface, members, mix_now, mix_ahead, nests, tic
     end
   end
   if near == nil then facing = math.floor(wall_total / 4) end
+  local hurt = {}   -- damaged.lua: the site's turrets and walls below full health
+  for _, m in ipairs(members) do hurt[#hurt + 1] = m.e end
+  for _, w in ipairs(walls) do hurt[#hurt + 1] = w end
   local buffer = {{hp = max_hp, n = 1, res = max_res}}
   local front = math.min(facing, rating.BREACH_WALLS)
   if front > 0 then buffer[#buffer + 1] = {hp = wall_hp, n = front, res = wall_res} end
@@ -739,7 +744,8 @@ local function rate_site(force, surface, members, mix_now, mix_ahead, nests, tic
                 walls = {total = wall_total, facing = near and facing or nil},
                 beats = now.beats, verdict = now.verdict, vs = now.vs,
                 reason = rating.reason(now, better),
-                under_attack = under_attack or nil, units = units}
+                under_attack = under_attack or nil, units = units,
+                damaged = damaged.summary(hurt)}
   if near then
     site.nearest_nest = {place = near.place, distance = r1(nd)}
     if near.absorbing and nd <= rating.NEST_TILES then site.attacks_coming = true end
