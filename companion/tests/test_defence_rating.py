@@ -245,11 +245,13 @@ async def test_an_open_defence_need_holds_other_delegations_until_one_takes_it_o
     assert r["needs"][0]["item"] == "firearm-magazine" and not started
     r = await server.dispatch("specialist", {"area": "supply", "task": "fix the stone"})
     assert r.get("reason") == "defence_need_first"
+    r = await server.dispatch("specialist", {"area": "power", "task": "the boiler is out"})
+    assert r.get("reason") != "defence_need_first"            # power is never held back
     r = await server.dispatch("delegate", {"task": "Hand-craft 150 firearm magazines and load "
                                                    "the creep turrets", "done_when": "x"})
-    assert r.get("reason") is None and len(started) == 1
+    assert r.get("reason") is None and len(started) == 2       # the power task, then this
     r = await server.dispatch("delegate", {"task": "build green science", "done_when": "x"})
-    assert r.get("reason") is None and len(started) == 2       # taken on: closed
+    assert r.get("reason") is None and len(started) == 3       # taken on: closed
 
 
 def test_a_later_defence_report_without_needs_closes_them():

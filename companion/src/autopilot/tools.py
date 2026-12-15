@@ -3187,7 +3187,8 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", f"task must be a string of 1 to {delegate.MAX_TASK_CHARS} "
                            "characters")
         if area != "defence":
-            first = await self._defence_first(task)
+            # power runs what makes the ammo: an open defence need does not hold it back
+            first = await self._defence_first(None if area == "power" else task)
             if first is not None:
                 return first
         module = self._task_module(area, args.get("module"), task)
@@ -3483,7 +3484,7 @@ class FactorioServer(MCPServer):
         finally:
             self.thinking_since = self._clock()
 
-    async def _defence_first(self, task: str = "") -> dict | None:
+    async def _defence_first(self, task: str | None = "") -> dict | None:
         """Defence first (areas.py): a defence alert is due when the planner delegates other
         work, so the defence specialist runs now instead; or the defence specialist's NEEDS are
         open and `task` takes none of them on. The refused call's result, or None."""
@@ -3492,7 +3493,7 @@ class FactorioServer(MCPServer):
             return None
         due = w.due()
         if due is None or modules_mod.unslot(due)[0] != "defence":
-            open_needs = w.defence_gate(task)
+            open_needs = w.defence_gate(task) if task is not None else []
             if not open_needs:
                 return None
             names = ", ".join(n["item"] for n in open_needs)
