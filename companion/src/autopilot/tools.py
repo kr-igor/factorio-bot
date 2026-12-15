@@ -3149,7 +3149,7 @@ class FactorioServer(MCPServer):
         if not _is_int(calls) or not 1 <= calls <= delegate.MAX_CALLS:
             raise ArgError("bad_args", f"max_calls must be an integer from 1 to "
                            f"{delegate.MAX_CALLS}, got {calls!r}")
-        first = await self._defence_first()
+        first = await self._defence_first(task)
         if first is not None:
             return first
         notes = args.get("notes")
@@ -3181,15 +3181,15 @@ class FactorioServer(MCPServer):
             area = "defence"
         if area not in on:
             raise ArgError("bad_args", f"area must be one of: {', '.join(on)}, got {area!r}")
-        if area != "defence":
-            first = await self._defence_first()
-            if first is not None:
-                return first
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() \
                 or len(task) > delegate.MAX_TASK_CHARS:
             raise ArgError("bad_args", f"task must be a string of 1 to {delegate.MAX_TASK_CHARS} "
                            "characters")
+        if area != "defence":
+            first = await self._defence_first(task)
+            if first is not None:
+                return first
         module = self._task_module(area, args.get("module"), task)
         if self.watch is not None:
             self.watch.handed_over(modules_mod.slot(area, module.name if module else None))
@@ -3483,15 +3483,24 @@ class FactorioServer(MCPServer):
         finally:
             self.thinking_since = self._clock()
 
-    async def _defence_first(self) -> dict | None:
+    async def _defence_first(self, task: str = "") -> dict | None:
         """Defence first (areas.py): a defence alert is due when the planner delegates other
-        work, so the defence specialist runs now instead; the refused call's result, or None."""
+        work, so the defence specialist runs now instead; or the defence specialist's NEEDS are
+        open and `task` takes none of them on. The refused call's result, or None."""
         w = self.watch
         if w is None or "defence" not in w.areas or self.role != "planner":
             return None
         due = w.due()
         if due is None or modules_mod.unslot(due)[0] != "defence":
-            return None
+            open_needs = w.defence_gate(task)
+            if not open_needs:
+                return None
+            names = ", ".join(n["item"] for n in open_needs)
+            return {"status": "blocked", "reason": "defence_need_first",
+                    "detail": f"the defence specialist needs {names} before other work: "
+                              "delegate that first (name the item in the task), or hand it to "
+                              "`specialist` defence",
+                    "needs": open_needs}
         woke = await self._wake_specialist(0.0)
         if woke is None:
             return None

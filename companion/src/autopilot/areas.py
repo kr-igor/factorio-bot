@@ -37,7 +37,9 @@ never held back by its key's back-off or a quiet period; a planner's `delegate` 
 defence area is reviewed every REVIEW_TICKS of game time once a spawner is charted: the companion
 reads the rating (one read, no model) and wakes the specialist (event defence_review) only when
 something does not hold (review_event). A defence report line `NEEDS: <item>: why` (a production
-line it cannot build) goes to the planner at once as needs_production.
+line it cannot build) goes to the planner at once as needs_production, and stays open (Watch.
+defence_gate): the planner's `delegate` / other-area `specialist` tasks are refused
+(`defence_need_first`) until one names the item, or a later defence report no longer asks.
 
 Logistics (the base as robots keep it, so it runs while the character is on another planet):
 roboport coverage over every site, robots against the work, target stocks in logistic storage,
@@ -142,7 +144,8 @@ GUIDES: dict[str, str] = {
         "the rating can beat; else defend the side facing it and report. Turret creep goes "
         "outside worm range: worms outrange gun turrets, so kill worms with longer-range "
         "weapons or range upgrades. Name the research you need (weapon damage, shooting speed, stronger turrets "
-        "or ammo, armour) in your report. A production line you need (ammo, turrets, walls) is "
+        "or ammo, armour) in your report. Short of ammo or turrets with plates at hand: craft "
+        "them yourself, don't ask. A production line you need (ammo, turrets, walls) is "
         "the planner's: put it on its own report line `NEEDS: <item>: why`, and the planner "
         "gets it at once. A review whose rating holds everywhere ends at once with DONE. "
         "Attack other bases only when the task says so."),
@@ -455,6 +458,7 @@ class AreaWatch:
     quiet: dict[tuple, tuple[float, str, str]] = field(default_factory=dict)  # until, status, report
     for_planner: dict[tuple, dict] = field(default_factory=dict)
     needs: list[dict] = field(default_factory=list)  # needs_production for the planner
+    defence_open: dict[str, dict] = field(default_factory=dict)  # defence NEEDS not taken on
     batches: dict[str, list[str]] = field(default_factory=dict)  # run slot: the slots it holds
     key_wakes: dict[tuple, tuple[int, float]] = field(default_factory=dict)  # key: (n, last end)
     wakes: dict[str, list[float]] = field(default_factory=dict)  # slot: its wake times
@@ -621,7 +625,23 @@ class AreaWatch:
             head = " ".join(str(report).split())[:NOTE_REPORT_CHARS]
             self.quiet[alert_key(s, event)] = (now + self.quiet_s, status, head)
         if unslot(s)[0] in NEEDS_AREAS:
-            self.needs[:0] = area_needs(report, unslot(s)[0])  # the planner's top item
+            got = area_needs(report, unslot(s)[0])
+            self.needs[:0] = got  # the planner's top item
+            if unslot(s)[0] == "defence":  # the latest defence report says what is still open
+                self.defence_open = {n["item"]: n for n in got}
+
+    def defence_gate(self, task: str) -> list[dict]:
+        """Defence first for the defence specialist's NEEDS: the open needs a planner's task for
+        another area must take on before it runs (none: it runs). A task naming an open need's
+        item (dashes or spaces) takes it on, which closes it; the next defence report opens
+        what is still missing."""
+        text = " ".join(str(task).lower().replace("-", " ").split())
+        for item in list(self.defence_open):
+            words = " ".join(item.lower().replace("-", " ").split())
+            stem = words.rstrip("s")
+            if words in text or (len(stem) > 3 and stem in text):
+                del self.defence_open[item]
+        return list(self.defence_open.values())
 
 
 def _brief_event(e: dict) -> dict:

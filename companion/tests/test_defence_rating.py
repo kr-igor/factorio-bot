@@ -224,3 +224,39 @@ async def test_the_sweep_reads_the_rating(tools, fake_game, live_run):
     fake_game.defence_reply = RATING
     out = await tools.server._sweep("asked")
     assert "nests absorbing pollution" in out["defence"]
+
+
+async def test_an_open_defence_need_holds_other_delegations_until_one_takes_it_on(game, run,
+                                                                                 dsettings):
+    dsettings.specialists = areas.AREAS
+    d = Delegation(timeline=run.timeline, game=game, starter=None, executor=True)
+    server = build_server(game, run, dsettings, delegation=d)
+    started = []
+
+    async def start(task, *a, **k):
+        started.append(task)
+        return {"status": "done", "report": "DONE"}
+
+    d.start = start
+    w = server.watch
+    w.ended("defence", "blocked", "BLOCKED: no ammo\nNEEDS: firearm-magazine: 150 for the creep")
+    r = await server.dispatch("delegate", {"task": "build green science", "done_when": "x"})
+    assert r["status"] == "blocked" and r["reason"] == "defence_need_first", r
+    assert r["needs"][0]["item"] == "firearm-magazine" and not started
+    r = await server.dispatch("specialist", {"area": "supply", "task": "fix the stone"})
+    assert r.get("reason") == "defence_need_first"
+    r = await server.dispatch("delegate", {"task": "Hand-craft 150 firearm magazines and load "
+                                                   "the creep turrets", "done_when": "x"})
+    assert r.get("reason") is None and len(started) == 1
+    r = await server.dispatch("delegate", {"task": "build green science", "done_when": "x"})
+    assert r.get("reason") is None and len(started) == 2       # taken on: closed
+
+
+def test_a_later_defence_report_without_needs_closes_them():
+    w = areas.AreaWatch(areas.AREAS, cooldown_s=180, clock=lambda: 0.0)
+    w.ended("defence", "blocked", "NEEDS: gun-turret: 8 for the creep")
+    assert [n["item"] for n in w.defence_gate("build a smelter")] == ["gun-turret"]
+    w.ended("defence", "done", "DONE: nest cleared")
+    assert w.defence_gate("build a smelter") == []
+    w.ended("supply", "blocked", "NEEDS: gun-turret: not a defence report")
+    assert w.defence_gate("build a smelter") == []
