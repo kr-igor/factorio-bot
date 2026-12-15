@@ -173,12 +173,12 @@ def test_only_charted_spawners_in_polluted_chunks_near_buildings_absorb(rt):
 
     near = spawner(100, 10)                     # chunk (3, 0): polluted, a turret 60 tiles away
     clean = spawner(70, 70)                     # chunk (2, 2): no pollution
-    far = spawner(900, 10)                      # chunk (28, 0): polluted, nothing built near
+    far = spawner(1200, 10)                     # chunk (37, 0): polluted, nothing within 1024
     worm = rt.add_entity(name="medium-worm-turret", type="turret", x=104, y=12,
                          force=rt.world.enemy, unit_number=7001)
     rt.add_entity(name="gun-turret", type="ammo-turret", x=40, y=10, unit_number=7002)
     rt.world.pollution["3,0"] = 50
-    rt.world.pollution["28,0"] = 50
+    rt.world.pollution["37,0"] = 50
     out = rating.absorbing(rt.world.force, rt.world.surface,
                            lua.table_from([near, clean, far]), 0.5)
     nests = list(out.values())
