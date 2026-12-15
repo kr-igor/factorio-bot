@@ -18,6 +18,11 @@
 --    ore_left, minutes_left, per_min, patches? = [{position, amount, tiles, distance}] (<= 3,
 --    nearest first: charted patches of the ore no drill of the force stands on; none: a note
 --    says why), sweep_s}
+-- Dry drills: a drill with no ore left (no_minable_resources) counts as dry, also one that was
+-- dry when first seen (it joins the nearest group within DRY_LINK tiles). A group with at least
+-- DRY_SHARE of its drills dry (and DRY_MIN of them) is raised at stage 1 (2 from twice that
+-- share) whatever its minutes: the drills still mining may last long, but output has already
+-- fallen. The event then carries dry_drills; minutes_left is left out while no rate is known.
 -- The stage is kept per drill, so a group that splits or grows is not raised again for the
 -- same stage; it is forgotten when the group's minutes rise above REARM_MINUTES (new drills on
 -- a fresh part, a patch read again). Patches come from watch.lua's chart scan (honesty: what
@@ -38,6 +43,9 @@ depletion.REACH = 7                 -- the widest drill radius (big mining drill
 depletion.MAX_EVENTS = 4            -- events per sweep
 depletion.PATCHES = 3
 depletion.CHUNK = 32
+depletion.DRY_SHARE = 0.25
+depletion.DRY_MIN = 2
+depletion.DRY_LINK = 12
 
 local function try(f)
   local ok, v = pcall(f)
@@ -97,7 +105,10 @@ function depletion.visit(st, e, reason, tick, no, sidx, surface)
   if target == nil then
     if u ~= nil then
       u.sw = no
-      if reason == "no_minable_resources" then u.amt, u.rate = 0, 0 end
+      if reason == "no_minable_resources" then u.amt, u.rate, u.dry = 0, 0, true end
+    elseif reason == "no_minable_resources" then  -- dry when first seen: its ore is unknown
+      st.units[n] = {s = sidx, pos = {x = e.position.x, y = e.position.y}, amt = 0, rate = 0,
+                     dry = true, sw = no}
     end
     return
   end
@@ -111,6 +122,7 @@ function depletion.visit(st, e, reason, tick, no, sidx, surface)
     st.units[n] = u
   end
   u.sw = no
+  u.dry = nil
   if u.at ~= nil and tick - u.at < depletion.REFRESH_TICKS then return end
   if st.budget_tick ~= tick then st.budget_tick, st.budget_n = tick, 0 end
   if st.budget_n >= depletion.REFRESH_PER_TICK then return end  -- the next sweep reads it
@@ -187,8 +199,22 @@ function depletion.report(st, tick, push, no, sidx, surface, sweep_ticks)
   local mined = {}
   local w = scan_of(surface)
   local cp = w and w.chunk_patch or nil
+  local orphans = {}
   for _, u in pairs(st.units) do
-    if (u.s == nil or u.s == sidx) and u.amt ~= nil then
+    if (u.s == nil or u.s == sidx) and u.res == nil then orphans[#orphans + 1] = u end
+  end
+  for _, o in ipairs(orphans) do  -- a drill dry when first seen takes its nearest neighbour's ore
+    local best, bd = nil, depletion.DRY_LINK * depletion.DRY_LINK
+    for _, u in pairs(st.units) do
+      if u.res ~= nil and (u.s == nil or u.s == sidx) then
+        local dx, dy = u.pos.x - o.pos.x, u.pos.y - o.pos.y
+        if dx * dx + dy * dy <= bd then best, bd = u, dx * dx + dy * dy end
+      end
+    end
+    if best ~= nil then o.res = best.res end
+  end
+  for _, u in pairs(st.units) do
+    if (u.s == nil or u.s == sidx) and u.res ~= nil then
       if by[u.res] == nil then by[u.res] = {}; names[#names + 1] = u.res end
       table.insert(by[u.res], u)
       if cp ~= nil then
@@ -209,10 +235,19 @@ function depletion.report(st, tick, push, no, sidx, surface, sweep_ticks)
     end)
     for _, units in ipairs(overview.cluster(list)) do
       local amt, rate, minutes = depletion.estimate(units)
-      if minutes ~= nil then
-        local stage, warned = stage_of(minutes), 0
+      local dry, unread = 0, 0
+      for _, u in ipairs(units) do
+        if u.dry then dry = dry + 1 elseif u.amt == nil then unread = unread + 1 end
+      end
+      local share = dry / #units
+      local dry_stage = 0
+      if dry >= depletion.DRY_MIN and share >= depletion.DRY_SHARE then
+        dry_stage = share >= 2 * depletion.DRY_SHARE and 2 or 1
+      end
+      if unread == 0 and (minutes ~= nil or dry_stage > 0) then  -- judged once every drill is read
+        local stage, warned = math.max(minutes and stage_of(minutes) or 0, dry_stage), 0
         for _, u in ipairs(units) do warned = math.max(warned, u.warned or 0) end
-        if minutes > depletion.REARM_MINUTES then
+        if (minutes == nil or minutes > depletion.REARM_MINUTES) and dry_stage == 0 then
           for _, u in ipairs(units) do u.warned = nil end
         elseif stage > warned and raised < depletion.MAX_EVENTS then
           raised = raised + 1
@@ -228,8 +263,9 @@ function depletion.report(st, tick, push, no, sidx, surface, sweep_ticks)
           local ev = {event = "resources_low", resource = name, drills = #units, position = centre,
                       bbox = {x1 = math.floor(x1), y1 = math.floor(y1), x2 = math.floor(x2 + 0.5),
                               y2 = math.floor(y2 + 0.5)},
-                      ore_left = math.floor(amt), minutes_left = math.floor(minutes),
+                      ore_left = math.floor(amt), minutes_left = minutes and math.floor(minutes),
                       per_min = math.floor(rate * 3600 + 0.5), sweep_s = sweep.seconds(sweep_ticks)}
+          if dry > 0 then ev.dry_drills = dry end
           local patches = untouched(name, centre, surface, mined)
           if patches == nil then
             ev.note = "patches of this surface are not tracked: read map's resources"

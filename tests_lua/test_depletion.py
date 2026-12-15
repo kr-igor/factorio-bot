@@ -156,3 +156,36 @@ def test_a_patch_charted_again_keeps_its_amount_and_a_mined_out_chunk_empties(rt
     settle(rt)
     assert tuple(w().values()) == (0, 0)
     assert events(rt, "resources_charted") == []
+
+
+def dry_out(rt, unit):
+    rt.lua.execute(f"""for _, e in ipairs(world.entities) do
+      if e.unit_number == {unit} then e.mining_target = nil
+        e.status = defines.entity_status.no_minable_resources end end""")
+
+
+def test_a_group_with_a_quarter_of_its_drills_dry_is_raised_with_dry_drills(rt):
+    g = setup(rt)
+    ore(rt, 90, 8, 30, 5, amount=10000)       # a long-lasting patch under four drills
+    for i in range(4):
+        g.drill(9100 + i, 92 + 6 * i, 10, "iron-ore")
+    assert mine(rt, 3, 1) == []
+    dry_out(rt, 9100)
+    assert mine(rt, 1, 1) == []               # one of four dry: under the DRY_MIN of two
+    dry_out(rt, 9101)
+    ev = mine(rt, 1, 1)
+    assert len(ev) == 1 and ev[0]["dry_drills"] == 2 and ev[0]["drills"] == 4, ev
+    assert ev[0]["resource"] == "iron-ore" and ev[0]["minutes_left"] > 45
+    assert mine(rt, 2, 1) == []               # the same stage is not raised again
+
+
+def test_drills_dry_when_first_seen_join_their_neighbours_group(rt):
+    g = setup(rt)
+    ore(rt, 90, 8, 30, 5, amount=10000)
+    for i in range(3):
+        g.drill(9200 + i, 92 + 6 * i, 10, "iron-ore")
+    for i in (3, 4):                          # already out of ore when the mod first sees them
+        g.drill(9200 + i, 92 + 6 * i, 10, "iron-ore")
+        dry_out(rt, 9200 + i)
+    ev = mine(rt, 3, 1)
+    assert len(ev) == 1 and ev[0]["dry_drills"] == 2 and ev[0]["drills"] == 5, ev
