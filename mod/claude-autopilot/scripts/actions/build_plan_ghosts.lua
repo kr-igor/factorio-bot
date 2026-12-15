@@ -2,7 +2,7 @@
 -- lines, snapped, overlap-checked) placed as GHOSTS instead of buildings, in plan order, all at
 -- once (no walking, no items: construction robots build them from the network's storage).
 -- Each entry goes through ghosts.place (the game's ghost check, the map must be charted, the
--- recipe as the machine's window allows). Entries that already stand as planned are skipped
+-- recipe as the machine's window allows), on plan.surface (blueprint_place's surface) when given. Entries that already stand as planned are skipped
 -- (skip_built). An entry that can't be placed does not stop the others: it is listed in `failed`
 -- and the command ends blocked / cannot_place when any failed.
 --
@@ -44,7 +44,7 @@ function M.start(ctx, plan, existing)
   end
   for _, e in ipairs(plan.entries) do
     local ref = {index = e.index, line = e.line, tile = e.tile, name = e.name}
-    local w = plan.skip_built and existing(ctx, e) or nil
+    local w = plan.skip_built and existing(ctx, e, plan.surface) or nil
     if e.module_items ~= nil then mods.any = true end
     if w ~= nil then
       skipped[#skipped + 1] = {index = e.index, line = e.line, tile = e.tile, name = e.name,
@@ -57,7 +57,7 @@ function M.start(ctx, plan, existing)
       local r = ghosts.place(ctx, {name = e.name, x = e.x, y = e.y,
                                    direction = defines.direction[e.direction or "north"],
                                    recipe = e.recipe, type = e.type,
-                                   module_items = e.module_items})
+                                   module_items = e.module_items, surface = plan.surface})
       if r.error or r.reason then
         failed_total = failed_total + 1
         if #failed < MAX_FAILED then

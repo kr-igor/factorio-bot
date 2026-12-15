@@ -18,15 +18,24 @@
 --
 -- Report: {replaced, remaining_in_area, needed_items? = {to-item = n more}, skipped =
 -- [{unit_number, reason}] (at most 10; skipped_total), walked_tiles, from, to}.
+--
+-- robots = true: the upgrade planner from remote view instead (honesty.lua item G): every such
+-- building in the area, on `surface` (any surface of the force; default the character's), in a
+-- charted chunk, gets an upgrade order (`order_upgrade`), at once, no walking and no item:
+-- construction robots bring `to` from the network's storage and take the old one back. At most
+-- MAX_ORDERS per call. Report {robots, from, to, ordered, already (orders standing), uncharted,
+-- need = {to-item = n}, surface}; nothing ordered and none standing: blocked / nothing_to_upgrade.
 
 local honesty = require("scripts.honesty")
 local geom = require("scripts.geom")
+local surfaces = require("scripts.surfaces")
 local walk = require("scripts.actions.walk")
 local place = require("scripts.actions.place")
 
 local upgrade = {interrupt_on = {"damaged"}}
 
 local MAX_SIDE = 64
+local MAX_ORDERS = 500
 local MAX_FAILS = 5
 local MAX_SKIPPED = 10
 local WALK_TOLERANCE = 5
@@ -111,9 +120,59 @@ local function parse(ctx, args)
           area = {left_top = {x = args.x1, y = args.y1}, right_bottom = {x = args.x2, y = args.y2}}}
 end
 
+local function try(f)
+  local ok, v = pcall(f)
+  if ok then return v end
+  return nil
+end
+
+-- robots = true: upgrade orders for the robots, from remote view (the header).
+local function orders(ctx, args, plan)
+  local c, slot = ctx.character, ctx.slot
+  local surface, why = surfaces.lookup(c.force, args.surface, c)
+  if surface == nil then return {error = "bad_args", detail = why} end
+  local sight = honesty.sight(c.force, surface)
+  local r = {robots = true, from = plan.from, to = plan.to, ordered = 0, already = 0,
+             uncharted = 0, surface = surface.name}
+  local cap = math.min(plan.max or MAX_ORDERS, MAX_ORDERS)
+  for _, e in pairs(surface.find_entities_filtered{area = plan.area, name = plan.from,
+                                                   force = c.force}) do
+    if e.valid then
+      if not sight.position(e.position) then
+        r.uncharted = r.uncharted + 1
+      elseif try(function() return e.to_be_upgraded() end) then
+        r.already = r.already + 1
+      elseif r.ordered < cap then
+        local q = try(function() return e.quality.name end)
+        local spec = {target = q and {name = plan.to, quality = q} or plan.to, force = c.force}
+        if ctx.player ~= nil then spec.player = ctx.player end
+        if try(function() return e.order_upgrade(spec) end) then  -- audit: G
+          r.ordered = r.ordered + 1
+        end
+      else
+        r.capped = true
+      end
+    end
+  end
+  if r.ordered > 0 then r.need = {[plan.item] = r.ordered} end
+  slot.report = r
+  if r.ordered + r.already == 0 then
+    r.detail = "no " .. plan.from .. " of yours in a charted part of the area"
+    return {status = "blocked", reason = "nothing_to_upgrade"}
+  end
+  return {status = "finished"}
+end
+
 function upgrade.start(ctx, args)
   local plan, why = parse(ctx, args)
   if plan == nil then return {error = "bad_args", detail = why} end
+  if args.robots ~= nil and type(args.robots) ~= "boolean" then
+    return {error = "bad_args", detail = "robots must be true or false"}
+  end
+  if args.surface ~= nil and args.robots ~= true then
+    return {error = "bad_args", detail = "surface goes with robots = true (upgrade orders)"}
+  end
+  if args.robots then return orders(ctx, args, plan) end
   local slot, c = ctx.slot, ctx.character
   for k, v in pairs(plan) do slot[k] = v end
   slot.list = {}
@@ -255,6 +314,7 @@ end
 
 function upgrade.report(ctx)
   local slot = ctx.slot
+  if slot.report ~= nil then return slot.report end
   if slot.list == nil then return {} end
   local walked = slot.walked
   if slot.walk then

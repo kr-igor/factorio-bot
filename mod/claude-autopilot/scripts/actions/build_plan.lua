@@ -422,12 +422,13 @@ local function recipe_of(w)
   return nil
 end
 
--- The character's entity standing exactly where entry e is planned (skip_built), or nil. Reads
--- only (the force's own buildings: always the character's to see).
-local function existing(ctx, e)
+-- The character's entity standing exactly where entry e is planned (skip_built), or nil; on
+-- `surface` when given (blueprint_place's), else the character's. Reads only (the force's own
+-- buildings: always the character's to see).
+local function existing(ctx, e, surface)
   local c = ctx.character
   local ok, list = pcall(function()
-    return c.surface.find_entities_filtered{position = {x = e.x, y = e.y}, radius = 0.5,
+    return (surface or c.surface).find_entities_filtered{position = {x = e.x, y = e.y}, radius = 0.5,
                                             name = e.name, force = c.force}
   end)
   if not ok or list == nil then return nil end
