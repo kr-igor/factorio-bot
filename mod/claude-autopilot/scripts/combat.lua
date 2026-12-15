@@ -2,8 +2,9 @@
 -- shoot and attack_base actions (actions/combat.lua) and the automatic self-defence (runner.lua
 -- calls combat.defend during every other command and between commands).
 --
--- Firing is `character.shooting_state = {state = shooting_selected, position}` written every
--- tick the character should fire, and `selected_gun_index` to the gun that has ammo it takes.
+-- Firing is `character.shooting_state = {state = shooting_enemies, position}` (the shoot-enemy
+-- key aimed at the target) written every tick the character should fire, and
+-- `selected_gun_index` to the gun that has ammo it takes.
 -- The game does the rest: range, reloading from the ammo slot, ammo use, damage. Targets are only
 -- the enemy force's entities the character can see (honesty.sight or within bases.SIGHT_TILES).
 --
@@ -145,25 +146,15 @@ function combat.in_range(c, e, gun)
   return combat.gap(c, e) <= gun.range - combat.RANGE_MARGIN
 end
 
--- Fire at `target` this tick: the enemy under the cursor (`selected`, as when the mouse hovers
--- it) and the shoot key held (shooting_selected; measured on 2.1.25: without `selected` the
--- game fires nothing), selected_gun_index to the usable gun first.
+-- Fire at `target` this tick: the shoot-enemy key (Space: `shooting_enemies` at the target's
+-- position; the game aims at the enemy nearest that position: measured on 2.1.25, a spawner aimed
+-- at was hit with a worm nearer the character), and selected_gun_index to the usable gun first.
+-- No selection: with a player attached, `selected` follows that player's cursor, so the shoot
+-- key with the mouse over the target (shooting_selected, which fires only while the target is
+-- selected) may never see it: the likely reason a live run's defence fired 9 rounds in a
+-- 1213-tick chase, while the player-less test server's killed every biter. Callers pick the
+-- target in order (units first), so the position names the one meant.
 function combat.fire(c, gun, target)
-  local sel = try(function() return c.selected_gun_index end)
-  if sel ~= gun.index then
-    c.selected_gun_index = gun.index  -- audit: 25
-  end
-  c.selected = target  -- audit: 25
-  c.shooting_state = {state = defines.shooting.shooting_selected,  -- audit: 25
-                      position = {x = target.position.x, y = target.position.y}}
-end
-
--- The self-defence's shot: the shoot-enemy key (Space: shooting_enemies, the game aims at the
--- enemy nearest `position`), which needs no selection. With a player attached the selection
--- follows the player's cursor, so the shoot key with the mouse over the target (fire above)
--- may never see its target selected: the likely reason a live run's defence fired 9 rounds in a
--- 1213-tick chase, while the player-less test server's killed every biter.
-function combat.fire_enemies(c, gun, target)
   local sel = try(function() return c.selected_gun_index end)
   if sel ~= gun.index then
     c.selected_gun_index = gun.index  -- audit: 25
@@ -175,9 +166,6 @@ end
 function combat.cease(c)
   if c and c.valid then
     c.shooting_state = {state = defines.shooting.not_shooting}  -- audit: 25
-    local sel = try(function() return c.selected end)
-    local f = sel and try(function() return sel.force.name end)
-    if f == "enemy" then c.clear_selected_entity() end  -- audit: 25
   end
 end
 
@@ -330,7 +318,7 @@ function combat.defend(c, tally)
     return false
   end
   d.firing, d.fired_at = true, true
-  combat.fire_enemies(c, gun, t)
+  combat.fire(c, gun, t)
   return true
 end
 

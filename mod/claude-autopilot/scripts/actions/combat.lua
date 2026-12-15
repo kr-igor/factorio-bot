@@ -2,8 +2,8 @@
 -- (honesty.lua audit item 25; the shooting itself is scripts/combat.lua).
 --
 -- shoot {unit_number | x, y, duration_s?}: aim at an enemy the character can see and hold the
---   shoot key: `shooting_state` every tick (the game's range, reloading, ammo use and damage). Runs
---   per tick; ends when the target dies (finished), the character has no ammo it can fire
+--   shoot-enemy key at its position: `shooting_state` every tick (the game's range, reloading,
+--   ammo use and damage). Runs per tick; ends when the target dies (finished), the character has no ammo it can fire
 --   (blocked / no_ammo), or duration_s (default 10, at most 120) passes (blocked / timeout). A
 --   target out of the gun's range at the start is refused (blocked / out_of_range: walk closer);
 --   x, y name the enemy nearest that point (within 3 tiles). Only enemy-force entities.

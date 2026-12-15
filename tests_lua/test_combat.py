@@ -21,16 +21,24 @@ local orig = W.step
 W.step = function()
   orig()
   local ss = rawget(c, "shooting_state")
-  -- the shoot key over the selected target, or the shoot-enemy key aimed at a position
-  if ss and (ss.state == defines.shooting.shooting_selected or
-             ss.state == defines.shooting.shooting_enemies) and c.valid then
+  -- the shoot-enemy key: the game aims at the enemy nearest the position (2.1.25), within range;
+  -- no selection is needed (shooting_selected would need it: the model does not fire for it, so a
+  -- shot that depends on the selection fails here)
+  if ss and ss.state == defines.shooting.shooting_enemies and c.valid then
     local slot = c.get_inventory(defines.inventory.character_ammo)[c.selected_gun_index or 1]
     if slot.valid_for_read then
+      local best, bd = nil, math.huge
       for _, e in ipairs(W.entities) do
         if e.valid and e.force == W.enemy then
           local dx, dy = e.position.x - ss.position.x, e.position.y - ss.position.y
+          if dx * dx + dy * dy < bd then best, bd = e, dx * dx + dy * dy end
+        end
+      end
+      if best ~= nil then
+        local e = best
+        do
           local d = math.sqrt((e.position.x - c.position.x) ^ 2 + (e.position.y - c.position.y) ^ 2)
-          if dx * dx + dy * dy < 0.01 and d <= 18 + 1 then
+          if d <= 18 + 1 then
             e.health = e.health - W.shoot_damage
             W.shots = (W.shots or 0) + 1
             slot.ammo = (slot.ammo or 10) - 1
@@ -328,6 +336,46 @@ def test_attack_base_clears_a_small_base(cb):
     assert r["ammo_used"] == 10 and r["remaining"] == {"spawners": 0, "worms": 0}
     assert r["position"]["x"] > 25                           # it walked up to gun range
     assert cb.character.shooting_state.state == 0
+
+
+COUNT_SELECTED = r"""
+local c = world.character
+local mt = getmetatable(c)
+local old = mt.__newindex
+world.selected_writes = 0
+mt.__newindex = function(t, k, v)
+  if k == "selected" then world.selected_writes = world.selected_writes + 1 end
+  old(t, k, v)
+end
+local clear = c.clear_selected_entity
+c.clear_selected_entity = function()
+  world.selected_writes = world.selected_writes + 1
+  clear()
+end
+"""
+
+
+def test_shoot_and_attack_base_use_the_shoot_enemy_key_and_never_the_selection(cb):
+    # a player attached owns the selection (its cursor): firing must not depend on it
+    cb.lua.execute(COUNT_SELECTED)
+    arm(cb, 20)
+    b = enemy(cb, "small-biter", "unit", 10, 0, 30)
+    cb.act("s1", "shoot", {"unit_number": b.unit_number})
+    cb.run_ticks(1)
+    ss = cb.character.shooting_state
+    assert ss.state == 1 and ss.position.x == 10
+    drive(cb, 20)
+    assert cb.status("s1")["status"] == "finished" and not b.valid
+    sp, w = small_base(cb)
+    biter = enemy(cb, "small-biter", "unit", 6, 2, 30)          # near the character
+    assert cb.act("a1", "attack_base", {"x": 50, "y": 0})["ok"] is True
+    cb.run_ticks(1)
+    assert cb.character.shooting_state.position.x == 6            # the biter first
+    drive(cb, 2000)
+    s = cb.status("a1")
+    assert s["status"] == "finished" and s["report"]["kills"]["units"] == 1, s
+    assert not sp.valid and not w.valid
+    assert cb.world.selected_writes == 0
 
 
 def test_attack_base_retreats_on_low_health(cb):

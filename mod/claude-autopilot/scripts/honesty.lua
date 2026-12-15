@@ -342,20 +342,21 @@
 -- 25. Combat and the armor grid (numbered 25: 24 is taken by the rocket / platform lane; the merge
 --     keeps both). combat.lua (the gun), actions/combat.lua (shoot, attack_base, use_item), the
 --     runner's automatic self-defence, and actions/grid.lua (grid_insert, grid_remove).
---     Shooting is the player's shoot key with the mouse over the target:
---     `character.selected = enemy` (hover; `clear_selected_entity` at the end) and
---     `character.shooting_state = {state = shooting_selected, position}` every tick it fires
---     (not_shooting to let go), and
---     `character.selected_gun_index` to a gun slot of the character's own that holds ammunition
---     the gun fires (the Q key). The game applies the gun's range, reloading from the ammo slot,
---     ammunition use and damage; the mod never damages, kills or creates anything. Only the
---     enemy force's entities (units, worms, spawners) the character can see (within 40 tiles of
---     it or in a charted chunk, honesty.sight) are aimed at; attack_base walks with walk.lua's
---     steps (item 1: walking speed, the game's path) and writes nothing else. The self-defence is
---     the shoot-enemy key (Space): `character.shooting_state = {state = shooting_enemies,
---     position}` (the game aims at the enemy nearest the position; no selection) and
---     `selected_gun_index`, only after an enemy hit the character or while a visible enemy unit
---     is within the gun's range, only at enemies within the gun's range; it never walks.
+--     Shooting (shoot, attack_base and the self-defence) is the player's shoot-enemy key
+--     (Space) aimed at the target: `character.shooting_state = {state = shooting_enemies,
+--     position = the target's position}` every tick it fires (not_shooting to let go); the game
+--     aims at the enemy nearest that position (measured on 2.1.25: a spawner aimed at was hit
+--     with a worm nearer the character). No `character.selected` is written: with a player
+--     attached the selection is that player's cursor. And `character.selected_gun_index` to a
+--     gun slot of the character's own that holds ammunition the gun fires (the Q key). The game
+--     applies the gun's range, reloading from the ammo slot, ammunition use and damage; the mod
+--     never damages, kills or creates anything. Only the enemy force's entities (units, worms,
+--     spawners) the character can see (within 40 tiles of it or in a charted chunk,
+--     honesty.sight) are aimed at, units in range before worms and spawners; attack_base walks
+--     with walk.lua's steps (item 1: walking speed, the game's path) and writes nothing else.
+--     The self-defence fires only after an enemy hit the character or while a visible enemy
+--     unit is within the gun's range, only at enemies within the gun's range (never a
+--     spawner); it never walks.
 --     use_item calls `stack.use_capsule(character, position)` on a
 --     capsule stack of the main inventory (the capsule use of hands: raw fish heal the character,
 --     a grenade is thrown at a position within its range and cooldown; only items of type

@@ -219,6 +219,26 @@ def test_attack_base_clears_a_small_base(h):
     assert "biter-spawner" not in mine and "small-worm-turret" not in mine
 
 
+def test_attack_base_clears_a_lone_spawner_with_a_worm(h):
+    # the shoot-enemy key aimed at each target (no selection): the worm, then the spawner
+    x0, y0 = ground(h)
+    teleport(h, x0 + 2, y0 + 15)
+    arm(h, 20)
+    cx, cy = x0 + 45, y0 + 15
+    enemy(h, "biter-spawner", (cx, cy))
+    enemy(h, "small-worm-turret", (cx - 5, cy + 4))
+    start_run(h)
+    act(h, "a1", "attack_base", {"x": cx, "y": cy})
+    s = wait_end(h, "a1", timeout_s=120)
+    print("lone base:", s["status"], s.get("reason"), s["report"])
+    r = s["report"]
+    assert s["status"] == "finished" and r["cleared"] is True, s
+    assert r["kills"]["spawners"] == 1 and r["kills"]["worms"] == 1
+    assert r["health"] > 0 and r["remaining"] == {"spawners": 0, "worms": 0}
+    mine = left(h, cx - 30, cy - 30, cx + 30, cy + 30)
+    assert "biter-spawner" not in mine and "small-worm-turret" not in mine
+
+
 def test_attack_base_retreats_on_low_health(h):
     x0, y0 = ground(h)
     teleport(h, x0 + 2, y0 + 15)
