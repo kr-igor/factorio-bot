@@ -71,6 +71,7 @@ local bases = require("scripts.bases")
 local defences = require("scripts.defences")
 local events = require("scripts.events")
 local damaged = require("scripts.damaged")
+local weapons = require("scripts.weapons")
 
 local rating = {}
 
@@ -101,8 +102,7 @@ rating.SPAWNERS_PER_TICK = 10
 rating.CONFIRM_CHECKS = 2
 rating.REMIND_TICKS = 108000  -- 30 game minutes
 rating.ATTACK_TICKS = 3600
-rating.MAX_DEPTH = 3
-rating.MOD_DATA = "autopilot-weapon-damage"
+rating.MOD_DATA = weapons.MOD_DATA
 
 local function r1(v) return math.floor(v * 10 + 0.5) / 10 end
 local function r3(v) return math.floor(v * 1000 + 0.5) / 1000 end
@@ -121,82 +121,13 @@ local function list(v)
   return v
 end
 
----------------------------------------------------------------------------- damage (pure)
+---------------------------------------------------------------------------- damage (weapons.lua)
 
--- The game's resistance: one damage effect of `amount` against {decrease, percent} (or nil).
-function rating.after_resist(amount, r)
-  if r == nil then return amount end
-  local dec, pct = r.decrease or 0, r.percent or 0
-  local left
-  if amount > dec then left = amount - dec else left = 1 / (2 + dec - amount) end
-  return left * (1 - pct)
-end
-
--- Adds `row` (a mod-data entry) and what it creates to dmg (per hit) and dot ({type =
--- {amount, interval}}).
-local function add_named(row, times, named, dmg, dot, depth)
-  if row == nil or depth > rating.MAX_DEPTH then return end
-  for t, a in pairs(row.damage or {}) do dmg[t] = (dmg[t] or 0) + a * times end
-  for t, a in pairs(row.per_tick or {}) do dot[t] = {amount = a, interval = row.interval or 1} end
-  for _, c in ipairs(row.creates or {}) do add_named(named[c], 1, named, dmg, dot, depth + 1) end
-end
-
--- A runtime trigger (an AmmoType's action): damage per hit {type = amount} and damage over time
--- {type = {amount, interval}}; `named` the mod-data rows by entity name.
-function rating.trigger_damage(action, named)
-  local dmg, dot = {}, {}
-  named = named or {}
-  for _, item in ipairs(list(action)) do
-    local times = item.repeat_count or 1
-    for _, d in ipairs(list(item.action_delivery)) do
-      for _, eff in ipairs(list(d.target_effects)) do
-        if eff.type == "damage" and eff.damage then
-          local t = eff.damage.type
-          if t ~= nil and type(t) ~= "string" then t = try(function() return t.name end) end
-          t = t or "physical"
-          dmg[t] = (dmg[t] or 0) + (eff.damage.amount or 0) * (eff.repeat_count or 1) * times
-        elseif eff.type == "create-sticker" or eff.type == "create-fire" then
-          add_named(named[eff.sticker or eff.entity_name], 1, named, dmg, dot, 1)
-        end
-      end
-      local via = d.beam or d.stream or d.projectile
-      if via ~= nil and type(via) ~= "string" then via = try(function() return via.name end) end
-      if via then add_named(named[via], times, named, dmg, dot, 1) end
-    end
-  end
-  return dmg, dot
-end
-
--- A weapon: {per_s (shots), dmg, dot, mult, range} from attack parameters `ap`, the ammo type
--- `at` (the ammo item's, or ap.ammo_type) and the bonuses {damage, speed, turret, fluid}.
-function rating.weapon(ap, at, named, bonus)
-  bonus = bonus or {}
-  local cd = (ap.cooldown or 60) * ((at and at.cooldown_modifier) or 1)
-  local dmg, dot = rating.trigger_damage(at and at.action, named)
-  return {per_s = 60 / math.max(cd, 1) * (1 + (bonus.speed or 0)), dmg = dmg, dot = dot,
-          mult = (ap.damage_modifier or 1) * (1 + (bonus.damage or 0)) *
-                 (1 + (bonus.turret or 0)) * (bonus.fluid or 1),
-          range = (ap.range or 0) * ((at and at.range_modifier) or 1)}
-end
-
--- Damage of one hit of `w` against resistances `res`, and the raw (unresisted) damage.
-function rating.hit(w, res)
-  local eff, raw = 0, 0
-  for t, a in pairs(w.dmg) do
-    eff = eff + rating.after_resist(a * w.mult, res and res[t])
-    raw = raw + a * w.mult
-  end
-  return eff, raw
-end
-
--- Damage per second of weapon `w` against a target with resistances `res`.
-function rating.dps(w, res)
-  local d = w.per_s * rating.hit(w, res)
-  for t, x in pairs(w.dot) do
-    d = d + rating.after_resist(x.amount * w.mult, res and res[t]) * 60 / math.max(x.interval, 1)
-  end
-  return d
-end
+rating.after_resist = weapons.after_resist
+rating.trigger_damage = weapons.trigger_damage
+rating.weapon = weapons.weapon
+rating.hit = weapons.hit
+rating.dps = weapons.dps
 
 -- The main damage type of a weapon (the biggest per hit), for the reason text.
 local function main_type(w)
@@ -443,13 +374,7 @@ end
 
 ---------------------------------------------------------------------------- the game
 
-local named_cache = nil
-local function named()
-  if named_cache == nil then
-    named_cache = try(function() return prototypes.mod_data[rating.MOD_DATA].data end) or {}
-  end
-  return named_cache
-end
+local named = weapons.named
 
 local unit_cache = {}
 -- {name, hp, res, speed, range, w} of a unit prototype.
@@ -542,17 +467,7 @@ local function evolution(surface, kinds)
   return ev, f, ahead, th, per_hour
 end
 
-local function bonus_of(force, category, turret)
-  return {damage = try(function() return force.get_ammo_damage_modifier(category) end) or 0,
-          speed = try(function() return force.get_gun_speed_modifier(category) end) or 0,
-          turret = turret and (try(function() return force.get_turret_attack_modifier(turret) end) or 0) or 0}
-end
-
-local function category_of(ammo_proto)
-  local c = try(function() return ammo_proto.ammo_category end)
-  if c ~= nil and type(c) ~= "string" then c = try(function() return c.name end) end
-  return c
-end
+local bonus_of, category_of = weapons.bonus_of, weapons.category_of
 
 -- What a turret fires: {key, label, w} or {key, label, w = nil, why} when it cannot shoot.
 local function weapon_of(e, force, fallback_ammo)

@@ -22,6 +22,7 @@
 local honesty = require("scripts.honesty")
 local bases = require("scripts.bases")
 local equipment = require("scripts.equipment")
+local weapons = require("scripts.weapons")
 
 local combat = {}
 
@@ -94,8 +95,26 @@ local function gun_range(gun)
   return combat.DEFAULT_RANGE
 end
 
--- The gun to fire: the selected one when it has ammo it takes, else the first that does.
--- {index, gun, ammo, range} | nil.
+-- A gun slot's damage per second (weapons.handheld_dps), cached by gun, ammo and force for
+-- DPS_CACHE_TICKS (research bonuses change it).
+local dps_cache, dps_tick = {}, -math.huge
+combat.DPS_CACHE_TICKS = 600
+local function slot_dps(c, gun, ammo)
+  local tick = game.tick
+  if tick - dps_tick > combat.DPS_CACHE_TICKS then dps_cache, dps_tick = {}, tick end
+  local force = c.force
+  local key = gun .. "|" .. ammo .. "|" .. tostring(force and force.name)
+  local d = dps_cache[key]
+  if d == nil then
+    d = weapons.handheld_dps(gun, ammo, force)
+    dps_cache[key] = d
+  end
+  return d
+end
+
+-- The gun to fire: the slot with ammo it takes that does the most damage per second (the
+-- selected one on a tie, else the first); the game's selected slot alone kept a pistol firing
+-- with a loaded submachine gun beside it. {index, gun, ammo, range} | nil.
 function combat.gun(c)
   local guns, ammo = equipment.inventory(c, "gun"), equipment.inventory(c, "ammo")
   if guns == nil or ammo == nil then return nil end
@@ -107,15 +126,15 @@ function combat.gun(c)
     return {index = i, gun = g.name, ammo = m.name, range = gun_range(g.name)}
   end
   local sel = try(function() return c.selected_gun_index end)
-  if type(sel) == "number" and sel >= 1 and sel <= equipment.SLOTS then
-    local u = usable(sel)
-    if u then return u end
-  end
+  local best, bd = nil, -1
   for i = 1, equipment.SLOTS do
     local u = usable(i)
-    if u then return u end
+    if u then
+      local d = slot_dps(c, u.gun, u.ammo)
+      if d > bd or (d == bd and i == sel) then best, bd = u, d end
+    end
   end
-  return nil
+  return best
 end
 
 -- Whether the character wears a gun at all (with or without ammo), for the refusal reason.

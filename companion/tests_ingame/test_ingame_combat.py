@@ -92,6 +92,22 @@ def test_shoot_kills_a_biter(h):
     assert wait_end(h, "s2")["reason"] == "no_target"
 
 
+def test_shoot_picks_the_stronger_gun_over_the_selected_pistol(h):
+    # slot 1 (the game's selected slot) holds a pistol, slot 2 a submachine gun: both loaded
+    x0, y0 = ground(h)
+    teleport(h, x0 + 2, y0 + 15)
+    r = h.rcon("dev_slots", {"clear": True, "set": {
+        "guns": ["pistol", "submachine-gun"],
+        "ammo": [["firearm-magazine", 10], ["firearm-magazine", 10]]}})
+    assert r["ok"] is True, r
+    (b,) = enemy(h, "small-biter", (x0 + 12, y0 + 15))
+    start_run(h)
+    act(h, "s1", "shoot", {"unit_number": b["unit_number"]})
+    s = wait_end(h, "s1")
+    print("two guns:", s["report"])
+    assert s["status"] == "finished" and s["report"]["gun"] == "submachine-gun", s
+
+
 def test_shoot_refuses_out_of_range_and_without_ammunition(h):
     x0, y0 = ground(h)
     teleport(h, x0 + 2, y0 + 15)
