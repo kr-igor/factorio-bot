@@ -158,3 +158,29 @@ def test_a_spawner_in_a_polluted_chunk_raises_nest_absorbing_pollution(h):
     assert len(r["nests_absorbing"]) == 1
     assert r["sites"][0]["nearest_nest"]["distance"] < 100
     assert r["sites"][0].get("attacks_coming") is True
+
+
+def test_a_spawner_the_pollution_alert_touched_counts_while_its_chunk_reads_0(h):
+    """A spawner absorbs up to 20 pollution a second, so a thin cloud's spawner chunk often reads
+    0 between updates: a live run's defence review said nests 0 while pollution_near_spawners had
+    just said the cloud touched it. A spawner watch's pass saw touched counts as absorbing for
+    rating.ABSORB_TICKS, whatever its chunk reads now."""
+    sp = ok(h, "dev_scene_spawner", {"pollution": 0})
+    pos = sp["spawner"]["position"]
+    h.rcon_raw("/silent-command game.surfaces.nauvis.pollute("
+               f"{{{pos['x']}, {pos['y']}}}, 200000)")
+    teleport(h, pos["x"] - 70, pos["y"])
+    turrets(h, n=1)
+    start_run(h)
+    take_events(h)
+    ok(h, "dev_speed", {"speed": 4})
+    wait_ticks(h, "w1", 1500)                              # two pollution passes (600 ticks)
+    ev = events_of(h, "pollution_near_spawners")
+    print("pollution_near_spawners:", ev)
+    assert ev and ev[-1]["distance_chunks"] == 0 and ev[-1]["touching"] == 1
+    h.rcon_raw("/silent-command game.surfaces.nauvis.clear_pollution()")
+    r = rating(h)
+    print("nests:", r["nests_absorbing"])
+    assert len(r["nests_absorbing"]) == 1
+    n = r["nests_absorbing"][0]
+    assert abs(n["place"]["x"] - pos["x"]) < 2 and abs(n["place"]["y"] - pos["y"]) < 2

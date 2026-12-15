@@ -40,9 +40,12 @@
 -- TREND_MIN_TICKS apart). `next`: the lowest factor above now at which a new unit starts to
 -- spawn (a spawn point of weight 0 followed by one above 0), with eta_minutes at the trend.
 --
--- Nests absorbing pollution: charted spawners in a polluted chunk within NEST_TILES of a building
--- of the force (the earliest sign of attacks: what a spawner absorbs, it sends back as attack
--- groups), clustered into bases with their charted worms and a threat score (bases.lua's).
+-- Nests absorbing pollution: charted spawners in a polluted chunk, or one watch.lua's pollution
+-- pass saw the cloud on (pollution_near_spawners' touching) within ABSORB_TICKS (a spawner
+-- absorbs up to 20 a second, so a thin cloud's chunk often reads 0 between updates), with a
+-- building of the force within the last NEST_RINGS radius (the earliest sign of attacks: what a
+-- spawner absorbs, it sends back as attack groups), clustered into bases with their charted
+-- worms and a threat score (bases.lua's).
 --
 -- Alerts, from a check every CHECK_TICKS spread over ticks (turrets found and clustered in one
 -- tick, SITES_PER_TICK sites rated per tick, SPAWNERS_PER_TICK spawners looked at per tick):
@@ -57,9 +60,9 @@
 --   evolution_tier          a new unit starts to spawn within TIER_SOON_MINUTES (stage "soon") or
 --                           just did (stage "changed"): {stage, at, units, factor, per_hour?,
 --                           eta_minutes?}. Once per threshold and stage.
---   nest_absorbing_pollution charted spawners absorbing pollution within NEST_TILES of a
---                           building, for CONFIRM_CHECKS checks: {count, nests = [{place,
---                           spawners, worms, threat, distance, nearest_building}], more?}. When a
+--   nest_absorbing_pollution charted spawners absorbing pollution (as above), for
+--                           CONFIRM_CHECKS checks: {count, nests = [{place, spawners, worms,
+--                           threat, distance, nearest_building}], more?}. When a
 --                           spawner is new to it; again after REMIND_TICKS while any.
 
 local honesty = require("scripts.honesty")
@@ -85,7 +88,8 @@ rating.SAMPLES = 61
 rating.TREND_TICKS = 216000   -- the trend is measured over the last hour
 rating.TREND_MIN_TICKS = 18000
 rating.NEST_TILES = 224
-rating.NEST_RINGS = {32, 64, 128, 224}
+rating.NEST_RINGS = {32, 64, 128, 224, 512, 1024}
+rating.ABSORB_TICKS = 18000   -- a spawner watch saw the cloud on counts as absorbing this long
 rating.MAX_SITES = 12
 rating.MAX_NESTS = 6
 rating.MAX_ALERT_SITES = 4
@@ -753,7 +757,7 @@ local function rate_site(force, surface, members, mix_now, mix_ahead, nests, tic
   return site
 end
 
--- The force's building nearest `pos` within NEST_TILES (growing rings), or nil.
+-- The force's building nearest `pos` within the last NEST_RINGS radius (growing rings), or nil.
 local NOT_BUILDINGS = {character = true, ["character-corpse"] = true, ["entity-ghost"] = true,
                        corpse = true, ["item-entity"] = true, ["tile-ghost"] = true}
 local function nearest_building(force, surface, pos)
@@ -774,10 +778,17 @@ local function nearest_building(force, surface, pos)
   return nil
 end
 
--- One charted spawner: its row for the nests (polluted, building near), or nil when not.
+-- True when watch.lua's pollution pass saw the cloud on spawner `s` within ABSORB_TICKS.
+local function touched(surface, s)
+  local d = storage.watch
+  local t = d and d.home == surface.name and d.touched and d.touched[s.unit_number]
+  return t ~= nil and t ~= false and game.tick - t <= rating.ABSORB_TICKS
+end
+
+-- One charted spawner: its row for the nests (absorbing, a building found), or nil when not.
 local function spawner_row(force, surface, s)
   local pol = try(function() return surface.get_pollution(s.position) end)
-  if type(pol) ~= "number" or pol <= 0 then return nil end
+  if type(pol) ~= "number" or (pol <= 0 and not touched(surface, s)) then return nil end
   local b, bd = nearest_building(force, surface, s.position)
   if b == nil then return nil end
   return {unit_number = s.unit_number, name = s.name, kind = "spawner",
@@ -821,14 +832,14 @@ local function shape_nests(force, surface, rows, evo)
   return out
 end
 
--- The nests absorbing pollution among `spawners` (charted): in a polluted chunk, a building of
--- the force within NEST_TILES; clustered, nearest first.
+-- The nests absorbing pollution among `spawners` (charted): spawner_row's; clustered, nearest
+-- first.
 function rating.absorbing(force, surface, spawners, evo)
   local rows = {}
   for _, s in ipairs(spawners) do
     if s.valid then
       local r = spawner_row(force, surface, s)
-      if r and r.building.distance <= rating.NEST_TILES then rows[#rows + 1] = r end
+      if r then rows[#rows + 1] = r end
     end
   end
   return shape_nests(force, surface, rows, evo)
@@ -1072,7 +1083,7 @@ function rating.check(d, force, surface, push)
       local s = p.spawners[i]
       if s.valid then
         local r = spawner_row(force, surface, s)
-        if r and r.building.distance <= rating.NEST_TILES then p.rows[#p.rows + 1] = r end
+        if r then p.rows[#p.rows + 1] = r end
       end
     end
     p.si = last + 1

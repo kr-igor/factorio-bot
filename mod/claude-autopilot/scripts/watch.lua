@@ -24,7 +24,8 @@
 --                          spawner's chunk; 0 = reached), touching (spawners the cloud is on),
 --                          nearest = {name, position, unit_number}}. Once per change in band: when
 --                          the nearest band gets closer, or more spawners are touched; after the
---                          cloud recedes, again.
+--                          cloud recedes, again. A touched spawner is kept in d.touched (tick):
+--                          rating.lua's nests absorbing pollution count it for ABSORB_TICKS.
 --   defences_low          turrets of any kind (ammo, fluid, electric, artillery) empty or low on
 --                          supply, grouped by place and kind (defences.lua): {count, empty,
 --                          groups = [{place, count, empty, kind, worst, needs}]}.
@@ -506,6 +507,10 @@ end
 
 local function start_pass(d, force, surface)
   local sight = honesty.sight(force, surface)
+  d.touched = d.touched or {}
+  for u, t in pairs(d.touched) do
+    if d.spawners[u] == nil or game.tick - t > rating.ABSORB_TICKS then d.touched[u] = nil end
+  end
   local list = {}
   for u, s in pairs(d.spawners) do
     if s.valid then
@@ -545,7 +550,11 @@ local function step_pass(d, force, surface)
     if s.valid then
       local b = band_of(surface, p.memo, math.floor(s.position.x / C), math.floor(s.position.y / C))
       if b ~= nil then
-        if b == 0 then p.touching = p.touching + 1 end
+        if b == 0 then
+          p.touching = p.touching + 1
+          d.touched = d.touched or {}
+          d.touched[s.unit_number] = game.tick  -- rating.lua counts it as absorbing
+        end
         if p.best == nil or b < p.best.band then
           p.best = {band = b, spawner = s}
         elseif b == p.best.band then
