@@ -240,3 +240,24 @@ def test_mine_refuses_a_building(h):
     r = h.rcon("ap_act", {"command_id": "m5", "kind": "mine",
                           "args": {"unit_number": s["report"]["entity"]["unit_number"]}})
     assert r["ok"] is False and r["error"] == "bad_args" and "pickup" in r["detail"]
+
+
+def test_inserter_report_names_both_ends_and_warns_when_one_is_empty(h):
+    # measured: an inserter facing north picks up 1 tile north and drops 1.2 tiles south
+    setup(h, wooden_chest=2, inserter=2)
+    a = place(h, "c1", item="wooden-chest", x=3.5, y=-1.5)
+    b = place(h, "c2", item="wooden-chest", x=3.5, y=0.5)
+    assert a["status"] == b["status"] == "finished"
+    s = place(h, "i1", item="inserter", x=3.5, y=-0.5, direction="north")
+    r = s["report"]
+    print("between chests:", r)
+    assert r["takes_from"]["unit_number"] == a["report"]["entity"]["unit_number"]
+    assert r["drops_into"]["unit_number"] == b["report"]["entity"]["unit_number"]
+    assert "warning" not in r
+    # south of chest B facing north: picks from B, drops onto the empty tile below
+    s = place(h, "i2", item="inserter", x=3.5, y=1.5, direction="north")
+    r = s["report"]
+    print("one end:", r)
+    assert r["takes_from"]["unit_number"] == b["report"]["entity"]["unit_number"]
+    assert r["drops_into"] == "nothing"
+    assert "drops onto the ground" in r["warning"] and "face it south" in r["warning"]

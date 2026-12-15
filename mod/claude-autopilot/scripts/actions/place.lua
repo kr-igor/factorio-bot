@@ -153,6 +153,40 @@ local function brief(e)
   return out
 end
 
+-- An inserter's two ends, read from the tiles it picks up from and drops onto (built things the
+-- player sees there; ghosts, inserters and the inserter itself left out): report.takes_from /
+-- drops_into = {name, unit_number} or "nothing". One end empty while the other has something:
+-- report.warning (it may be reversed: an inserter faces the side it picks up from).
+local OPPOSITE = {north = "south", south = "north", east = "west", west = "east"}
+local BELTS = {["transport-belt"] = true, ["underground-belt"] = true, splitter = true}
+
+local function end_at(e, pos)
+  local belt = nil
+  for _, x in ipairs(e.surface.find_entities_filtered{position = pos, force = e.force}) do
+    if x.valid and x ~= e and x.type ~= "entity-ghost" and x.type ~= "inserter" then
+      if not BELTS[x.type] then return {name = x.name, unit_number = x.unit_number} end
+      belt = belt or {name = x.name, unit_number = x.unit_number}
+    end
+  end
+  return belt or "nothing"
+end
+
+local function inserter_ends(e, report)
+  local ok = pcall(function()
+    report.takes_from = end_at(e, e.pickup_position)
+    report.drops_into = end_at(e, e.drop_position)
+  end)
+  if not ok then return end
+  local from_none, into_none = report.takes_from == "nothing", report.drops_into == "nothing"
+  if from_none ~= into_none then
+    local side = from_none and "takes from nothing" or "drops onto the ground"
+    report.warning = (report.warning and report.warning .. "; " or "") .. "this inserter " ..
+                     side .. ": to move items the other way, face it " ..
+                     tostring(OPPOSITE[direction_name(e.direction)] or "the other way") ..
+                     " (an inserter faces the side it picks up from)"
+  end
+end
+
 local function empty(t)
   return next(t) == nil
 end
@@ -376,6 +410,7 @@ local function build(ctx, player_ok)
                    tostring(report.entity.type) .. ", not the " .. ug_type .. " asked for")
   end
   if old_brief then report.replaced = old_brief end
+  if entity.type == "inserter" then inserter_ends(entity, report) end
   return {status = "finished"}
 end
 
