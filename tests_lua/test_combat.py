@@ -21,7 +21,9 @@ local orig = W.step
 W.step = function()
   orig()
   local ss = rawget(c, "shooting_state")
-  if ss and ss.state == defines.shooting.shooting_selected and c.valid then
+  -- the shoot key over the selected target, or the shoot-enemy key aimed at a position
+  if ss and (ss.state == defines.shooting.shooting_selected or
+             ss.state == defines.shooting.shooting_enemies) and c.valid then
     local slot = c.get_inventory(defines.inventory.character_ammo)[c.selected_gun_index or 1]
     if slot.valid_for_read then
       for _, e in ipairs(W.entities) do
@@ -243,6 +245,66 @@ def test_between_commands_it_answers_and_reports_an_event(cb):
     ev = [e for e in cb.invoke("ap_poll", {"game_events": True})["game_events"]
           if e["event"] == "defended"]
     assert ev and ev[0]["kills"] == 1 and ev[0]["ammo_used"] == 3
+
+
+def test_a_worm_out_of_range_that_hits_does_not_keep_the_gun_off_the_biters(cb):
+    # live run: a worm just out of range was the "nearest enemy" and the biters in range were
+    # never shot
+    arm(cb)
+    cb.act("w1", "walk_to", {"x": -40, "y": 0})                # away from the worm
+    cb.path_found([(-40, 0)])
+    worm = enemy(cb, "small-worm-turret", "turret", 19.6, 0, 100000)
+    biter = enemy(cb, "small-biter", "unit", 5, 3, 15)
+    cb.run_ticks(2)
+    hit(cb, worm)
+    cb.run_ticks(30)
+    assert not biter.valid and worm.health == 100000
+    s = cb.status("w1")
+    assert s["status"] == "running" or s["report"]["defended"]["kills"] == 1
+
+
+def test_units_in_range_come_before_a_worm_in_range(cb):
+    arm(cb)
+    cb.act("w1", "wait", {"ticks": 600})
+    worm = enemy(cb, "small-worm-turret", "turret", 5, 0, 100000)
+    biter = enemy(cb, "small-biter", "unit", 12, 0, 15)
+    cb.game.tick_paused = False
+    hit(cb, worm)
+    cb.run_ticks(30)
+    assert not biter.valid and worm.health < 100000          # the biter first, then the worm
+
+
+def test_a_biter_closing_in_is_shot_before_it_bites_between_commands(cb):
+    arm(cb)
+    cb.act("w1", "walk_to", {"x": 1, "y": 0})
+    cb.game.tick_paused = False
+    biter = enemy(cb, "small-biter", "unit", 12, 0, 15)
+    spawner = enemy(cb, "biter-spawner", "unit-spawner", 10, 5, 350)
+    cb.run_ticks(1)
+    # the shoot-enemy key, aimed at the biter: no selection needed (a player's cursor owns it)
+    ss = cb.character.shooting_state
+    assert ss.state == 1 and ss.position.x == 12
+    cb.run_ticks(39)                                         # no hit at all
+    assert not biter.valid and spawner.health == 350         # a spawner is never a defence target
+    assert cb.character.shooting_state.state == 0            # let go once it is dead
+    cb.run_ticks(400)
+    ev = [e for e in cb.invoke("ap_poll", {"game_events": True})["game_events"]
+          if e["event"] == "defended"]
+    assert ev and ev[0]["kills"] == 1
+
+
+def test_a_walk_body_blocked_by_biters_is_not_stuck_while_the_gun_fires(cb):
+    arm(cb)
+    cb.act("w1", "walk_to", {"x": 40, "y": 0})
+    cb.path_found([(40, 0)])
+    biter = enemy(cb, "small-biter", "unit", 3, 0, 300)      # tough: takes ~50 ticks
+    cb.freeze_character()
+    hit(cb, biter)
+    cb.run_ticks(65)
+    assert cb.status("w1")["status"] == "running" and not biter.valid
+    cb.world.frozen = False
+    cb.run_ticks(400)
+    assert cb.status("w1")["status"] == "finished"
 
 
 # ----------------------------------------------------------------------------- attack_base

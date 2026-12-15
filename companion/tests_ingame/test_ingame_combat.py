@@ -126,6 +126,79 @@ def test_a_walk_shoots_back_at_a_biter_that_attacks(h):
     assert "small-biter" not in left_over["entities"]
 
 
+# A live run (2026-12-15): a pistol with 10 magazines fired 9 rounds in a 1213-tick chase by small
+# biters and killed none; a walk ended stuck at the first bite and the biters chewed on the
+# character between commands. Three small biters against a pistol: the character lives and kills.
+
+def pistol(h, mags=10):
+    r = h.rcon("dev_slots", {"clear": True, "set": {"guns": ["pistol"],
+                                                    "ammo": [["firearm-magazine", mags]]}})
+    assert r["ok"] is True, r
+
+
+def three_biters(h, dx=12):
+    p = ok(h, "dev_state", {})["position"]
+    return enemy(h, "small-biter", *[(p["x"] + dx, p["y"] + d) for d in (-2, 0, 2)], attack=True)
+
+
+def survived_and_killed(h, x0, y0):
+    st = ok(h, "dev_combat_state", {})
+    biters = left(h, x0 - 80, y0 - 80, x0 + 250, y0 + 80).get("small-biter", 0)
+    return st["health"], biters
+
+
+def test_pistol_defence_between_commands_kills_three_biters(h):
+    x0, y0 = ground(h)
+    teleport(h, x0 + 5, y0 + 15)
+    pistol(h)
+    r = h.rcon("dev_take_over", {"objective": "defence test"})
+    assert h.rcon("ap_start", {"run_id": r["run_id"], "pause_while_thinking": False})["ok"]
+    take_events(h)
+    three_biters(h)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and survived_and_killed(h, x0, y0)[1] > 0:
+        time.sleep(0.25)
+    hp, biters = survived_and_killed(h, x0, y0)
+    time.sleep(6)                                               # the fight's window closes
+    ev = [e for e in take_events(h) if e["event"] == "defended"]
+    print("idle defence:", hp, biters, ev)
+    assert biters == 0 and hp > 0
+    assert sum(e["kills"] for e in ev) == 3
+
+
+def test_pistol_defence_while_walking_away_from_three_biters(h):
+    x0, y0 = ground(h)
+    teleport(h, x0 + 5, y0 + 15)
+    pistol(h)
+    start_run(h)
+    act(h, "w1", "walk_to", {"x": x0 + 150, "y": y0 + 15, "car": False})
+    time.sleep(0.3)
+    three_biters(h, dx=-10)                                     # behind it: they chase
+    s = wait_end(h, "w1", timeout_s=90)
+    hp, biters = survived_and_killed(h, x0, y0)
+    print("walk defence:", s["status"], s.get("reason"), s["report"], hp, biters)
+    assert s["status"] == "finished", s                         # not stuck, not dead
+    d = s["report"]["defended"]
+    assert d["kills"] == 3 and hp > 0 and biters == 0
+
+
+def test_pistol_defence_walking_past_a_worm_with_biters(h):
+    x0, y0 = ground(h)
+    teleport(h, x0 + 5, y0 + 15)
+    pistol(h, 20)
+    enemy(h, "small-worm-turret", (x0 + 60, y0 + 15 + 22))     # in its reach of the walk
+    start_run(h)
+    act(h, "w1", "walk_to", {"x": x0 + 130, "y": y0 + 15, "car": False,
+                             "through_enemies": True})
+    time.sleep(0.3)
+    three_biters(h, dx=-10)
+    s = wait_end(h, "w1", timeout_s=90)
+    hp, biters = survived_and_killed(h, x0, y0)
+    print("worm walk defence:", s["status"], s.get("reason"), s["report"], hp, biters)
+    assert s["status"] == "finished", s
+    assert s["report"]["defended"]["kills"] >= 3 and hp > 0 and biters == 0
+
+
 def test_attack_base_clears_a_small_base(h):
     x0, y0 = ground(h)
     teleport(h, x0 + 2, y0 + 15)

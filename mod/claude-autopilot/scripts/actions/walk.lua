@@ -9,7 +9,8 @@
 --
 -- Ends: finished within `tolerance` of the goal; blocked no_path (the pathfinder found none);
 -- blocked stuck (distance to the current waypoint not reduced by 0.1 tiles in 60 ticks: the
--- character walks into something with walking still set, item 2b); blocked goal_uncharted (the
+-- character walks into something with walking still set, item 2b; not while the self-defence
+-- fires, combat.fighting); blocked goal_uncharted (the
 -- goal lies in a chunk that is not generated or, while a player is connected, not charted by the
 -- force: no path is requested; the report's `detail` and `nearest_charted` name the last charted point toward
 -- the goal, probed every 32 tiles along the straight line, at most 200 probes).
@@ -48,6 +49,7 @@
 local geom = require("scripts.geom")
 local honesty = require("scripts.honesty")
 local danger = require("scripts.danger")
+local combat = require("scripts.combat")
 
 local walk = {interrupt_on = {"damaged"}}
 
@@ -512,7 +514,8 @@ function walk.tick(ctx)
 
   local target = target_of(slot, pos)
   local d = geom.distance(pos, target)
-  if slot.best == nil or d < slot.best - STUCK_PROGRESS then
+  if slot.best == nil or d < slot.best - STUCK_PROGRESS or combat.fighting() then
+    -- (biters in the way while the gun answers them: not stuck, the walk goes on once they die)
     slot.best, slot.best_tick = d, game.tick
   elseif game.tick - slot.best_tick >= STUCK_TICKS then
     return {status = "blocked", reason = "stuck"}

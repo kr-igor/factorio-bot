@@ -6,7 +6,8 @@
 --   `active`; with `attack` a unit is commanded to attack the test character. Returns
 --   {entities = [{unit_number, name, position}]}.
 -- dev_enemy_clear {}: destroys every enemy dev_enemy made (they are kept in storage: the generic
---   dev_remove finds only the player force's entities by unit number).
+--   dev_remove finds only the player force's entities by unit number), and the corpses enemies
+--   left on nauvis (they fill the ground later tests look for clear areas on).
 -- dev_health {health?}: the test character's health (default full); returns {health, max_health}.
 -- dev_enemies_left {x1, y1, x2, y2}: enemy entities by name in the area (the game's count).
 
@@ -44,7 +45,15 @@ return function(handlers, test_character)
       if e.valid then e.destroy() n = n + 1 end
     end
     storage.dev_enemies = {}
-    return {removed = n}
+    local corpses = 0
+    for _, e in pairs(game.surfaces["nauvis"].find_entities_filtered{type = "corpse"}) do
+      local name = e.name
+      if name:find("biter") or name:find("spitter") or name:find("worm") or name:find("spawner") then
+        e.destroy()
+        corpses = corpses + 1
+      end
+    end
+    return {removed = n, corpses = corpses}
   end
 
   handlers.dev_combat_state = function(args)

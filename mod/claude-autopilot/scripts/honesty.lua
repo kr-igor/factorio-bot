@@ -352,8 +352,11 @@
 --     enemy force's entities (units, worms, spawners) the character can see (within 40 tiles of
 --     it or in a charted chunk, honesty.sight) are aimed at; attack_base walks with walk.lua's
 --     steps (item 1: walking speed, the game's path) and writes nothing else. The self-defence is
---     the same two writes, only after an enemy hit the character, only at enemies within the
---     gun's range; it never walks. use_item calls `stack.use_capsule(character, position)` on a
+--     the shoot-enemy key (Space): `character.shooting_state = {state = shooting_enemies,
+--     position}` (the game aims at the enemy nearest the position; no selection) and
+--     `selected_gun_index`, only after an enemy hit the character or while a visible enemy unit
+--     is within the gun's range, only at enemies within the gun's range; it never walks.
+--     use_item calls `stack.use_capsule(character, position)` on a
 --     capsule stack of the main inventory (the capsule use of hands: raw fish heal the character,
 --     a grenade is thrown at a position within its range and cooldown; only items of type
 --     capsule); when the game leaves the item in the stack, one is `inventory.remove`d (the use
