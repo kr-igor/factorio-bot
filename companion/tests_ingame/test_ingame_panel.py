@@ -173,3 +173,46 @@ def test_model_dropdowns_from_ap_models_and_the_choice_in_the_poll(harness):
         assert h.rcon("ap_models", {"options": []})["ok"] is False
     finally:
         end_any_run(h)
+
+
+def test_pause_while_thinking_box_round_trip(harness, tmp_path):
+    """The "Pause while thinking" box: its default is the companion's setting (ap_models'
+    current.pause_while_thinking); the choice sent with Take over comes back in ap_poll's
+    `choice`, the companion's Settings.for_choice takes it for the run, and ap_start with it
+    runs the game on between commands; the box shows the run's choice, locked, while live."""
+    from autopilot.config import Settings
+    h = harness
+    end_any_run(h)
+    try:
+        teleport(h, 0, 0)
+        options = [{"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "player": "claude"}]
+        current = {"id": "claude-sonnet-5-5", "effort": "high", "pause_while_thinking": True}
+        assert h.rcon("ap_models", {"options": options, "current": current})["ok"] is True
+        box = h.rcon("dev_panel", {})["model"]["pause"]
+        assert box == {"state": True, "enabled": True}
+        r = h.rcon("dev_take_over", {"objective": "in-game pause choice test",
+                                     "pause_while_thinking": False})
+        poll = h.rcon("ap_poll", {})
+        assert poll["state"] == "requested"
+        assert poll["choice"] == {"pause_while_thinking": False}
+        # the companion's env default: on (its dirs in tmp_path; no RCON from these settings)
+        settings = Settings(runs_dir=tmp_path / "runs", claude_config_dir=tmp_path / "cc",
+                            pause_while_thinking=True)
+        rs, why = settings.for_choice(poll["choice"])
+        assert why is None and rs.pause_while_thinking is False
+        assert h.rcon("dev_panel", {})["model"]["pause"] == {"state": False, "enabled": False}
+        st = h.rcon("ap_start", {"run_id": r["run_id"],
+                                 "pause_while_thinking": rs.pause_while_thinking})
+        assert st["ok"] is True and st["pause_while_thinking"] is False and st["paused"] is False
+        assert h.rcon("dev_panel", {})["model"]["pause"] == {"state": False, "enabled": False}
+        assert h.rcon("ap_end", {"run_id": r["run_id"], "reason": "done"})["ok"] is True
+        # idle again: the companion's default (the server has no player to remember a pick)
+        assert h.rcon("dev_panel", {})["model"]["pause"] == {"state": True, "enabled": True}
+        r = h.rcon("dev_take_over", {"objective": "in-game pause choice test 2",
+                                     "pause_while_thinking": True})
+        assert h.rcon("ap_poll", {})["choice"] == {"pause_while_thinking": True}
+        st = h.rcon("ap_start", {"run_id": r["run_id"], "pause_while_thinking": True})
+        assert st["pause_while_thinking"] is True and st["paused"] is True
+        assert h.rcon("dev_panel", {})["model"]["pause"] == {"state": True, "enabled": False}
+    finally:
+        end_any_run(h)

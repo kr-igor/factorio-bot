@@ -142,6 +142,7 @@ script.on_event({defines.events.on_player_created, defines.events.on_player_join
 
 script.on_event(defines.events.on_gui_click, gui.on_click)
 script.on_event(defines.events.on_gui_selection_state_changed, gui.on_selection)
+script.on_event(defines.events.on_gui_checked_state_changed, gui.on_checked)
 
 -- The run's player pressing their own movement / build / mine / shoot keys takes back control.
 -- These inputs fire while the game is paused too, so this works while Claude is thinking.
@@ -1277,7 +1278,9 @@ end)
 -- Model and Effort drop-downs offer (the companion's list; at most panel.MAX_OPTIONS), what they
 -- show first, and a notice shown under them (a refused Take over). Display only; ap_poll's
 -- `models_set` tells the companion whether the game has a list. The window's choice comes back
--- in ap_poll's `choice` {model, effort} while a take-over is requested or a run is live.
+-- in ap_poll's `choice` {model, effort, executor_model, executor_effort, pause_while_thinking}
+-- while a take-over is requested or a run is live. current.pause_while_thinking (a boolean) is
+-- the companion's setting: the "Pause while thinking" box's default until the player picks.
 bridge.register("ap_models", function(args)
   local c, why = panel.set_choices(args.options, args.current, args.notice)
   if c == nil then bridge.fail("bad_args", why) end

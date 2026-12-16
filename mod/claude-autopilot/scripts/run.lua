@@ -63,7 +63,8 @@ function run.current()
   return data()
 end
 
--- `choice`: {model = id, effort} the window's drop-downs showed (nil: none; the companion's own
+-- `choice`: {model = id, effort, executor_model, executor_effort, pause_while_thinking} the
+-- window's drop-downs and "Pause while thinking" box showed (nil: none; the companion's own
 -- defaults apply); kept in the record for ap_poll.
 function run.request(player_index, objective, choice)
   local r = data()
@@ -72,6 +73,8 @@ function run.request(player_index, objective, choice)
   objective = objective:match("^%s*(.-)%s*$")
   if objective == "" then return false, "no_objective" end
   game.tick_paused = true  -- audit: 3
+  local pause = type(choice) == "table" and choice.pause_while_thinking
+  if type(pause) ~= "boolean" then pause = nil end
   storage.run = {
     state = "requested",
     run_id = string.format("run-%d-%d", game.tick, player_index),
@@ -80,7 +83,8 @@ function run.request(player_index, objective, choice)
     requested_tick = game.tick,
     choice = type(choice) == "table" and {
       model = choice.model, effort = choice.effort, executor_model = choice.executor_model,
-      executor_effort = choice.executor_effort} or nil,
+      executor_effort = choice.executor_effort,
+      pause_while_thinking = pause} or nil,
   }
   notify()
   return true, storage.run.run_id

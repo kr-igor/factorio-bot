@@ -225,4 +225,4 @@ def test_dev_panel_model_is_what_the_window_shows():
     c = p["captions"]
     assert c["status"] == "Thinking" and c["goal"] == "Goal: Smelt iron"
     assert c["progress"]["caption"] == "Iron plate 0.0 / 2 per s"
-    assert c["objective_line"] == "Objective: chop a tree" and c["version"] == 5
+    assert c["objective_line"] == "Objective: chop a tree" and c["version"] == 6

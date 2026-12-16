@@ -124,7 +124,8 @@ def require_mod(lua):
 
 # Event ids control.lua may subscribe to. Strings keep failures readable; a name missing here makes
 # control.lua index a nil id, which the fake script.on_event rejects.
-FAKE_EVENTS = ["on_tick", "on_gui_click", "on_gui_selection_state_changed", "on_player_created", "on_player_joined_game",
+FAKE_EVENTS = ["on_tick", "on_gui_click", "on_gui_selection_state_changed",
+               "on_gui_checked_state_changed", "on_player_created", "on_player_joined_game",
                "on_player_removed", "on_script_path_request_finished", "on_entity_damaged",
                "on_entity_died", "on_player_died", "on_research_finished", "on_built_entity",
                "script_raised_built", "on_chunk_charted", "on_biter_base_built",
@@ -176,7 +177,8 @@ function fake.gui_element(spec, parent)
                read_only = spec.read_only or false, direction = spec.direction,
                style = { name = spec.style }, children = {}, valid = true, parent = parent,
                tags = spec.tags or {}, sprite = spec.sprite, tooltip = spec.tooltip,
-               value = spec.value, items = spec.items, selected_index = spec.selected_index }
+               value = spec.value, items = spec.items, selected_index = spec.selected_index,
+               state = spec.state }
   el.add = function(s)
     assert(type(s) == "table" and s.type, "add needs a spec with a type")
     assert(s.name == nil or rawget(el, s.name) == nil, "duplicate child name " .. tostring(s.name))
@@ -332,6 +334,11 @@ class LuaMod:
         """The player picks item `index` (1-based) of a drop-down."""
         element.selected_index = index
         self.fire("on_gui_selection_state_changed", element=element, player_index=player_index)
+
+    def check(self, element, state: bool, player_index: int = 1) -> None:
+        """The player ticks (True) or clears (False) a checkbox."""
+        element.state = state
+        self.fire("on_gui_checked_state_changed", element=element, player_index=player_index)
 
     def player(self, index: int = 1):
         return self.game.players[index]

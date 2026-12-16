@@ -601,13 +601,14 @@ class Daemon:
             pass
 
     def _run_settings(self, run: Run) -> Settings:
-        """The settings this run plays with: the env defaults with the model, effort and player
-        the window chose at Take over (kept in setup.json, so a resume, a handoff and a continue
+        """The settings this run plays with: the env defaults with the model, effort, player and
+        pause while thinking the window chose at Take over (kept in setup.json, so a resume, a handoff and a continue
         play with the same); a run without them uses the defaults."""
         st = run.setup
         if "player" not in st:
             return self.settings
         return replace(self.settings, player=st["player"], effort=st.get("effort"),
+                       pause_while_thinking=run_pauses(run),
                        claude_model=st.get("claude_model", self.settings.claude_model),
                        player_model_id=st.get("player_model_id"),
                        executor_player=st.get("executor_player"),
@@ -636,7 +637,7 @@ class Daemon:
             log.error("ap_setup failed for run %s: %s; will retry", run_id, e)
             return
         setup = {k: v for k, v in setup.items() if k != "ok"}
-        pause = self.settings.pause_while_thinking
+        pause = rs.pause_while_thinking  # the window's choice, else the env default
         ex = rs.executor_settings()
         prompt = launcher.render_system_prompt(objective, pause_while_thinking=pause,
                                                split=ex is not None,

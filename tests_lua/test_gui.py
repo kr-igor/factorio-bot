@@ -50,7 +50,7 @@ def test_new_player_gets_the_window():
 
 def test_element_tree_and_styles(lua_mod):
     w = window(lua_mod)
-    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 5
+    assert w.type == "frame" and w.style.width == 560 and w.tags.autopilot_gui == 6
     assert names(w) == ["autopilot_header", "autopilot_body"]
     h = header(lua_mod)
     assert names(h) == ["autopilot_title", "autopilot_drag", "autopilot_status",
@@ -65,7 +65,8 @@ def test_element_tree_and_styles(lua_mod):
     assert names(b) == ["autopilot_goal", "autopilot_now", "autopilot_model", "autopilot_usage",
                         "autopilot_progress",
                         "autopilot_objective_row", "autopilot_objective",
-                        "autopilot_choice_row", "autopilot_exec_row", "autopilot_choice_notice",
+                        "autopilot_choice_row", "autopilot_exec_row", "autopilot_pause",
+                        "autopilot_choice_notice",
                         "autopilot_last",
                         "autopilot_note_row", "autopilot_note_box", "autopilot_note_buttons"]
     assert b.autopilot_goal.style.name == "bold_label" and b.autopilot_goal.style.single_line is False
@@ -339,7 +340,7 @@ def test_window_from_the_previous_version_is_rebuilt_where_it_was():
     m.fake.on_configuration_changed()
     assert old.valid is False
     w = window(m)
-    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 5
+    assert len(p.gui.screen.children) == 1 and w.tags.autopilot_gui == 6
     assert w.location.x == 40 and w.location.y == 300
     assert body(m).autopilot_objective.text == "build a mall"  # what the player typed is kept
     assert header(m).autopilot_status.caption == "Idle"
@@ -552,7 +553,8 @@ def test_choice_goes_with_take_over_and_shows_in_poll(lua_mod):
     poll = lua_mod.invoke("ap_poll", "{}")
     assert poll["state"] == "requested"
     assert poll["choice"] == {"model": "gpt-6.2-sol", "effort": "low",
-                              "executor_model": "same", "executor_effort": "same"}
+                              "executor_model": "same", "executor_effort": "same",
+                              "pause_while_thinking": False}
 
 
 def test_dropdowns_disabled_while_running_and_show_the_run_model(lua_mod):
@@ -621,6 +623,59 @@ def test_executor_choice_goes_with_take_over_and_locks_while_running(lua_mod):
     call(lua_mod, "ap_end", {"run_id": poll["run_id"], "reason": "done"})
     assert x.autopilot_exec_model_dd.enabled is True
     assert x.autopilot_exec_model_dd.selected_index == 4  # the pick is kept
+
+
+def pause_box(m, i=1):
+    return body(m, i).autopilot_pause
+
+
+def test_pause_box_is_off_until_the_companion_says_otherwise(lua_mod):
+    b = pause_box(lua_mod)
+    assert b.type == "checkbox" and b.caption == "Pause while thinking"
+    assert b.visible is True and b.enabled is True and b.state is False
+    assert "pauses" in b.tooltip and "game time" in b.tooltip
+    assert not any(w in b.caption + b.tooltip for w in ("Claude", "Codex", "Anthropic", "OpenAI"))
+    call(lua_mod, "ap_models", dict(MODELS, current=dict(MODELS["current"],
+                                                         pause_while_thinking=True)))
+    assert b.state is True  # the companion's setting is the default
+    call(lua_mod, "ap_models", MODELS)
+    assert b.state is False  # a companion that does not say: off
+
+
+def test_pause_choice_goes_with_take_over_without_models(lua_mod):
+    lua_mod.check(pause_box(lua_mod), True)
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    poll = lua_mod.invoke("ap_poll", "{}")
+    assert poll["state"] == "requested" and poll["choice"] == {"pause_while_thinking": True}
+
+
+def test_pause_choice_is_remembered_per_player_and_locks_while_running(lua_mod):
+    call(lua_mod, "ap_models", dict(MODELS, current=dict(MODELS["current"],
+                                                         pause_while_thinking=True)))
+    b = pause_box(lua_mod)
+    lua_mod.check(b, False)  # the player's pick beats the companion's default
+    call(lua_mod, "ap_models", dict(MODELS, current=dict(MODELS["current"],
+                                                         pause_while_thinking=True)))
+    assert b.state is False
+    body(lua_mod).autopilot_objective.text = "make iron"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    poll = lua_mod.invoke("ap_poll", "{}")
+    assert poll["choice"]["pause_while_thinking"] is False
+    assert b.enabled is False and b.state is False  # requested: the request's
+    assert call(lua_mod, "ap_start", {"run_id": poll["run_id"], "pause_while_thinking": False})["ok"]
+    assert b.enabled is False and b.state is False  # running: the run's
+    call(lua_mod, "ap_end", {"run_id": poll["run_id"], "reason": "done"})
+    assert b.enabled is True and b.state is False  # the pick is kept
+    # a run started paused shows ticked while live
+    lua_mod.check(b, True)
+    body(lua_mod).autopilot_objective.text = "make copper"
+    lua_mod.click(header(lua_mod).autopilot_action)
+    rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
+    call(lua_mod, "ap_start", {"run_id": rid, "pause_while_thinking": True})
+    assert b.state is True and b.enabled is False
+    call(lua_mod, "ap_end", {"run_id": rid, "reason": "done"})
+    assert b.state is True
 
 
 USAGE_RUN = ('{"in":700000,"cache_write":1900000,"cache_read":45000000,"out":610000,'

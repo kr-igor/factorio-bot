@@ -225,7 +225,8 @@ end
 ------------------------------------------------------------------------------ model choices
 
 -- What the window's Model / Effort drop-downs offer, sent by the companion (ap_models; the mod
--- keeps no list of its own): {options = {{id, label, player}}, current = {id, effort}, notice}.
+-- keeps no list of its own): {options = {{id, label, player}}, current = {id, effort, executor,
+-- executor_effort, pause_while_thinking}, notice}.
 -- Display and a request field only: the choice is stored with Take over and read by the companion.
 panel.EFFORTS = {"low", "medium", "high", "default"}
 panel.MAX_OPTIONS = 12
@@ -258,7 +259,8 @@ function panel.set_choices(options, current, notice)
                           effort = type(cur.effort) == "string" and cur.effort or nil,
                           executor = type(cur.executor) == "string" and cur.executor or nil,
                           executor_effort = type(cur.executor_effort) == "string"
-                                            and cur.executor_effort or nil},
+                                            and cur.executor_effort or nil,
+                          pause_while_thinking = cur.pause_while_thinking == true},
                notice = type(notice) == "string" and notice ~= "" and panel.shorten(notice, 200) or nil}
   return d.choices
 end

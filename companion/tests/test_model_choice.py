@@ -146,7 +146,8 @@ async def test_models_are_sent_until_the_game_has_them(daemon, fake_game, dsetti
     opts = fake_game.models["options"]
     assert [o["id"] for o in opts][:2] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
     assert fake_game.models["current"] == {"id": "claude-sonnet-5-5", "effort": "default",
-                                           "executor": "same", "executor_effort": "same"}
+                                           "executor": "same", "executor_effort": "same",
+                                           "pause_while_thinking": False}
     n = len(fake_game.models_calls)
     await daemon.step()
     assert len(fake_game.models_calls) == n  # the game has them: not sent again
@@ -172,3 +173,54 @@ def test_model_choices_env_and_the_configured_model_is_always_offered():
         ("claude", "claude-z", "claude-z"), ("claude", "a", "Alpha"), ("codex", "gpt-x", "Codex X")]
     with pytest.raises(ValueError):
         Settings.from_env({"AUTOPILOT_MODEL_CHOICES": "bogus:x", "FACTORIO_RCON_PASSWORD": "p"})
+
+
+def prompt_of(launch):
+    return Path(argv_of(launch, "--system-prompt-file")).read_text()
+
+
+def test_the_pause_setting_is_the_windows_default_and_a_choice_overrides_it(dsettings):
+    dsettings.pause_while_thinking = True
+    assert dsettings.current_choice()["pause_while_thinking"] is True
+    s, why = dsettings.for_choice({"pause_while_thinking": False})
+    assert why is None and s.pause_while_thinking is False
+    assert dsettings.pause_while_thinking is True  # for that run only
+    s, _ = dsettings.for_choice({"model": "claude-haiku-5-5"})  # left out: the setting
+    assert s.pause_while_thinking is True
+    s, why = dsettings.for_choice({"pause_while_thinking": "yes"})
+    assert s is None and "Pause while thinking" in why
+
+
+@pytest.mark.parametrize("env_default,chosen", [(False, True), (True, False)])
+async def test_the_windows_pause_choice_plays_the_run_and_holds_across_a_resume(
+        fake_game, fake_claude, dsettings, env_default, chosen):
+    dsettings.pause_while_thinking = env_default
+    fake_claude.set(session_id="sess-7", steps=[], exit_code=1, result="crashed")
+    first = Daemon(dsettings)
+    try:
+        fake_game.press_take_over(OBJ, choice={"pause_while_thinking": chosen})
+        await step_until(first, lambda: first.active and first.active.suspended)
+    finally:
+        await first.shutdown()
+    run = Run.open(dsettings.runs_dir, "run-1")
+    assert fake_game.pause_options == [chosen] and fake_game.pause_while_thinking is chosen
+    assert run.setup["pause_while_thinking"] is chosen
+    paced = launcher.PACING_PAUSED if chosen else launcher.PACING_RUNNING
+    assert paced in prompt_of(fake_claude.launches()[0])
+    fake_claude.set(session_id="x", steps=[], result=DONE)
+    second = Daemon(dsettings, resume="run-1")  # the env default says otherwise
+    try:
+        await step_until(second, lambda: fake_game.state == "idle")
+    finally:
+        await second.shutdown()
+    assert paced in prompt_of(fake_claude.launches()[-1])
+    assert second._run_settings(run).pause_while_thinking is chosen
+
+
+async def test_a_bad_pause_choice_is_refused_in_the_window(daemon, fake_game, fake_claude,
+                                                           dsettings):
+    fake_game.press_take_over(OBJ, choice={"pause_while_thinking": "sometimes"})
+    await step_until(daemon, lambda: fake_game.state == "idle")
+    assert not fake_claude.launches()
+    assert fake_game.last_ended["reason"] == "model_refused"
+    assert "Pause while thinking" in fake_game.models_calls[-1]["notice"]

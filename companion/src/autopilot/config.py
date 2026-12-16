@@ -34,7 +34,8 @@ Wiki (wiki.py): AUTOPILOT_WIKI_LOOKUPS (lookups per run for wiki_search and wiki
 default 30, 0 turns both tools off).
 Pacing: AUTOPILOT_PAUSE_WHILE_THINKING (1: the game pauses whenever no command runs; 0, the
 default: it keeps running between commands, the player's decision of 2026-12-09; sent to the mod
-with ap_start as the run option pause_while_thinking).
+with ap_start as the run option pause_while_thinking). The window's "Pause while thinking" box
+shows it as its default and overrides it for the run it starts (kept in setup.json).
 Objective check (judge.py): AUTOPILOT_OBJECTIVE_SUSTAIN_GAP_MIN (game minutes from the end of the
 first 10-minute window to the start of the second; default 20; 0: one window only).
 Rules and lessons (lessons.py, READ only): AUTOPILOT_LESSONS_FILE (default: lessons/LESSONS.md of the MAIN repo, found
@@ -438,17 +439,24 @@ class Settings:
         ex_effort = self.executor_effort if self.executor_effort in ("low", "medium", "high") \
             and self.executor_settings() else "same"
         return {"id": model, "effort": self.effort if self.effort in WINDOW_EFFORTS else "default",
-                "executor": ex_model, "executor_effort": ex_effort}
+                "executor": ex_model, "executor_effort": ex_effort,
+                "pause_while_thinking": bool(self.pause_while_thinking)}
 
     def for_choice(self, choice: dict | None) -> tuple[Settings | None, str | None]:
-        """(these settings with the window's choice {model, effort} applied for one run, None) or
-        (None, why it is refused). No choice: these settings."""
+        """(these settings with the window's choice {model, effort, executor_model,
+        executor_effort, pause_while_thinking} applied for one run, None) or (None, why it is
+        refused). No choice: these settings; a key left out keeps its setting."""
         if not choice:
             return self, None
         model, effort = choice.get("model"), choice.get("effort")
         if effort is not None and effort not in WINDOW_EFFORTS:
             return None, f"Unknown effort {str(effort)[:40]!r}."
         changes: dict = {}
+        pause = choice.get("pause_while_thinking")
+        if pause is not None:
+            if not isinstance(pause, bool):
+                return None, "Pause while thinking must be on or off."
+            changes["pause_while_thinking"] = pause
         if model is not None:
             matches = [c for c in self.choices() if c["id"] == model]
             if not matches:

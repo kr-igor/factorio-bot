@@ -40,6 +40,10 @@
 --         exec_model_dd   drop-down: "Same as planner", then the companion's models
 --         exec_effort_label  label "Effort"
 --         exec_effort_dd  drop-down: Same as planner, low, medium, high
+--       pause           checkbox "Pause while thinking" (always): enabled while idle only (the
+--                       choice goes with Take over; while a run is live it shows the run's).
+--                       Default: the player's last choice (prefs), else the companion's setting
+--                       (ap_models' current.pause_while_thinking), else off
 --       choice_notice   label (red): why a Take over was refused (an unknown model), idle only
 --       last            label "Last objective: ..." (idle, after a run)
 --       note_row        flow, horizontal (always)
@@ -67,7 +71,7 @@ local notes = require("scripts.notes")
 
 local gui = {}
 
-local VERSION = 5
+local VERSION = 6
 local WINDOW = "autopilot_window"
 local HEADER = "autopilot_header"
 local TITLE = "autopilot_title"
@@ -94,6 +98,7 @@ local EFFORT_DD = "autopilot_effort_dd"
 local EXEC_ROW = "autopilot_exec_row"
 local EXEC_MODEL_DD = "autopilot_exec_model_dd"
 local EXEC_EFFORT_DD = "autopilot_exec_effort_dd"
+local PAUSE = "autopilot_pause"
 local CHOICE_NOTICE = "autopilot_choice_notice"
 local NOTE_ROW = "autopilot_note_row"
 local NOTE_LABEL = "autopilot_note_label"
@@ -130,7 +135,8 @@ function gui.set_spm_reader(fn) read_spm = fn end
 ------------------------------------------------------------------------------ per-player state
 
 -- storage.gui[player_index] = {minimised = bool, objective_open = bool, note_open = bool,
--- model_id?, effort?}: the player's own view and drop-down choices (mod storage only).
+-- model_id?, effort?, executor_id?, executor_effort?, pause_while_thinking?}: the player's own
+-- view, drop-down and checkbox choices (mod storage only).
 local function prefs(index)
   local all = storage.gui
   if all == nil then
@@ -209,6 +215,7 @@ function gui.model(p, player_index)
   end
   m.usage = panel.usage_line(not idle)
   m.choice = gui.choice_model(p, r, idle)
+  m.pause = gui.pause_model(p, r, idle)
   m.progress = gui.progress()
   if idle then
     m.objective = {editable = true}
@@ -272,6 +279,27 @@ function gui.choice_model(p, r, idle)
           executor_models = exec_labels, executor_efforts = panel.EXECUTOR_EFFORT_LABELS,
           executor_model_index = xi, executor_effort_index = xei,
           enabled = idle, notice = idle and c.notice or nil}
+end
+
+gui.PAUSE_TOOLTIP = "The game pauses while the player decides its next move; thinking costs "
+                    .. "no game time. Off: the game runs on meanwhile and your character stands "
+                    .. "still."
+
+-- The "Pause while thinking" box: {state, enabled}. Idle: the player's last choice, else the
+-- companion's setting (ap_models), else off; live: the run's (as started, else as requested).
+function gui.pause_model(p, r, idle)
+  local c = panel.choices()
+  local default = c ~= nil and c.current.pause_while_thinking == true
+  local state
+  if idle then
+    state = p.pause_while_thinking
+  elseif r.pause_while_thinking ~= nil then
+    state = r.pause_while_thinking
+  elseif r.choice then
+    state = r.choice.pause_while_thinking
+  end
+  if state == nil then state = default end
+  return {state = state == true, enabled = idle}
 end
 
 ------------------------------------------------------------------------------ building
@@ -364,6 +392,8 @@ local function build_window(player, location, typed)
   xrow.add{type = "drop-down", name = EXEC_EFFORT_DD, items = {}, selected_index = 0,
            tooltip = "The executor's reasoning effort (same: the planner's)"}
   xrow.visible = false
+  body.add{type = "checkbox", name = PAUSE, caption = "Pause while thinking", state = false,
+           tooltip = gui.PAUSE_TOOLTIP}
   local cn = body.add{type = "label", name = CHOICE_NOTICE, caption = ""}
   cn.style.font_color = {r = 1, g = 0.4, b = 0.3}
   cn.style.maximal_width = TEXT_WIDTH
@@ -506,6 +536,9 @@ local function refresh_window(player, w)
     end
   end
   set(body[EXEC_ROW], "visible", ch ~= nil)
+  local pause = body[PAUSE]
+  set(pause, "state", m.pause.state)
+  set(pause, "enabled", m.pause.enabled)  -- audit: R
   local cn = body[CHOICE_NOTICE]
   set(cn, "visible", ch ~= nil and ch.notice ~= nil)
   set(cn, "caption", ch and ch.notice or "")
@@ -552,6 +585,7 @@ function gui.captions(player)
                   enabled = crow[MODEL_DD].enabled and crow[EFFORT_DD].enabled,
                   notice = body[CHOICE_NOTICE].visible and body[CHOICE_NOTICE].caption or nil}
   end
+  out.pause = {state = body[PAUSE].state, enabled = body[PAUSE].enabled}
   out.note_state = body[NOTE_ROW][NOTE_STATE].visible and body[NOTE_ROW][NOTE_STATE].caption or nil
   out.note_expanded = body[NOTE_BOX].visible
   if body[OBJECTIVE_ROW].visible then
@@ -622,7 +656,7 @@ local function action(player)
   local body = body_of(player)
   local state = run.state()
   if state == "idle" then
-    local choice
+    local choice = {}
     local c = panel.choices()
     if c then
       local row = body[CHOICE_ROW]
@@ -634,6 +668,7 @@ local function action(player)
                 executor_effort = panel.EXECUTOR_EFFORTS[xrow[EXEC_EFFORT_DD].selected_index] or "same"}
       panel.clear_notice()
     end
+    choice.pause_while_thinking = body[PAUSE].state == true
     local ok, why = run.request(player.index, body[OBJECTIVE].text, choice)
     if not ok and why == "no_objective" then
       player.print("Autopilot: type an objective first.")
@@ -667,6 +702,15 @@ function gui.on_selection(event)
   elseif el.name == EXEC_EFFORT_DD then
     p.executor_effort = panel.EXECUTOR_EFFORTS[el.selected_index] or p.executor_effort
   end
+  return true
+end
+
+-- on_gui_checked_state_changed: the player's "Pause while thinking" pick is kept per player (the
+-- next Take over's default); returns true when it was ours.
+function gui.on_checked(event)
+  local el = event.element
+  if not (el and el.valid) or el.name ~= PAUSE then return false end
+  prefs(event.player_index).pause_while_thinking = el.state == true
   return true
 end
 

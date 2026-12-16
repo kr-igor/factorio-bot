@@ -146,14 +146,17 @@ local function autopilot_interface()
   return remote.interfaces[AUTOPILOT] ~= nil
 end
 
--- {objective, player_index?, model?, effort?}: model / effort as the window's drop-downs would
--- send them with Take over (both left out: no choice).
+-- {objective, player_index?, model?, effort?, pause_while_thinking?}: model / effort as the
+-- window's drop-downs, pause_while_thinking as its checkbox would send them with Take over (all
+-- left out: no choice).
 handlers.dev_take_over = function(args)
   if not autopilot_interface() then return {ok = false, error = "no_autopilot"} end
   -- The test character stands in for the run's character (there is no player on the server).
   local res = remote.call(AUTOPILOT, "take_over", tonumber(args.player_index) or 0, args.objective,
                           test_character(),
-                          (args.model or args.effort) and {model = args.model, effort = args.effort} or nil)
+                          (args.model or args.effort or args.pause_while_thinking ~= nil)
+                            and {model = args.model, effort = args.effort,
+                                 pause_while_thinking = args.pause_while_thinking} or nil)
   if not res.ok then return {ok = false, error = res.error} end
   return {run_id = res.run_id}
 end
