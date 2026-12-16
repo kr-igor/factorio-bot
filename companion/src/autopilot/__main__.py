@@ -27,7 +27,7 @@ async def _main(resume: str | None, raise_caps: dict | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m autopilot",
-                                     description="claude-autopilot companion")
+                                     description="Factorio Autopilot companion")
     sub = parser.add_subparsers(dest="command")
     p_resume = sub.add_parser("resume", help="resume a suspended run, then keep running")
     p_resume.add_argument("run", help="run directory name or the mod's run id")

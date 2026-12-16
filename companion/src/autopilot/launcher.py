@@ -1,7 +1,7 @@
 """Building and running the isolated headless Claude Code (`claude -p`).
 
 The argv and environment follow the "Launcher command" block in
-docs/superpowers/specs/2026-12-08-assumption-check-results.md: own config dir, strict MCP config
+docs/archive/superpowers/specs/2026-12-08-assumption-check-results.md: own config dir, strict MCP config
 with only the companion's `factorio` server, every built-in tool off, the game tools
 pre-approved, no slash commands, no setting sources, our own system prompt file, and
 ANTHROPIC_API_KEY removed so the session runs on the player's plan login. Never `--bare` (it
@@ -550,7 +550,7 @@ class ClaudeProcess:
         finally:
             if stderr_path:
                 stderr.close()
-        log.info("Claude Code started (pid %d)", proc.pid)
+        log.info("player started (pid %d)", proc.pid)
         return cls(proc, transcript_path, on_event)
 
     @property
@@ -574,7 +574,7 @@ class ClaudeProcess:
                 try:
                     line = await self.proc.stdout.readline()
                 except ValueError:  # a line beyond STREAM_LIMIT: keep what we can
-                    log.warning("Claude Code output line too long; truncated in the transcript")
+                    log.warning("player output line too long; truncated in the transcript")
                     line = b'{"type":"companion_note","note":"line too long, dropped"}\n'
                 if not line:
                     break
@@ -631,7 +631,7 @@ class ClaudeProcess:
             try:
                 await asyncio.wait_for(asyncio.shield(self.proc.wait()), grace_s)
             except asyncio.TimeoutError:
-                log.warning("Claude Code ignored SIGTERM for %.1fs; killing it", grace_s)
+                log.warning("player ignored SIGTERM for %.1fs; killing it", grace_s)
                 self._signal(signal.SIGKILL)
         return await self.wait()
 

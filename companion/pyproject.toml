@@ -1,7 +1,8 @@
 [project]
-name = "claude-autopilot"
+name = "factorio-autopilot"
 version = "0.1.0"
-description = "Companion for the claude-autopilot Factorio mod: RCON bridge, MCP game tools, run lifecycle"
+description = "Factorio Autopilot companion: lets a language model play your Factorio character (RCON bridge, MCP game tools, run lifecycle)"
+license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.3,<2.4",  # tools.py overrides MCPServer.call_tool; recheck on upgrade

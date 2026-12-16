@@ -569,7 +569,7 @@ class Daemon:
                                   choice if isinstance(choice, dict) else None)
         elif state in (protocol.RUNNING, protocol.TAKE_BACK) and run_id:
             reason = "take_back" if state == protocol.TAKE_BACK else "orphaned"
-            log.warning("ending run %s that no Claude of ours is playing (%s)", run_id, reason)
+            log.warning("ending run %s that no player of ours is playing (%s)", run_id, reason)
             await self._send_end(run_id, reason)
 
     # -------------------------------------------------------------- startup
@@ -600,7 +600,7 @@ class Daemon:
                 f"{run_id!r}, not the suspended run {run.run_id!r} (the run is resumable only "
                 "while the game still has it)")
         session = point["session_id"]
-        log.info("resuming run %s (Claude session %s, after %s)", run.dir_name, session,
+        log.info("resuming run %s (session %s, after %s)", run.dir_name, session,
                  point["reason"])
         active = ActiveRun(run)
         self.active = active
@@ -723,7 +723,7 @@ class Daemon:
         cwd = work_dir(s, run)
         cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
         if any(cwd.iterdir()):
-            log.warning("Claude's working dir %s is not empty", cwd)
+            log.warning("the player's working dir %s is not empty", cwd)
         found = launcher.instruction_files(cwd, s.claude_config_dir)
         if found:
             problems = [f"instruction files Claude Code could read: {', '.join(found)}"]
@@ -820,12 +820,12 @@ class Daemon:
                 stderr_path=run.dir / STDERR_FILE,
                 on_event=lambda event: self._on_claude_event(a, event))
         except Exception as e:  # noqa: BLE001 - Claude can't be started: end the run cleanly
-            log.error("run %s: could not start Claude Code: %s", run.dir_name, e)
+            log.error("run %s: could not start the player: %s", run.dir_name, e)
             run.timeline.record("error", where="launch", message=f"{type(e).__name__}: {e}")
             await self._end_run(a, "launch_failed")
             return
         a.session_id = resume_session
-        log.info("run %s: Claude Code playing; run dir %s", run.dir_name, run.dir)
+        log.info("run %s: %s playing; run dir %s", run.dir_name, s.player_model()[0] or s.player, run.dir)
 
     async def _oriented(self, a: ActiveRun, server: Any, text: str) -> str:
         """A handoff or resume prompt with the state the session would read first (notebook,
@@ -969,10 +969,10 @@ class Daemon:
             problems = launcher.isolation_problems(event)
             a.run.timeline.record("isolation", ok=not problems, stage="init", problems=problems)
             if problems:
-                log.error("run %s: Claude Code's session is not isolated; refusing the run: %s",
+                log.error("run %s: the player's session is not isolated; refusing the run: %s",
                           a.run.dir_name, "; ".join(problems))
             if not any(str(t).startswith("mcp__factorio__") for t in tools):
-                log.warning("Claude Code lists no factorio tools (MCP server status: %s)",
+                log.warning("the player lists no factorio tools (MCP server status: %s)",
                             [(x.get("name"), x.get("status")) for x in servers
                              if isinstance(x, dict)])
             a.isolation = problems
@@ -981,7 +981,7 @@ class Daemon:
             fields = {k: v for k, v in event.items()
                       if k not in ("type", "message", "content", "summary", "uuid")}
             a.run.timeline.record("compaction", **fields)
-            log.info("run %s: Claude Code compacted its history", a.run.dir_name)
+            log.info("run %s: the player compacted its history", a.run.dir_name)
             if a.server is not None:
                 a.server.forget_seen()  # blocks sent as unchanged are gone from its context
         elif etype == "assistant":
@@ -1070,7 +1070,7 @@ class Daemon:
             await self._handoff(a, info, "hard")
             return
         if info.code == 0:
-            log.info("run %s: Claude Code finished", a.run.dir_name)
+            log.info("run %s: the player finished", a.run.dir_name)
             target = judge.parse_objective(a.run.objective)
             if target is not None and launcher.verdict(info.last_result)["objective_complete"]:
                 self._start_check(a, target, info)
@@ -1107,7 +1107,7 @@ class Daemon:
                               exit_code=info.code, last_result=info.last_result,
                               checkpoint=cp, **self._usage(a))
         await self._send_usage(a)
-        log.warning("run %s: Claude Code exited with code %d; the run is suspended and stays "
+        log.warning("run %s: the player exited with code %d; the run is suspended and stays "
                     "in the game. To resume: stop this companion (Ctrl-C), then run "
                     "`python -m autopilot resume %s`. Take back in the game ends the run.",
                     a.run.dir_name, info.code, a.run.dir_name)
@@ -1130,7 +1130,7 @@ class Daemon:
         a.give_up_reviews += 1
         a.run.timeline.record("give_up_review", n=a.give_up_reviews, reason=reason[:500],
                               session_id=session)
-        log.info("run %s: Claude gave up (%.80s); review %d of %d", a.run.dir_name, reason,
+        log.info("run %s: the model gave up (%.80s); review %d of %d", a.run.dir_name, reason,
                  a.give_up_reviews, self.settings.give_up_reviews)
         review = launcher.give_up_review_text(a.run.objective, reason, a.run.last_decision())
         await self._stop_http(a)
@@ -1151,7 +1151,7 @@ class Daemon:
         a.continues += 1
         a.run.timeline.record("continue", n=a.continues, session_id=session,
                               last_result=(info.last_result or "")[:500])
-        log.info("run %s: Claude stopped without a verdict; continue %d of %d", a.run.dir_name,
+        log.info("run %s: the model stopped without a verdict; continue %d of %d", a.run.dir_name,
                  a.continues, self.settings.continues)
         await self._stop_http(a)
         a.isolation, a.init_seen = None, asyncio.Event()
@@ -1175,7 +1175,7 @@ class Daemon:
         a.run.timeline.record("objective_check", stage="start", target=target.as_dict(),
                               window_s=judge.WINDOW_S, sustain_gap_s=gap_s,
                               tick=self.game.last_tick)
-        log.info("run %s: Claude says the objective is complete; checking %s at %g/s over %g "
+        log.info("run %s: the model says the objective is complete; checking %s at %g/s over %g "
                  "game seconds%s", a.run.dir_name, target.item, target.per_s, judge.WINDOW_S,
                  f", again {gap_s:g} game seconds later" if gap_s else "")
 
