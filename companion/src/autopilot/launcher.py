@@ -1,7 +1,7 @@
 """Building and running the isolated headless Claude Code (`claude -p`).
 
 The argv and environment follow the "Launcher command" block in
-docs/archive/superpowers/specs/2026-12-08-assumption-check-results.md: own config dir, strict MCP config
+2026-12-08-assumption-check-results.md (docs/archive, git history): own config dir, strict MCP config
 with only the companion's `factorio` server, every built-in tool off, the game tools
 pre-approved, no slash commands, no setting sources, our own system prompt file, and
 ANTHROPIC_API_KEY removed so the session runs on the player's plan login. Never `--bare` (it

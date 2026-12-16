@@ -1,6 +1,6 @@
 """The honesty suite against the real game (2.1.25), server-only: every test tries to cheat and must
 fail. The Lua-unit twin is tests_lua/test_honesty_suite.py (same cheats, plus the static audit
-check); what only a player's client can show is on docs/archive/checklists/hand-play.md ("Honesty suite -
+check); what only a player's client can show is on hand-play.md (docs/archive, git history) ("Honesty suite -
 player-client subset").
 
 The world is summed before and after each attempt with autopilot-devtools' dev_totals (every item
@@ -591,7 +591,7 @@ def test_ap_save_with_a_name_without_the_prefix(h, name):
 # ====================================================================== RCON only, devtools
 
 def test_every_ap_command_is_registered_rcon_only(h):
-    """Typing them in chat needs a player (none on the server: docs/archive/checklists/hand-play.md runs
+    """Typing them in chat needs a player (none on the server: hand-play.md (docs/archive, git history) runs
     that on the player's client; tests_lua covers the handler). Here: the game's own command list
     holds exactly the mod's ap_* commands, each registered by the rcon_only wrapper."""
     cmds = h.rcon("dev_commands", {})["commands"]

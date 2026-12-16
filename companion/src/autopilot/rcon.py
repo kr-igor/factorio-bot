@@ -1,12 +1,12 @@
 """Async Source RCON client with lazy reconnect and backoff.
 
 Packet: int32 size, int32 id, int32 type, body, two NULs (little endian); auth type 3, exec type 2,
-response type 0. Same framing as docs/archive/spike/probe.py.
+response type 0. Same framing as probe.py (docs/archive, git history).
 
 End of a reply: Factorio (checked on 2.1.25) does not echo the empty type-0 end-marker packet that
 the usual Source RCON trick relies on, so none is sent. Factorio answers every exec with exactly
 one response packet holding all the command printed (an empty one when it printed nothing; a 3 MB
-reply came as one packet: docs/archive/superpowers/specs/2026-12-09-perf-results.md). So by default
+reply came as one packet: 2026-12-09-perf-results.md (docs/archive, git history)). So by default
 (`quiet_s` 0) the reply is complete with the first packet carrying the command's id: a call costs
 one round trip. With `quiet_s` > 0 the reply instead ends once no further packet arrives within
 `quiet_s` after it (the earlier behaviour, for a server that splits replies; it costs `quiet_s` on
@@ -191,7 +191,7 @@ class RconClient:
         overall timeout applies); with `quiet_s` 0 it is the whole reply (Factorio sends one
         packet per command), else the reply ends when no packet starts within `quiet_s`.
         Factorio does not echo an empty end-marker packet (finding 0 in
-        docs/archive/superpowers/specs/2026-12-08-assumption-check-results.md). Packets with other ids
+        2026-12-08-assumption-check-results.md (docs/archive, git history)). Packets with other ids
         (late packets of an earlier exchange) are skipped.
         """
         parts: list[bytes] = []

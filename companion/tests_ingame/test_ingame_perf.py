@@ -1,5 +1,5 @@
 """The perf benchmark (ingame/perf_bench.py) on the test server, with time budgets
-(docs/archive/superpowers/specs/2026-12-09-perf-results.md). Slow (about a minute) and opt-in: runs only
+(2026-12-09-perf-results.md (docs/archive, git history)). Slow (about a minute) and opt-in: runs only
 with AUTOPILOT_INGAME_PERF=1 as well as AUTOPILOT_INGAME=1.
 
     cd companion && AUTOPILOT_INGAME=1 AUTOPILOT_INGAME_PERF=1 uv run pytest -q \

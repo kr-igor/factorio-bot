@@ -16,7 +16,6 @@ that the code doesn't make obvious.
 | `ingame/` | The harness, end-to-end scenarios (`e2e.py`, `scenarios.py`), perf bench, map seed notes. See `ingame/README.md`. |
 | `lessons/LESSONS.md` | Rules and lessons sent to the model at the start of every game. Edited in git only; nothing in a game writes to it. |
 | `scripts/setup-mac.sh` | One-time RCON and sign-in setup for macOS players. |
-| `docs/archive/` | Historical design notes, plans and results. Not kept up to date. |
 
 ## Tests
 

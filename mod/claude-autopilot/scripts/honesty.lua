@@ -49,7 +49,7 @@
 --     the same fast_replaceable_group is at the spot>, character = c}` (with `character` the replaced entity's item goes back to the
 --     character, as for a player); only when it returned an entity, `take_items(item, 1)`; then
 --     `pick_up_ground_items` (below). Known differences from a player's build
---     (docs/archive/superpowers/specs/2026-12-08-placement-results.md): `script_raised_built` fires
+--     (2026-12-08-placement-results.md (docs/archive, git history)): `script_raised_built` fires
 --     instead of `on_pre_build` + `on_built_entity` (mods listening only to on_built_entity don't
 --     see it); no `last_user`; no undo-queue entry; no build sound. create_entity itself checks
 --     nothing (collision, reach, inventory): can_place is the whole check.

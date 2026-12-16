@@ -4,7 +4,7 @@ power, fuel, pollution), and what a research goal costs. Pure: GameData in, a sm
 It answers "how many and how much", never "where": no positions, no layouts.
 
 Numbers come from GameData, except what prototypes don't tell, which comes from the green-science
-plan's in-world measurements (docs/archive/superpowers/plans/2026-12-08-green-science.md, "Measured",
+plan's in-world measurements (2026-12-08-green-science.md (docs/archive, git history), "Measured",
 Task 1; test server, 2.1.25 + Space Age), in the tables below.
 """
 from __future__ import annotations

@@ -253,8 +253,8 @@ function events.attack_counts()
 end
 
 -- One pole per electric network of the force. Looking them up reads every pole of the surface
--- (tens of milliseconds in one tick at 200k buildings: docs/archive/superpowers/specs/
--- 2026-12-09-perf-results.md), so it is done again only when a kept pole is gone, a pole was
+-- (tens of milliseconds in one tick at 200k buildings: the perf results note,
+-- docs/archive in git history), so it is done again only when a kept pole is gone, a pole was
 -- built or died since (at most every POLE_REFRESH_TICKS), or POLE_FULL_REFRESH_TICKS passed.
 local function network_poles(character)
   local d = data()

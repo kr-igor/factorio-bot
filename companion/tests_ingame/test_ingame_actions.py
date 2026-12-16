@@ -4,7 +4,7 @@ dev_take_over hands to the mod's test interface. autopilot-devtools moves that c
 tests (dev_teleport) and places obstacles (dev_place); the real mod never does either.
 
 What needs a real player attached (the mod's states winning over the player's own input, a real
-W key mid-walk, mining among overlapping trees) is on docs/archive/checklists/plumbing.md.
+W key mid-walk, mining among overlapping trees) is on plumbing.md (docs/archive, git history).
 """
 import math
 import time
