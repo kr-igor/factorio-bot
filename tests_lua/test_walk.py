@@ -343,15 +343,17 @@ def test_a_goal_inside_a_building_is_moved_to_free_ground_beside_it(rt):
     assert "goal_adjusted" in [e["event"] for e in s["events"]]
 
 
-def test_a_goal_with_free_ground_within_the_tolerance_is_left_to_the_pathfinder(rt):
+def test_a_goal_inside_a_building_moves_even_with_free_ground_within_the_tolerance(rt):
+    # live 2026-12-16: an assembler with free ground 0.49 tiles away was still no_path: the
+    # pathfinder needs a goal point it can stand on
     _furnace_at(rt, 10, 0)
     walk(rt, 10, 0, tolerance=3)
     (req,) = rt.path_requests()
-    assert req.params.goal.x == 10 and req.params.goal.y == 0
+    assert (req.params.goal.x, req.params.goal.y) != (10, 0)
     rt.path_found([(8, 0)])
     rt.run_ticks(200)
     s = rt.status("c1")
-    assert s["status"] == "finished" and "goal_adjusted" not in s["report"]
+    assert s["status"] == "finished" and s["report"]["goal_adjusted"]["from"] == {"x": 10, "y": 0}
 
 
 def test_a_free_goal_is_not_adjusted(rt):
