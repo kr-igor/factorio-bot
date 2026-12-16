@@ -3793,6 +3793,9 @@ class FactorioServer(MCPServer):
                 out[k] = v[:200]
             elif isinstance(v, (int, float, bool)) and k not in ("tick",):
                 out[k] = v
+        built = rep.get("entity")
+        if isinstance(built, dict) and isinstance(built.get("unit_number"), int):
+            units = [built["unit_number"]]  # what the step built, not its neighbours (inserter ends)
         if len(units) == 1:
             out["unit_number"] = units[0]
         elif units:

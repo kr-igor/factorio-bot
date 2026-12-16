@@ -2104,3 +2104,13 @@ async def test_data_gives_the_facts_of_one_topic(tools, fake_game):
     assert r["status"] == "ok" and "offshore pump" in r["facts"]
     r = await tools.call("data", {"facts": "rockets"})
     assert r["reason"] == "bad_args" and "materials" in r["detail"]
+
+
+def test_a_batch_step_s_unit_number_is_what_it_built_not_an_inserter_s_ends():
+    from autopilot.tools import FactorioServer as S
+    r = {"status": "finished", "report": {
+        "entity": {"name": "inserter", "unit_number": 9},
+        "takes_from": {"name": "wooden-chest", "unit_number": 7},
+        "drops_into": {"name": "wooden-chest", "unit_number": 8}}}
+    b = S._brief("place", r)
+    assert b["unit_number"] == 9 and b["takes_from"]["unit_number"] == 7
