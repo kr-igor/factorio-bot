@@ -343,6 +343,14 @@ class Settings:
     delegate_continue_s: float = 300.0  # continue_command's wait for a running sub-session
     delegate_grace_s: float = 20.0
     delegate_min_calls: int = 25  # a planner's lower max_calls is raised to this
+    # Warm sub-sessions (delegate.py): the next session of a slot (an area, `supply/<module>`,
+    # "executor", "look") resumes the slot's last session when it ended normally less than
+    # warm_s ago (under the sub-sessions' 5-minute prompt cache, daemon.SUB_SESSION_CACHE_TTL)
+    # with a context under warm_max_context tokens, at most warm_max_reuses times in a row.
+    # warm_s 0: every session starts fresh.
+    warm_s: float = 270.0
+    warm_max_context: int = 40_000
+    warm_max_reuses: int = 8
     # Area specialists (areas.py): the areas on (none: no `specialist`, no alerts); their model
     # (None: the executor's, else the planner's).
     specialists: tuple = ()
@@ -550,6 +558,9 @@ class Settings:
             "delegate_continue_s": _non_negative(env, "AUTOPILOT_DELEGATE_CONTINUE_S", 300.0),
             "delegate_grace_s": _non_negative(env, "AUTOPILOT_DELEGATE_GRACE_S", 20.0),
             "delegate_min_calls": int(_non_negative(env, "AUTOPILOT_DELEGATE_MIN_CALLS", 25)),
+            "warm_s": _non_negative(env, "AUTOPILOT_WARM_S", 270.0),
+            "warm_max_context": int(_non_negative(env, "AUTOPILOT_WARM_MAX_CONTEXT", 40_000)),
+            "warm_max_reuses": int(_non_negative(env, "AUTOPILOT_WARM_MAX_REUSES", 8)),
             "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
             if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
         }

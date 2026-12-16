@@ -72,6 +72,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import json
 import logging
 import socket
@@ -119,6 +120,26 @@ CAP_FLAGS = {"max_wall_s": "--max-wall-s", "max_tool_calls": "--max-tool-calls",
 
 
 SUB_SESSION_CACHE_TTL = "5m"  # executor and specialists (Claude Code: CLAUDE_CODE_PROMPT_CACHE_TTL)
+
+def _sub_prompt(run: Run, d: delegate.Delegation) -> str:
+    """A sub-session's system prompt: the specialist's of its area, the look's or the
+    executor's."""
+    return (launcher.render_specialist_prompt(d.area, run_pauses(run)) if d.area
+            else launcher.render_look_prompt(run_pauses(run)) if d.look
+            else launcher.render_executor_prompt(run_pauses(run)))
+
+
+def _sub_plays(run: Run, es: Settings, d: delegate.Delegation) -> tuple:
+    """(model, player kind, fingerprint) of the sub-session d's starter would start: a kept
+    session is resumed only with the same three (delegate.Delegation._warm_pick). The
+    fingerprint covers what makes its cached prefix: the system prompt, the role's tools, tool
+    search, effort and endpoint."""
+    model, kind = es.player_model()
+    role = f"specialist:{d.area}" if d.area else "look" if d.look else "executor"
+    key = json.dumps([_sub_prompt(run, d), role, es.sub_tool_search, es.effort,
+                      es.model_base_url])
+    return model, kind, hashlib.sha256(key.encode("utf-8")).hexdigest()
+
 
 def _places_in_play(run) -> frozenset[str]:
     """Planets and platforms the objective or the notebook names (lessons.PLACES)."""
@@ -719,18 +740,27 @@ class Daemon:
         a.reset_context()
         tools_game = GameClient(self.rcon, poll_interval_s=s.poll_interval_s,
                                 give_up_s=s.unreachable_give_up_s, observation_events=True)
+        warm: dict = {}
         if a.delegation is not None:  # a new planner session: no executor outlives its caller
             await a.delegation.abort("stopped")
+            warm = a.delegation.warm  # the sessions that ended normally stay warm
         a.delegation = None
         if exec_settings is not None or s.specialists:
+
+            def sub_settings(d: delegate.Delegation) -> Settings:
+                return s.specialist_settings(d.area) if d.area or d.look else exec_settings
+
             a.delegation = delegate.Delegation(
                 timeline=run.timeline, game=tools_game, yield_s=s.delegate_yield_s,
                 continue_s=s.delegate_continue_s,
                 grace_s=s.delegate_grace_s, min_calls=s.delegate_min_calls,
                 executor=exec_settings is not None,
+                warm_s=s.warm_s, warm_max_context=s.warm_max_context,
+                warm_max_reuses=s.warm_max_reuses,
+                plays=lambda d: _sub_plays(run, sub_settings(d), d),
                 starter=lambda d, brief: self._start_executor(
-                    a, s.specialist_settings(d.area) if d.area or d.look else exec_settings,
-                    tools_game, d, brief))
+                    a, sub_settings(d), tools_game, d, brief))
+            a.delegation.warm = warm
         server = build_server(tools_game, run, s, guard=a.guard,
                               gate=lambda: self._isolation_gate(a),
                               context_notice=lambda: self._context_notice(a),
@@ -866,9 +896,12 @@ class Daemon:
             etype = event.get("type")
             if etype == "system" and event.get("subtype") == "init":
                 problems = launcher.isolation_problems(event)
+                sid = event.get("session_id")
+                if isinstance(sid, str) and sid:
+                    session.session_id = sid
                 run.timeline.record("delegation", stage="init", n=d.n, ok=not problems,
                                     problems=problems, model=event.get("model"),
-                                    session_id=event.get("session_id"),
+                                    session_id=sid,
                                     tools=len(event.get("tools") or []))
                 verdict = problems
                 init_seen.set()
@@ -883,23 +916,25 @@ class Daemon:
             config_path.write_text(json.dumps(launcher.mcp_config(http.url), indent=2) + "\n",
                                    encoding="utf-8")
             prompt_path = run.dir / EXECUTOR_PROMPT_FILE.replace("executor", tag)
-            prompt_path.write_text(
-                launcher.render_specialist_prompt(d.area, run_pauses(run)) if d.area
-                else launcher.render_look_prompt(run_pauses(run)) if d.look
-                else launcher.render_executor_prompt(run_pauses(run)), encoding="utf-8")
+            prompt_path.write_text(_sub_prompt(run, d), encoding="utf-8")
             cwd = work_dir(es, run).with_name(run.dir_name + "-" + tag)
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
             found = launcher.instruction_files(cwd, es.claude_config_dir)
             if found:
                 raise RuntimeError(f"instruction files the executor could read: {', '.join(found)}")
+            extra = (lessons.prompt_section(es.lessons_file or lessons.repo_file(),
+                                            run.adjustments_path,
+                                            d.area or ("look" if d.look else "executor"),
+                                            _places_in_play(run), module=module)
+                     + mistakes.prompt_section(run.timeline.path))
+            session.extra_sha = hashlib.sha256(extra.encode("utf-8")).hexdigest()
+            resume = d.resume  # a warm start: the slot's last session, the brief as its next turn
+            if resume is not None and resume.extra_sha == session.extra_sha:
+                extra = ""  # the rules and lessons it has are still the current ones
             argv = launcher.claude_argv(
-                es, config_path, prompt_path, run.objective, None, None,
-                lessons.prompt_section(es.lessons_file or lessons.repo_file(),
-                                       run.adjustments_path,
-                                       d.area or ("look" if d.look else "executor"),
-                                       _places_in_play(run), module=module)
-                + mistakes.prompt_section(run.timeline.path), first_text=brief,
-                tool_search=es.sub_tool_search)
+                es, config_path, prompt_path, run.objective,
+                resume.session_id if resume is not None else None, brief, extra,
+                first_text=brief, tool_search=es.sub_tool_search)
             env = launcher.claude_env(es)
             env["AUTOPILOT_AGENT"] = agent
             if es.sub_tool_search:

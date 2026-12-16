@@ -36,6 +36,18 @@ Focus (focus.py): while the planner has a focus, an executor's or specialist's b
 (a look's does not: a question may be about anywhere), and the session's calls that name a
 position outside it (focus.off_focus) are counted: the result carries `off_focus_calls`, the
 timeline's end entry `off_focus_calls` and `positional_calls`. Nothing is refused for it.
+
+Warm sessions: each slot (warm_slot: the area or `supply/<module>`, "executor", "look") keeps its
+last session when it ended normally (done, blocked or budget by its own reply: not killed, failed,
+died or stopped), as a WarmSession {session_id, player, model, fingerprint, ended_at, context,
+reuses}. The slot's next start resumes it (`resume` is set for the starter: Claude Code's
+`--resume`, the brief as the next user message, warm_brief) when the player kind can resume
+(WARM_PLAYERS) and its model and fingerprint (system prompt, tools) are the same, it ended less
+than warm_s ago (under the sub-sessions' prompt cache TTL), its context at the end is known and
+under warm_max_context, and it was resumed fewer than warm_max_reuses times; otherwise the session
+starts fresh. The start entry carries `warm, reused_session, reuse`, or `warm_skip` (why a kept
+session was not resumed). A fresh session pays the cache write of its system prompt and tools; a
+resumed one reads them, and its earlier turns, from the cache.
 """
 from __future__ import annotations
 
@@ -107,6 +119,30 @@ FAILURES_KEEP = 5
 BUILD_TOOLS = ("place", "place_line", "build_plan", "place_ghost")
 FREE_TOOLS = ("area_notes",)  # not counted against the budget, allowed past it
 LOW_CALLS = 3  # budget_low's notice on the last calls
+# The player kinds whose sessions can be resumed (codexplayer: `codex exec resume`). A local
+# player keeps no session. Codex puts usage 0 on its turns, so its context at the end is unknown
+# and the context check sends it fresh until it reports one.
+WARM_PLAYERS = ("claude", "codex")
+NORMAL_HALTS = (None, "budget")  # a session that ended this way (and was not killed) is kept
+
+
+@dataclass
+class WarmSession:
+    """A slot's last session, kept for the slot's next start (resumed instead of a fresh one)."""
+    session_id: str
+    player: str | None
+    model: str | None
+    fingerprint: str | None  # the system prompt and tools it ran with (the starter's `plays`)
+    ended_at: float  # wall clock (time.time)
+    context: int  # its last turn's input + cache tokens
+    reuses: int = 0  # times this session was resumed
+    extra_sha: str | None = None  # the rules and lessons it was given (the starter sets it)
+
+
+def warm_brief(brief: str) -> str:
+    """The brief of a resumed session: marked as a new task, its notes as the current ones."""
+    return ("New task (your earlier task in this session is over; what follows replaces it, and "
+            "any notes below are the current ones, newer than what you read before):\n" + brief)
 
 
 @dataclass
@@ -122,6 +158,8 @@ class ExecutorSession:
         "output_tokens": 0, "turns": 0})
     seen: set = field(default_factory=set)
     context: int = 0
+    session_id: str | None = None  # from the init event (the starter's event handler)
+    extra_sha: str | None = None  # the rules and lessons sent to it (WarmSession.extra_sha)
 
     def add_usage(self, message_id: str | None, usage: Any) -> None:
         if not isinstance(usage, dict) or (message_id and message_id in self.seen):
@@ -196,7 +234,10 @@ class Delegation:
     def __init__(self, *, timeline, game,
                  starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
                  yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS,
-                 executor: bool = True, continue_s: float = 300.0):
+                 executor: bool = True, continue_s: float = 300.0,
+                 warm_s: float = 0.0, warm_max_context: int = 40_000, warm_max_reuses: int = 8,
+                 plays: Callable[["Delegation"], tuple] | None = None,
+                 clock: Callable[[], float] = time.time):
         self.timeline = timeline
         self.game = game
         self.starter = starter
@@ -230,6 +271,15 @@ class Delegation:
         self.focus: Any = None  # the running session's focus, taken at its start
         self.off_focus = 0
         self.positional = 0
+        # Warm sessions: the slot's kept session; `plays(d)` -> (model, player kind,
+        # fingerprint) of the session the starter would start for d's slot.
+        self.warm_s, self.warm_max_context = warm_s, warm_max_context
+        self.warm_max_reuses = warm_max_reuses
+        self.plays = plays
+        self.clock = clock
+        self.warm: dict[str, WarmSession] = {}
+        self.resume: WarmSession | None = None  # the running session resumed this one
+        self._plays_now: tuple = (None, None, None)
 
     @property
     def busy(self) -> bool:
@@ -258,12 +308,21 @@ class Delegation:
         if self.focus is not None:
             base = brief if brief is not None else brief_text(task, done_when, max_calls, notes)
             brief = f"{base}\n{self.focus.brief()}"
+        if brief is None:
+            brief = brief_text(task, done_when, max_calls, notes)
+        self.resume, skip = self._warm_pick()
+        warm: dict = {}
+        if self.resume is not None:
+            warm = {"warm": True, "reused_session": self.resume.session_id,
+                    "reuse": self.resume.reuses + 1}
+            brief = warm_brief(brief)
+        elif skip:
+            warm = {"warm_skip": skip}
         self.timeline.record("delegation", stage="start", n=self.n, task=task,
                              done_when=done_when, max_calls=max_calls, notes=notes,
-                             **self._kind())
+                             **warm, **self._kind())
         try:
-            self.session = await self.starter(
-                self, brief if brief is not None else brief_text(task, done_when, max_calls, notes))
+            self.session = await self.starter(self, brief)
         except Exception as e:  # noqa: BLE001 - the planner gets a report, the run goes on
             log.exception("could not start the executor")
             self.timeline.record("delegation", stage="end", n=self.n, status="failed",
@@ -335,6 +394,57 @@ class Delegation:
         if not self.area:
             return None
         return modules_mod.slot(self.area, self.module.name if self.module is not None else None)
+
+    @property
+    def warm_slot(self) -> str:
+        """The running session's warm slot: its alert slot (the area, or `supply/<module>`),
+        "look" or "executor"."""
+        return "look" if self.look else (self.slot or "executor")
+
+    def _warm_pick(self) -> tuple[WarmSession | None, str | None]:
+        """The slot's kept session if this start can resume it, else (None, why not; None when
+        there was none). The kept one is dropped either way: this start's session replaces it."""
+        try:
+            self._plays_now = tuple(self.plays(self)) if self.plays is not None else (None, None, None)
+        except Exception:  # noqa: BLE001 - unknown: fresh
+            log.exception("could not tell the sub-session's player")
+            self._plays_now = (None, None, None)
+        w = self.warm.pop(self.warm_slot, None)
+        if w is None:
+            return None, None
+        model, player, fingerprint = self._plays_now
+        if self.warm_s <= 0:
+            why = "off"
+        elif player not in WARM_PLAYERS:
+            why = "player"
+        elif (w.player, w.model) != (player, model):
+            why = "model"
+        elif w.fingerprint != fingerprint:
+            why = "prompt"
+        elif self.clock() - w.ended_at >= self.warm_s:
+            why = "expired"
+        elif w.context <= 0:
+            why = "context_unknown"
+        elif w.context >= self.warm_max_context:
+            why = "context"
+        elif w.reuses >= self.warm_max_reuses:
+            why = "reuses"
+        else:
+            return w, None
+        return None, why
+
+    def _keep_warm(self, s: ExecutorSession, resumed: WarmSession | None, reason: str | None,
+                   killed: bool, code: int, status: str) -> None:
+        """Keep the session that just ended for its slot's next start, when it ended normally."""
+        model, player, fingerprint = self._plays_now
+        if (self.warm_s <= 0 or killed or code != 0 or reason not in NORMAL_HALTS
+                or status not in ("done", "blocked", "budget") or not s.session_id
+                or player not in WARM_PLAYERS):
+            return
+        self.warm[self.warm_slot] = WarmSession(
+            session_id=s.session_id, player=player, model=model, fingerprint=fingerprint,
+            ended_at=self.clock(), context=s.context,
+            reuses=resumed.reuses + 1 if resumed is not None else 0, extra_sha=s.extra_sha)
 
     def _kind(self) -> dict:
         """The timeline's marks of the running session: its area (and module), or look."""
@@ -412,6 +522,8 @@ class Delegation:
     async def _supervise(self) -> dict:
         s = self.session
         assert s is not None
+        resumed = self.resume
+        killed = False
         waiter = asyncio.ensure_future(s.process.wait())
         halted = asyncio.ensure_future(self._halt.wait())
         try:
@@ -419,6 +531,7 @@ class Delegation:
             if not waiter.done() and self.halt_reason == "budget":
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(asyncio.shield(waiter), self.grace_s)
+            killed = not waiter.done()
             info = waiter.result() if waiter.done() else await s.process.kill()
         except asyncio.CancelledError:
             await s.process.kill()
@@ -457,7 +570,9 @@ class Delegation:
         self.timeline.record("delegation", stage="end", n=self.n, status=status,
                              halt=reason, calls=self.calls, game_minutes=self._minutes(),
                              model=s.model, player=s.player, usage=s.usage,
+                             session_id=s.session_id, context=s.context,
                              exit_code=info.code, **focus, **self._kind())
+        self._keep_warm(s, resumed, reason, killed, info.code, status)
         watch_status = status
         if self.area and status == "done" and self.verify is not None:
             with contextlib.suppress(Exception):

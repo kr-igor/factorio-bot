@@ -11,6 +11,10 @@ The final `result` event of a Claude Code process also carries `usage` and `tota
 our count (session["result"]) for comparison, but our count is the source: it is live, and it
 prices each request by its own model and prompt size.
 
+A warm sub-session (delegate.py: a slot's last session resumed with --resume) keeps its session
+id, so its usage goes on in the same record, with the same agent; the report counts the
+sub-sessions started fresh and warm (the timeline's delegation start entries).
+
 State is kept in the run dir's `usage.json`, so totals continue across handoffs, continues,
 resumes and a companion restart. Shape: {"version": 1, "sessions": {session_id: {...}}}.
 """
@@ -326,6 +330,11 @@ def report(run_dir: Path) -> str:
     lines.insert(len(lines) - 1, "-" * len(lines[0]))
     lines.append("~USD is an approximate on-demand API price (see pricing.py); a subscription "
                  "bills differently. '-' means no known rates for the model.")
+    starts = [e for e in entries if e.get("kind") == "delegation" and e.get("stage") == "start"]
+    if starts:
+        warm = sum(1 for e in starts if e.get("warm"))
+        lines.append(f"Sub-sessions (executor, specialists, look): {len(starts) - warm} started "
+                     f"fresh, {warm} warm (resumed)")
     res = [r["result"] for r in all_recs if r["result"]["results"]]
     cc = sum(r["cost_usd"] for r in res)
     if cc:
