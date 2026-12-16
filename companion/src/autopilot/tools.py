@@ -230,7 +230,7 @@ AREA_KEYS = ("x1", "y1", "x2", "y2")
 MODULE_AREA_TOOLS = ("area_status", "bottlenecks", "supply", "efficiency")
 MAX_POLLUTION_RADIUS = 2048
 SUPPLY_ITEMS = 10  # supply: items asked for (the mod's cap)
-STOCK_ITEMS, STOCK_NEAREST = 5, 10  # stock: items asked for, nearest buildings listed (mod caps)
+STOCK_ITEMS, STOCK_NEAREST = 8, 10  # stock: items asked for, nearest buildings listed (mod caps)
 TRACE_RADIUS, TRACE_DEPTH = 256, 5  # trace: the mod's caps
 MAP_TYPES = ("resources", "enemies", "buildings")
 MAX_MAP_SIDE = 4096  # map: an area's tiles per side, a radius at most half (the mod's cap)
@@ -2664,6 +2664,12 @@ class FactorioServer(MCPServer):
 
     async def _data(self, args: dict) -> dict:
         if _given(args, "facts"):
+            if isinstance(args["facts"], list):  # several topics: each one's facts
+                out = {}
+                for t in args["facts"]:
+                    r = await self._data({"facts": t})
+                    out[r["topic"]] = r["facts"]
+                return {"status": "ok", "facts": out}
             topic = str(args["facts"]).strip().lower()
             topics = facts_topics()
             if topic not in topics:
@@ -7171,7 +7177,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("spm", args))
 
     async def stock(
-        items: Annotated[list[str], Field(description="Item names, 1 to 5, e.g. [\"stone\", "
+        items: Annotated[list[str], Field(description="Item names, 1 to 8, e.g. [\"stone\", "
                                           "\"iron-plate\"].")],
         nearest: Annotated[int | None, Field(description="How many of the nearest buildings to "
                                              "list per item, 1 to 10; default 3.")] = None,

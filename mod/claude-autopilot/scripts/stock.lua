@@ -12,7 +12,7 @@ local honesty = require("scripts.honesty")
 
 local stock = {}
 
-stock.MAX_ITEMS = 5
+stock.MAX_ITEMS = 8
 stock.MAX_NEAREST, stock.DEFAULT_NEAREST = 10, 3
 stock.TYPES = {"container", "logistic-container", "furnace", "assembling-machine", "car",
                "cargo-wagon", "spider-vehicle"}

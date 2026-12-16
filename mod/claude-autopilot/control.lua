@@ -437,7 +437,15 @@ bridge.register("ap_scan", function(args)
     for _ in pairs(types) do n = n + 1 end
     if n ~= #types then bridge.fail("bad_args", "types must be a list, not an object") end
     local known = observe.known_entity_types()
+    -- common words for a type (live run 2026-12-16: "spawner", "chest", "belt", "wall")
+    local WORDS = {spawner = "unit-spawner", nest = "unit-spawner", worm = "turret",
+                   chest = "container", belt = "transport-belt", wall = "wall",
+                   turret = "ammo-turret", pole = "electric-pole", pipe = "pipe"}
     for i, t in ipairs(types) do
+      if type(t) == "string" and known and not known[t] and WORDS[t] then
+        types[i] = WORDS[t]
+        t = WORDS[t]
+      end
       if type(t) ~= "string" or t == "" then
         bridge.fail("bad_args", "types must be entity type names (strings)")
       end
