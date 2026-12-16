@@ -40,7 +40,7 @@ Run every command from `companion/`. Install with `uv sync` first.
    by default; set `AUTOPILOT_FACTORIO_BIN` to point it at another binary (untested off macOS).
    Without `AUTOPILOT_INGAME=1` the in-game tests skip.
 
-Unit and Lua tests run on every push and pull request (`.github/workflows/tests.yml`, Linux).
+There is no CI: run the unit and Lua tests before opening a pull request.
 Please run the in-game tests yourself when you change mod Lua beyond text, and say in the pull
 request which ones you ran.
 
