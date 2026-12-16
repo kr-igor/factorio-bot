@@ -388,14 +388,21 @@
 --     in_worm_range refusal: the worms and enemy turrets whose range reaches the spot) reads
 --     only the enemy forces' spawners, worms and turrets in chunks the force has charted (sight
 --     below) and prototypes' attack ranges; it writes mod storage only (storage.danger).
--- 32. actions/repair.lua (repair): a player holding the repair click on a damaged building of the
---     force: `character.repair_state = {repairing = true, position = the building's position}`
---     written every tick while the building is within reach_entity (walk.lua's steps, item 1,
---     bring it in reach) until it is at full health, and `{repairing = false}` to let go. The
---     game does the repair: it uses the repair packs (repair-tool items) of the main inventory,
---     spends their durability and raises the health at the pack's speed; the mod never writes
---     health and moves no item. Measured on 2.1.25: a character with no player attached ignores
---     repair_state (it reads back false, nothing repaired), so such a character is refused.
+-- 32. actions/repair.lua (repair): a scripted stand-in for a player holding the repair click on a
+--     damaged building of the force, within reach_entity (walk.lua's steps, item 1, bring it in
+--     reach), at the game's speed and the game's durability cost. Each tick: `entity.health`
+--     rises by d x the pack's speed (LuaItemPrototype.speed: 2 for repair-pack) x the building's
+--     repair_speed_modifier (2 for stone walls, 1 for most), where d = 1 durability a tick (less
+--     on the last tick: only what the missing health needs), and `drain_durability(d)` takes d
+--     from the first repair-pack stack of the main inventory (a pack used up is gone, as in the
+--     game). Sources: lua-api RepairToolPrototype::speed ("Entity health repaired per used
+--     durability ... multiplied by the EntityWithHealthPrototype::repair_speed_modifier"), the
+--     wiki's Repair pack page (600 health a pack, 2 per durability); 1 durability a tick is the
+--     rate consistent with reported repair times (the API states none). The mod applies the rule
+--     itself because the scripted character's `repair_state` does nothing: measured on 2.1.25 a
+--     character with no player ignores it (reads back false), and the player's own character
+--     driven by the script was never repaired by it. `repair_state = {repairing = true, position}`
+--     is still written each tick (the animation a player sees) and `{repairing = false}` lets go.
 --     scripts/damaged.lua (the buildings_damaged alert, damaged rows of area_status and of the
 --     defence rating's sites) reads the force's turrets, walls and gates and their health only.
 --  P. Player-path APIs, listed so the audit is complete, not exceptions: actions/place.lua's player

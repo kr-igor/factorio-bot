@@ -1,9 +1,8 @@
 """repair (actions/repair.lua) and damaged defences (damaged.lua: the buildings_damaged alert, the
-damaged rows of area_status and the defence rating's sites), against the fake world with a small
-repair model added here: while the character's repair_state is set at a damaged building within
-reach, a player is attached and a repair pack is in the main inventory, the building gains 2
-health per tick and a pack is used up per 20 health. A character no player controls is ignored,
-as measured on 2.1.25."""
+damaged rows of area_status and the defence rating's sites), against the fake world. The repair
+pack is modelled as on 2.1.25 (speed 2, durability 300, LuaItemStack.durability and
+drain_durability, which removes a used-up pack); a stone wall's repair_speed_modifier is 2. The
+game's rule the mod applies: 1 durability a tick, speed x modifier health per durability."""
 import pytest
 
 from test_watch import events, settle, start
@@ -18,25 +17,42 @@ mt.__newindex = function(t, k, v)
   if k == "repair_state" then W.repair_writes = W.repair_writes + 1 end
   set(t, k, v)
 end
-local orig = W.step
-W.step = function()
-  orig()
-  local rs = rawget(c, "repair_state")
-  if not (rs and rs.repairing and rawget(c, "player") and c.valid) then return end
-  local inv = c.get_main_inventory()
-  if inv.get_item_count("repair-pack") <= 0 then return end
-  for _, e in ipairs(W.entities) do
-    if e.valid and e.position.x == rs.position.x and e.position.y == rs.position.y
-       and e.max_health and e.health < e.max_health and c.can_reach_entity(e) then
-      e.health = math.min(e.max_health, e.health + 2)
-      W.repair_spent = (W.repair_spent or 0) + 2
-      if W.repair_spent >= 20 then
-        W.repair_spent = W.repair_spent - 20
-        inv.remove({name = "repair-pack", count = 1})
-      end
-      return
+local FULL = 300
+prototypes.item["repair-pack"] = {name = "repair-pack", type = "repair-tool", stack_size = 100,
+                                  speed = 2, get_durability = function() return FULL end}
+local inv = c.get_main_inventory()
+-- one stack of repair packs (the slot view packs() reads and find_item_stack returns)
+local S = {name = "repair-pack", durability = FULL, quality = {name = "normal"},
+           prototype = prototypes.item["repair-pack"]}
+W.pack_stack = S
+setmetatable(S, {__index = function(t, k)
+  local n = inv.items["repair-pack"] or 0
+  if k == "count" then return n end
+  if k == "valid_for_read" then return n > 0 end
+  return nil
+end})
+S.drain_durability = function(d)
+  W.drained = (W.drained or 0) + d
+  while d > 0 and (inv.items["repair-pack"] or 0) > 0 do
+    if d < rawget(S, "durability") then
+      rawset(S, "durability", rawget(S, "durability") - d)
+      d = 0
+    else
+      d = d - rawget(S, "durability")
+      inv.remove({name = "repair-pack", count = 1})
+      rawset(S, "durability", FULL)
     end
   end
+end
+rawset(inv, 1, S)
+local find = inv.find_item_stack
+inv.find_item_stack = function(item)
+  local name = type(item) == "table" and item.name or item
+  if name == "repair-pack" then
+    if (inv.items[name] or 0) > 0 then return S end
+    return nil
+  end
+  return find(item)
 end
 """
 
@@ -52,6 +68,8 @@ def building(rt, unit, name, type_, x, y, health, max_health):
     e = rt.add_entity(name=name, type=type_, x=x, y=y, unit_number=unit, half=0.5)
     e.health = health
     e.max_health = max_health
+    if type_ == "wall":
+        e.prototype.repair_speed_modifier = 2
     rt.lua.eval("function(e) e.get_health_ratio = function() return e.health / e.max_health end "
                 "end")(e)
     return e
@@ -106,7 +124,11 @@ def test_repairs_turrets_and_walls_first_then_the_rest_nearest_first(rp):
     rep = s["report"]
     assert rep["repaired"] == 3 and rep["targets"] == 3 and rep["remaining_total"] == 0
     assert rep["health_restored"] == 190
-    assert count(rp) == 10 - 9 and rep["packs_left"] == 1 and rep["packs_used"] == 9
+    # 100 / 2 + 50 / 4 + 40 / 2 = 82.5 durability of the 3000 the 10 packs hold
+    assert rp.world.drained == pytest.approx(82.5)
+    assert count(rp) == 10 and rep["packs_left"] == 10
+    assert rp.world.pack_stack.durability == pytest.approx(217.5)
+    assert rep["packs_used"] == pytest.approx(0.28, abs=0.011)
     # the hand let go at the end
     rs = rp.lua.eval("function(c) return rawget(c, 'repair_state') end")(rp.character)
     assert rs.repairing is False
@@ -133,24 +155,55 @@ def test_refusals(rp):
     assert rp.act("r4", "repair", {"x": 0, "y": 0, "radius": 100})["ok"] is False
 
 
-def test_a_character_no_player_controls_is_refused_and_nothing_changes(rp):
+def test_health_per_tick_and_durability_per_tick_follow_the_game_rule(rp):
+    packs(rp, 3)
+    t = building(rp, 903, "gun-turret", "ammo-turret", 3, 0, 100, 400)
+    w = building(rp, 904, "stone-wall", "wall", 3, 1, 100, 350)
+    r = rp.act("r1", "repair", {"x": 3, "y": 0})
+    assert r["ok"] is True
+    seen = []
+    for _ in range(400):
+        if rp.status("r1")["status"] != "running":
+            break
+        before, drained = (t.health, w.health), rp.world.drained or 0
+        rp.run_ticks(1)
+        seen.append((t.health - before[0], w.health - before[1],
+                     (rp.world.drained or 0) - drained))
+    work = [d for d in seen if d != (0, 0, 0)]
+    # the turret first (nearer): 2 health a tick (speed 2 x modifier 1) for 1 durability a tick,
+    # 150 ticks; then the wall: 4 a tick (its modifier is 2), 62 ticks and a half tick's worth
+    assert work[:150] == [(2, 0, 1)] * 150, work[:5]
+    assert work[150:212] == [(0, 4, 1)] * 62, work[150:155]
+    assert work[212:] == [(0, 2, 0.5)]
+    s = rp.status("r1")
+    assert s["status"] == "finished", s
+    assert (t.health, w.health) == (400, 350)
+    # 250 / 4 + 300 / 2 = 212.5 durability: the top pack of the 3 is part used, none gone
+    assert rp.world.drained == pytest.approx(212.5)
+    assert count(rp) == 3 and rp.world.pack_stack.durability == pytest.approx(87.5)
+    assert s["report"]["health_restored"] == 550
+
+
+def test_a_character_no_player_controls_repairs_the_same(rp):
     rp.character.player = None
     packs(rp, 5)
     t = building(rp, 903, "gun-turret", "ammo-turret", 3, 0, 100, 400)
     s = run(rp, "r1", {"x": 0, "y": 0})
-    assert (s["status"], s["reason"]) == ("blocked", "cannot_repair")
-    assert t.health == 100 and count(rp) == 5 and rp.world.repair_writes <= 1
+    assert s["status"] == "finished", s
+    assert t.health == 400 and count(rp) == 5
+    assert rp.world.drained == pytest.approx(150)
+    assert rp.world.pack_stack.durability == pytest.approx(150)
 
 
 def test_packs_running_out_blocks_with_what_is_left(rp):
-    packs(rp, 2)
-    t = building(rp, 903, "gun-turret", "ammo-turret", 3, 0, 100, 400)
+    packs(rp, 1)
+    t = building(rp, 903, "gun-turret", "ammo-turret", 3, 0, 100, 1000)
     s = run(rp, "r1", {"x": 0, "y": 0})
     assert (s["status"], s["reason"]) == ("blocked", "no_repair_packs")
-    assert t.health == 140 and count(rp) == 0
+    assert t.health == 700 and count(rp) == 0            # one pack: 300 durability, 600 health
     rep = s["report"]
-    assert rep["remaining_total"] == 1 and rep["remaining"][0]["health_pct"] == 35
-    assert rep["packs_used"] == 2 and rep["health_restored"] == 40
+    assert rep["remaining_total"] == 1 and rep["remaining"][0]["health_pct"] == 70
+    assert rep["packs_used"] == 1 and rep["health_restored"] == 600
 
 
 def test_a_hit_on_the_character_stops_it_under_attack(rp):

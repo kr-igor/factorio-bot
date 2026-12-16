@@ -1025,7 +1025,7 @@ CALLS = [
     r"\bconnect_to\b", r"\bdisconnect_from\b", r"\bdisconnect_all\b",
     r"\badd_section\b", r"\bclear_slot\b", r"\bset_slot\b",
     r"\bclear_records\b", r"\badd_record\b", r"\bgo_to_station\b", r"\bremove_record\b",
-    r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b",
+    r"\bgrid\.(?:put|take|take_all)\b", r"\buse_capsule\b", r"\bdrain_durability\b",
     # space travel: the rocket, the hub's drop button, cargo pods
     r"\blaunch_rocket\b", r"\bland_on_planet\b", r"\benter_space_platform\b",
     r"\bleave_space_platform\b", r"\bcreate_cargo_pod\b", r"\bcargo_pod_destination\s*=(?!=)",

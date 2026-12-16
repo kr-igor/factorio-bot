@@ -7,20 +7,40 @@
 -- nearest to the character, re-chosen after each one.
 --
 -- Each building: out of reach (honesty.reach_entity, the game's can_reach_entity) -> walk.lua's
--- steps toward it, stopping as soon as it is in reach; then `character.repair_state =
--- {repairing = true, position = its position}` every tick until it is at full health. The game
--- does the rest: it uses the repair packs (items of type repair-tool) of the main inventory, their
--- durability, the pack's speed and the building's repair speed; the mod never sets health.
--- Measured on 2.1.25 (test server): a character with no player attached ignores repair_state (it
--- reads back repairing = false, health and pack durability unchanged), so a character no player
--- controls is refused at the start (blocked / cannot_repair). With a player the game repairs.
+-- steps toward it, stopping as soon as it is in reach; then, every tick until it is at full
+-- health, what the game does for a player holding the repair click on it (apply below):
+--
+-- The game's rule (2.x), with its sources:
+--   * health per durability = the pack's speed (RepairToolPrototype::speed, read as
+--     LuaItemPrototype.speed: 2 for repair-pack) x the building's repair_speed_modifier
+--     (EntityWithHealthPrototype, read as LuaEntityPrototype.repair_speed_modifier: 1 for most,
+--     2 for stone-wall). lua-api.factorio.com RepairToolPrototype::speed: "Entity health repaired
+--     per used ToolPrototype::durability. E.g. a repair tool with 5 durability and a repair speed
+--     of 2 will restore 10 health. This is then multiplied by the
+--     EntityWithHealthPrototype::repair_speed_modifier of the entity." The wiki's Repair pack
+--     page: "Each repair pack repairs 600 health to a building, 2 per tool durability."
+--   * durability per tick = 1 (DURABILITY_PER_TICK): a player's repair spends one durability a
+--     tick whatever the pack's quality (quality adds durability, not speed: forum thread "Repair
+--     speed should increase with quality repair packs"); so a repair-pack gives 2 health a tick
+--     (120/s), 4 a tick on a stone wall. The API states no per-tick rate; 1 a tick is the one
+--     consistent with the reported 40 s to repair a rare spidertron (4800 health / 120 per s).
+--     The last tick spends only what the missing health needs (need / (speed x modifier)).
+--   * the pack: the first repair-tool stack of the main inventory; its durability is drained
+--     (LuaItemStack.drain_durability, which removes a pack when its durability is used up, as the
+--     game does) and its quality's durability (get_durability(quality)) is what a full pack holds.
+-- `character.repair_state = {repairing = true, position}` is set too (a player sees the repair
+-- animation), but nothing depends on it: measured on 2.1.25, the game ignores repair_state for a
+-- character no player is attached to (it reads back repairing = false), and with the player's
+-- character driven by the script it did not repair either (every call ended cannot_repair "the
+-- game did not repair gun-turret in reach for 180 ticks"). So the mod applies the rule itself, a
+-- scripted stand-in for the player's click (honesty.lua audit item 32).
 --
 -- Ends: finished when none is left (report.repaired, packs_used, health_restored); blocked /
 -- no_repair_packs (none at the start, or they ran out: report.remaining), nothing_damaged (none in
 -- the area), under_attack (an enemy hit the character, or a biter came within the gun's range:
 -- the command ends at once and the runner's self-defence, combat.lua, fights as between
--- commands), cannot_repair (no player controls the character, or the game did not repair a
--- building in reach for NO_PROGRESS_TICKS), timeout (MAX_TICKS). A building no walk gets within
+-- commands), cannot_repair (a building in reach gained no health for NO_PROGRESS_TICKS: something
+-- damages it as fast as it is repaired), timeout (MAX_TICKS). A building no walk gets within
 -- reach of is skipped (report.skipped) and the next one is taken.
 --
 -- Report: {repaired, targets, remaining = [{name, unit_number, position, health_pct}] (<= 10),
@@ -42,6 +62,7 @@ repair.MAX_TICKS = 18000           -- 5 game minutes
 repair.NO_PROGRESS_TICKS = 180
 repair.WALK_TOLERANCE = 3
 repair.MAX_LISTED = 10
+repair.DURABILITY_PER_TICK = 1     -- the game's rule: one durability a tick (header)
 
 local function try(f, ...)
   local ok, v = pcall(f, ...)
@@ -83,7 +104,12 @@ local function pack_count(c)
 end
 
 -- {count, durability}: the repair packs in the main inventory and their durability left, in
--- packs' worth (a stack's top pack may be partly used: LuaItemStack.durability).
+-- packs' worth (a stack's top pack may be partly used: LuaItemStack.durability, out of its
+-- quality's full durability).
+local function full_durability(s)
+  return try(function() return s.prototype.get_durability(s.quality) end)
+      or try(function() return s.prototype.get_durability() end) or 1
+end
 local function packs(c)
   local inv = try(function() return c.get_main_inventory() end)
   if inv == nil then return {count = 0, durability = 0} end
@@ -92,19 +118,50 @@ local function packs(c)
     local n = inv.get_item_count(name)
     if n > 0 then
       count = count + n
-      local full = try(function() return prototypes.item[name].get_durability() end) or 1
-      local lost = 0
+      dur = dur + n
       for i = 1, #inv do
         local s = inv[i]
         if s and s.valid_for_read and s.name == name then
           local d = try(function() return s.durability end)
-          if type(d) == "number" then lost = lost + (full - d) end
+          local full = full_durability(s)
+          if type(d) == "number" and full > 0 then dur = dur - (full - d) / full end
         end
       end
-      dur = dur + n - lost / full
     end
   end
   return {count = count, durability = dur}
+end
+
+-- The pack in hand: the first repair-tool stack of the main inventory, or nil.
+local function pack_stack(c)
+  local inv = try(function() return c.get_main_inventory() end)
+  if inv == nil then return nil end
+  for _, name in ipairs(tools()) do
+    local s = try(function() return inv.find_item_stack(name) end)
+    if s and s.valid_for_read then return s end
+  end
+  return nil
+end
+
+-- One tick of the player's repair click on `e` (the rule in the header): the health it gains,
+-- the durability it takes from the pack in hand. Returns the health added (0 when none).
+local function apply(c, e)
+  local s = pack_stack(c)
+  if s == nil then return 0 end
+  local speed = try(function() return s.prototype.speed end) or 0
+  local mod = try(function() return e.prototype.repair_speed_modifier end) or 1
+  local per = speed * mod
+  local hp, max = try(function() return e.health end), try(function() return e.max_health end)
+  if not (finite(per) and per > 0 and finite(hp) and finite(max)) or hp >= max then return 0 end
+  local full = full_durability(s)
+  local have = (s.count - 1) * full + (try(function() return s.durability end) or full)
+  local dur = math.min(repair.DURABILITY_PER_TICK, (max - hp) / per, have)
+  if dur <= 0 then return 0 end
+  local new = hp + dur * per
+  if new > max - 1e-3 then new = max end
+  e.health = new  -- audit: 32
+  s.drain_durability(dur)  -- audit: 32
+  return new - hp
 end
 
 local function repairable(e)
@@ -213,10 +270,6 @@ function repair.start(ctx, args)
     slot.detail = "you are under attack: fight or leave first"
     return {status = "blocked", reason = "under_attack"}
   end
-  if try(function() return c.player end) == nil then
-    slot.detail = "the game repairs only for a character a player controls"
-    return {status = "blocked", reason = "cannot_repair"}
-  end
 end
 
 local function skip(ctx, e, reason)
@@ -263,11 +316,14 @@ local function work(ctx, e)
   local hp = try(function() return e.health end) or 0
   if hp > t.best then t.best, t.since = hp, game.tick end
   if game.tick - t.since >= repair.NO_PROGRESS_TICKS then
-    slot.detail = "the game did not repair " .. e.name .. " in reach for "
-                  .. repair.NO_PROGRESS_TICKS .. " ticks"
+    slot.detail = e.name .. " in reach gained no health for " .. repair.NO_PROGRESS_TICKS
+                  .. " ticks"
     return {status = "blocked", reason = "cannot_repair"}
   end
-  c.repair_state = {repairing = true, position = e.position}  -- audit: 32
+  pcall(function()
+    c.repair_state = {repairing = true, position = e.position}  -- audit: 32
+  end)
+  apply(c, e)
   return nil
 end
 

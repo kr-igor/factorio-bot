@@ -4,9 +4,11 @@ alert against the real game (2.1.25), server-only.
 Set-up only: a gun turret and stone walls by dev_place (force player), damage by dev_damage
 (LuaEntity.damage), repair packs by dev_give. Measured here: a character with no player attached
 ignores `repair_state` (it reads back repairing = false and neither health nor pack durability
-changes), so on the server-only harness repair is refused with cannot_repair and changes nothing;
-the repair itself (health back to full, packs used) needs a player-controlled character and runs
-only when the harness has a test player (`start --client`)."""
+changes), and the player's own character driven by the script was not repaired by it either, so
+repair applies the game's rule itself (actions/repair.lua's header): 1 durability a tick from
+the pack in the main inventory, speed (2) x the building's repair_speed_modifier (1 for a gun
+turret, 2 for a stone wall) health per durability. These tests check that rule against the
+real prototypes, health, LuaItemStack durability and game ticks."""
 import json
 
 import pytest
@@ -68,7 +70,19 @@ def packs(h):
     return json.loads(out.strip().splitlines()[-1])
 
 
-def test_repair_state_is_ignored_without_a_player_so_repair_is_refused(h):
+def rules(h):
+    out = h.rcon_raw(
+        "/silent-command rcon.print(helpers.table_to_json({"
+        "speed = prototypes.item['repair-pack'].speed, "
+        "durability = prototypes.item['repair-pack'].get_durability(), "
+        "turret = prototypes.entity['gun-turret'].repair_speed_modifier, "
+        "wall = prototypes.entity['stone-wall'].repair_speed_modifier}))")
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def test_repair_state_is_ignored_without_a_player_and_repair_works_anyway(h):
+    r = rules(h)
+    assert r == {"speed": 2, "durability": 300, "turret": 1, "wall": 2}
     x, y, (turret, wall, _) = site(h)
     damage(h, turret, 250)
     damage(h, wall, 200)
@@ -76,8 +90,8 @@ def test_repair_state_is_ignored_without_a_player_so_repair_is_refused(h):
     assert hp_t < 400 and hp_w < 350
     ok(h, "dev_give", {"items": {"repair-pack": 10}})
     before = packs(h)
-    assert before["n"] == 10 and before["player"] is False
-    # the measurement: the write is not taken, nothing is repaired
+    assert before["n"] == 10 and before["player"] is False and before["d"] == 300
+    # the measurement: the write is not taken
     rs = h.rcon_raw(
         "/silent-command local s = game.surfaces.nauvis "
         "local c = s.find_entities_filtered{name = 'character'}[1] "
@@ -85,14 +99,26 @@ def test_repair_state_is_ignored_without_a_player_so_repair_is_refused(h):
         "rcon.print(tostring(c.repair_state.repairing))")
     assert rs.strip() == "false"
     start_run(h)
+    wait_ticks(h, "w0", 30)
+    assert health(h, turret) == hp_t and packs(h) == before
+    # the repair: the game's rule, applied by the mod
     act(h, "r1", "repair", {"x": x + 6, "y": y + 1})
-    s = wait_end(h, "r1")
-    print("repair:", s)
-    assert (s["status"], s["reason"]) == ("blocked", "cannot_repair")
-    assert s["report"]["targets"] == 2 and s["report"]["remaining_total"] == 2
-    assert s["report"]["remaining"][0]["unit_number"] in (turret, wall)
-    assert health(h, turret) == hp_t and health(h, wall) == hp_w
-    assert packs(h) == before
+    s = wait_end(h, "r1", timeout_s=60)
+    print("repair:", s, "damage:", 400 - hp_t, 350 - hp_w)
+    assert s["status"] == "finished", s
+    assert health(h, turret) == 400 and health(h, wall) == 350
+    rep = s["report"]
+    assert rep["repaired"] == 2 and rep["targets"] == 2 and rep["remaining_total"] == 0
+    assert rep["health_restored"] == pytest.approx((400 - hp_t) + (350 - hp_w), abs=0.1)
+    # durability: 1 per 2 health on the turret, 1 per 4 on the wall
+    used = (400 - hp_t) / 2 + (350 - hp_w) / 4
+    after = packs(h)
+    print("packs:", before, "->", after, "durability used:", used)
+    assert after["n"] == 10 and after["d"] == pytest.approx(300 - used, abs=0.01)
+    assert rep["packs_used"] == pytest.approx(used / 300, abs=0.01)
+    assert rep["packs_left"] == 10
+    # time: 1 durability a tick, so `used` ticks of repair (+ the first tick and the hand-over)
+    assert used <= rep["ticks"] <= used + 5, (rep["ticks"], used)
 
 
 def test_repair_without_packs_and_with_nothing_damaged(h):
@@ -108,22 +134,30 @@ def test_repair_without_packs_and_with_nothing_damaged(h):
     assert s["report"]["packs_left"] == 0 and s["report"]["targets"] == 1
 
 
-def test_repair_restores_full_health_and_uses_packs(h):
-    if not packs(h)["player"]:
-        pytest.skip("no player controls the test character (server-only harness): the game "
-                    "ignores repair_state without one (measured in the test above)")
-    x, y, (turret, wall, wall2) = site(h)
-    damage(h, turret, 250)
-    damage(h, wall, 200)
-    ok(h, "dev_give", {"items": {"repair-pack": 10}})
+def test_repair_uses_up_packs_and_blocks_when_they_run_out(h):
+    x, y, (turret, _, _) = site(h)
+    t2 = ok(h, "dev_place", {"name": "gun-turret", "positions": [{"x": x + 5, "y": y + 3}]})
+    turret2 = t2["unit_numbers"][0]
+    h.placed.append(turret2)
+    damage(h, turret, 380)
+    damage(h, turret2, 380)
+    hp1, hp2 = health(h, turret), health(h, turret2)
+    need = (800 - hp1 - hp2) / 2            # 2 health per durability on a gun turret
+    assert need > 300                       # more than one pack holds
+    ok(h, "dev_give", {"items": {"repair-pack": 1}})
     start_run(h)
-    act(h, "r1", "repair", {"x": x + 6, "y": y + 1})
-    s = wait_end(h, "r1", timeout_s=120)
-    print("repair:", s)
-    assert s["status"] == "finished", s
-    assert health(h, turret) == 400 and health(h, wall) == 350
-    assert s["report"]["repaired"] == 2 and s["report"]["packs_used"] > 0
-    assert packs(h)["n"] < 10
+    act(h, "r1", "repair", {"x": x + 6, "y": y + 2})
+    s = wait_end(h, "r1", timeout_s=60)
+    print("repair:", s, "need:", need)
+    assert (s["status"], s["reason"]) == ("blocked", "no_repair_packs"), s
+    assert packs(h)["n"] == 0
+    rep = s["report"]
+    restored = (health(h, turret) - hp1) + (health(h, turret2) - hp2)
+    # one pack: 300 durability = 600 health on gun turrets, 1 durability a tick
+    assert restored == pytest.approx(600, abs=0.01)
+    assert rep["packs_used"] == 1 and rep["remaining_total"] == 1
+    assert rep["health_restored"] == pytest.approx(600, abs=0.1)
+    assert 300 <= rep["ticks"] <= 306, rep["ticks"]
 
 
 def test_damaged_defences_show_in_area_status_and_the_rating(h):
