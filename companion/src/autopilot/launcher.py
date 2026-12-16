@@ -344,11 +344,18 @@ def verdict(text: str | None) -> dict:
 
 # ------------------------------------------------------------------ argv and env
 
+# The env setting that names the model of a player other than Claude Code.
+PLAYER_MODEL_ENV = {"codex": "AUTOPILOT_CODEX_MODEL", "gemini": "AUTOPILOT_GEMINI_MODEL",
+                    "local": "AUTOPILOT_LOCAL_MODEL"}
+
+
 def claude_command(settings: Settings) -> list[str]:
     if settings.player == "local":  # the own agent loop (localplayer.py), same argv subset
         return [sys.executable, "-m", "autopilot.localplayer"]
     if settings.player == "codex":  # OpenAI's Codex CLI behind the same argv (codexplayer.py)
         return [sys.executable, "-m", "autopilot.codexplayer"]
+    if settings.player == "gemini":  # Google's Gemini CLI behind the same argv (geminiplayer.py)
+        return [sys.executable, "-m", "autopilot.geminiplayer"]
     b = settings.claude_bin
     return [b] if isinstance(b, (str, os.PathLike)) else [str(x) for x in b]
 
@@ -389,9 +396,8 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
     env["CLAUDE_CONFIG_DIR"] = str(settings.claude_config_dir)
     env["MCP_TOOL_TIMEOUT"] = MCP_TOOL_TIMEOUT_MS
     env.update(ISOLATION_ENV)
-    if settings.player_model_id and settings.player in ("codex", "local"):  # the window's choice
-        env["AUTOPILOT_CODEX_MODEL" if settings.player == "codex" else "AUTOPILOT_LOCAL_MODEL"] = \
-            settings.player_model_id
+    if settings.player_model_id and settings.player in PLAYER_MODEL_ENV:  # the window's choice
+        env[PLAYER_MODEL_ENV[settings.player]] = settings.player_model_id
     if settings.player == "codex" and settings.effort in ("low", "medium", "high"):
         env["AUTOPILOT_CODEX_EFFORT"] = settings.effort
     if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login

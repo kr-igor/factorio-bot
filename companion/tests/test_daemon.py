@@ -371,9 +371,12 @@ async def test_the_player_model_reaches_the_game_for_each_player_kind(
         fake_game, fake_claude, dsettings, monkeypatch):
     monkeypatch.setenv("AUTOPILOT_LOCAL_MODEL", "my-local-model")
     monkeypatch.setenv("AUTOPILOT_CODEX_MODEL", "gpt-6.2-sol")
+    monkeypatch.setenv("AUTOPILOT_GEMINI_MODEL", "gemini-3.8-flash")
+    # every kind launches the fake: never a real Codex or Gemini CLI
+    monkeypatch.setattr(launcher, "claude_command", lambda s: list(dsettings.claude_bin))
     dsettings.claude_model = "claude-haiku-5-5"
     for kind, model in (("claude", "claude-haiku-5-5"), ("local", "my-local-model"),
-                        ("codex", "gpt-6.2-sol")):
+                        ("codex", "gpt-6.2-sol"), ("gemini", "gemini-3.8-flash")):
         dsettings.player = kind
         fake_game.model = fake_game.model_player = None
         d = Daemon(dsettings)

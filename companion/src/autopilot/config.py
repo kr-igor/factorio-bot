@@ -14,7 +14,7 @@ minutes between checkpoint saves, default 30; 0: none on a timer), AUTOPILOT_CHE
 (comma-separated technologies whose research finishing saves a checkpoint; default: the green
 science path, CHECKPOINT_TECHS).
 Planner and executor (delegate.py): AUTOPILOT_PLANNER and AUTOPILOT_EXECUTOR, each
-`[claude|codex|local:]model`, with AUTOPILOT_PLANNER_EFFORT and AUTOPILOT_EXECUTOR_EFFORT. The
+`[claude|codex|gemini|local:]model`, with AUTOPILOT_PLANNER_EFFORT and AUTOPILOT_EXECUTOR_EFFORT. The
 planner defaults to AUTOPILOT_PLAYER / AUTOPILOT_CLAUDE_MODEL / AUTOPILOT_EFFORT (these name the
 same thing; the PLANNER ones win); the executor defaults to the planner's model and effort, which
 is no split: no `delegate` tool, the prompt unchanged. A different executor model, player or
@@ -23,7 +23,7 @@ before it yields, default 100), AUTOPILOT_DELEGATE_CONTINUE_S (wall seconds cont
 waits for it, default 300, less when an alert comes) and AUTOPILOT_DELEGATE_GRACE_S (seconds the executor has to
 report after its call budget is used, default 20).
 Area specialists (areas.py): AUTOPILOT_SPECIALISTS ("all" or a comma list of power, research,
-defence, logistics, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|local:]model`; default the
+defence, logistics, supply; default none), AUTOPILOT_SPECIALIST (`[claude|codex|gemini|local:]model`; default the
 executor's, else the planner's), AUTOPILOT_SPECIALIST_<AREA> (one area's own model, e.g.
 AUTOPILOT_SPECIALIST_POWER=claude-sonnet-5-5) and AUTOPILOT_SPECIALIST_EFFORT, AUTOPILOT_SPECIALIST_AUTO (1, the
 default: alerts wake them; 0: only the planner's `specialist` call), AUTOPILOT_SPECIALIST_COOLDOWN_S
@@ -138,11 +138,15 @@ DEFAULT_CHOICES = (("claude", "claude-fable-5-2", "Fable 5.2"),
 DEFAULT_CODEX_CHOICES = (("codex", "gpt-6.2-astra", "Codex Astra"),
                          ("codex", "gpt-6.2-sol", "Codex Sol"),
                          ("codex", "gpt-6-luna", "Codex Luna"))
+# The Gemini CLI's models (AUTOPILOT_GEMINI_MODELS, comma-separated `id[=label]`, replaces these).
+DEFAULT_GEMINI_CHOICES = (("gemini", "gemini-3.1-pro-preview", "Gemini 3.1 Pro"),
+                          ("gemini", "gemini-3.8-flash", "Gemini 3.8 Flash"))
+PLAYERS = ("claude", "local", "codex", "gemini")
 
 
 def _parse_choices(raw: str) -> list[dict]:
-    """AUTOPILOT_MODEL_CHOICES: comma-separated `[player:]id[=label]` (player claude, local or
-    codex; default claude)."""
+    """AUTOPILOT_MODEL_CHOICES: comma-separated `[player:]id[=label]` (player claude, local,
+    codex or gemini; default claude)."""
     out = []
     for item in raw.split(","):
         item = item.strip()
@@ -153,22 +157,33 @@ def _parse_choices(raw: str) -> list[dict]:
         if ":" in head:
             player, _, head = head.partition(":")
             player = player.strip()
-        if player not in ("claude", "local", "codex") or not head.strip():
+        if player not in PLAYERS or not head.strip():
             raise ValueError(f"AUTOPILOT_MODEL_CHOICES: bad item {item!r} "
-                             "(want [claude|local|codex:]id[=label])")
+                             "(want [claude|local|codex|gemini:]id[=label])")
         out.append({"id": head.strip(), "label": label.strip() or head.strip(), "player": player})
     return out
 
 
 def default_choices(env: Mapping[str, str]) -> list[dict]:
     """The built-in list: the four Claude models; Codex Astra, Sol and Luna (and AUTOPILOT_CODEX_MODEL) when the codex binary is found; the
-    local model when any AUTOPILOT_LOCAL_* is set."""
+    Gemini models (AUTOPILOT_GEMINI_MODELS, else Gemini 3.1 Pro and 3.8 Flash, and
+    AUTOPILOT_GEMINI_MODEL) when the gemini binary is found; the local model when any
+    AUTOPILOT_LOCAL_* is set."""
     out = [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CHOICES]
     if shutil.which(env.get("AUTOPILOT_CODEX_BIN") or "codex"):
         out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CODEX_CHOICES]
         own = env.get("AUTOPILOT_CODEX_MODEL")
         if own and own not in {c["id"] for c in out}:
             out.append({"id": own, "label": f"Codex ({own})", "player": "codex"})
+    if shutil.which(env.get("AUTOPILOT_GEMINI_BIN") or "gemini"):
+        listed = env.get("AUTOPILOT_GEMINI_MODELS", "").strip()
+        if listed:
+            out += [dict(c, player="gemini") for c in _parse_choices(listed)]
+        else:
+            out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_GEMINI_CHOICES]
+        own = env.get("AUTOPILOT_GEMINI_MODEL")
+        if own and own not in {c["id"] for c in out}:
+            out.append({"id": own, "label": f"Gemini ({own})", "player": "gemini"})
     if any(k.startswith("AUTOPILOT_LOCAL_") for k in env):
         model = env.get("AUTOPILOT_LOCAL_MODEL") or "default"
         out.append({"id": model, "label": f"Local model ({model})", "player": "local"})
@@ -177,8 +192,8 @@ def default_choices(env: Mapping[str, str]) -> list[dict]:
 
 def _player(value: str | None) -> str:
     v = (value or "claude").strip().lower()
-    if v not in ("claude", "local", "codex"):
-        raise ValueError(f"AUTOPILOT_PLAYER must be claude, local or codex, not {value!r}")
+    if v not in PLAYERS:
+        raise ValueError(f"AUTOPILOT_PLAYER must be claude, local, codex or gemini, not {value!r}")
     return v
 
 
@@ -202,8 +217,8 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
         if not raw:
             return None, None
         head, sep, rest = raw.partition(":")
-        player, model = (head.strip().lower(), rest) if sep and head.strip().lower() in (
-            "claude", "local", "codex") else (None, raw)
+        player, model = (head.strip().lower(), rest) if sep and head.strip().lower() in \
+            PLAYERS else (None, raw)
         return player, model.strip() or None
 
     p_player, p_model = spec("AUTOPILOT_PLANNER")
@@ -221,9 +236,9 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
 
 
 def _player_model(raw: str) -> tuple[str | None, str | None]:
-    """`[claude|local|codex:]model` as (player or None, model or None)."""
+    """`[claude|local|codex|gemini:]model` as (player or None, model or None)."""
     head, sep, rest = raw.partition(":")
-    if sep and head.strip().lower() in ("claude", "local", "codex"):
+    if sep and head.strip().lower() in PLAYERS:
         return head.strip().lower(), rest.strip() or None
     return None, raw
 
@@ -327,9 +342,11 @@ class Settings:
     # reports is trimmed to AUTOPILOT_LOCAL_CONTEXT (60000), so set AUTOPILOT_HANDOFF_TOKENS
     # below that (about 50000) if handoffs are wanted; the default 100000 is not forced. "codex":
     # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
-    # keeps and compacts its own context, so the daemon's handoff never fires for it.
+    # keeps and compacts its own context, so the daemon's handoff never fires for it. "gemini":
+    # autopilot.geminiplayer runs Google's Gemini CLI (AUTOPILOT_GEMINI_* in geminiplayer.py),
+    # which also keeps and compresses its own context.
     player: str = "claude"
-    # The model id a local / codex player uses when the window chose it (None: its own env).
+    # The model id a local / codex / gemini player uses when the window chose it (None: its own env).
     player_model_id: str | None = None
     # The window's Model options [{id, label, player}] (AUTOPILOT_MODEL_CHOICES; None: the
     # built-in list, default_choices).
@@ -494,14 +511,18 @@ class Settings:
 
     def player_model(self) -> tuple[str | None, str]:
         """The model the chosen player uses, and the player kind: what the panel shows. Claude:
-        claude_model (None: the account default, unnamed); local / codex: the model their own
-        config would use (AUTOPILOT_LOCAL_MODEL / AUTOPILOT_CODEX_MODEL)."""
+        claude_model (None: the account default, unnamed); local / codex / gemini: the model their
+        own config would use (AUTOPILOT_LOCAL_MODEL / AUTOPILOT_CODEX_MODEL /
+        AUTOPILOT_GEMINI_MODEL)."""
         if self.player == "local":
             from autopilot import localplayer
             return self.player_model_id or localplayer.Config().model, "local"
         if self.player == "codex":
             from autopilot import codexplayer
             return self.player_model_id or codexplayer.Config().model, "codex"
+        if self.player == "gemini":
+            from autopilot import geminiplayer
+            return self.player_model_id or geminiplayer.Config().model, "gemini"
         return self.claude_model, "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is

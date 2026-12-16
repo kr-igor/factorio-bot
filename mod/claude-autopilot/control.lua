@@ -313,7 +313,7 @@ bridge.register("ap_poll", function(args)
 end)
 
 -- ap_start {run_id, pause_while_thinking?, model?, player?}: model (a string) and player
--- ("claude" | "local" | "codex") are display only (the panel's model line); none: no line.
+-- ("claude" | "local" | "codex" | "gemini") are display only (the panel's model line); none: no line.
 -- ap_start {run_id, pause_while_thinking?}: the run option pause_while_thinking (a boolean; left
 -- out: true) says whether the game pauses whenever no command runs (true) or keeps running
 -- between commands (false: the player's decision, 2026-12-09; run.lua). Reply: {paused,

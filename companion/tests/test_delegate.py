@@ -281,6 +281,7 @@ async def test_take_back_kills_the_executor(daemon, fake_game, fake_claude, spli
 
 @pytest.mark.parametrize("player,model,env_key", [
     ("codex", "gpt-6.2-sol", "AUTOPILOT_CODEX_MODEL"),
+    ("gemini", "gemini-3.8-flash", "AUTOPILOT_GEMINI_MODEL"),
     ("local", "my-local", "AUTOPILOT_LOCAL_MODEL")])
 async def test_other_players_launch_as_executor(daemon, fake_game, fake_claude, split, monkeypatch,
                                                player, model, env_key):

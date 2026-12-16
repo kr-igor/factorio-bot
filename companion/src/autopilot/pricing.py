@@ -1,4 +1,4 @@
-"""Approximate on-demand Claude API prices, USD per million tokens (as of 2026-11).
+"""Approximate on-demand Claude and Gemini API prices, USD per million tokens (as of 2026-11).
 
 The figure is an estimate of what the tokens would cost at API rates. A subscription bills
 differently, so it is always shown as approximate. Cache writes cost 1.25x input for the 5-minute
@@ -6,7 +6,7 @@ cache and 2x for the 1-hour cache; cache reads 0.1x. Haiku 5.5's table is for pr
 tokens or fewer (input + cache tokens of one request); above that the request is priced at the
 long-prompt rates ($0.50 input, $2.50 output, the cache prices scaled the same way).
 
-Unknown models (Codex, a local model, a new Claude) have no price: the window shows tokens only,
+Unknown models (Codex, other Gemini models, a local model, a new Claude) have no price: the window shows tokens only,
 unless rates come from the environment:
   AUTOPILOT_PRICE_<MODEL>  "input,output" or "input,output,cache_write_5m,cache_write_1h,cache_read"
                            (USD per million; the model name upper-cased, non-alphanumerics -> _,
@@ -50,6 +50,14 @@ BUILTIN: dict[str, Rates] = {
     "claude-sonnet-5-5": Rates(2.00, 10.00, 2.50, 4.00, 0.10),
     "claude-haiku-5-5": Rates(0.10, 0.50, 0.125, 0.20, 0.01,
                               long=Rates.from_io(0.50, 2.50)),
+    # Gemini API paid tier, Standard (https://ai.google.dev/gemini-api/docs/pricing, read
+    # 2026-12-16). Caching is implicit: the CLI reports no cache writes (the write rates are the
+    # usual multiples, never used), cache reads 0.1x.
+    # 3.1 Pro: the rates for prompts up to 200k tokens ($4 / $18 / $0.40 above; the player's
+    # context stays far below). 3.8 Flash: the rates through 2026-12-31 ($1.50 / $7.50 / $0.15
+    # from 2027-01-01). A Gemini CLI signed in with a Google account uses its free daily quota.
+    "gemini-3.1-pro-preview": Rates.from_io(2.00, 12.00, cr=0.20),
+    "gemini-3.8-flash": Rates.from_io(0.75, 3.75, cr=0.075),
 }
 
 
