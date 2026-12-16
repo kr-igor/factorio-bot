@@ -349,7 +349,7 @@ class Settings:
     # with a context under warm_max_context tokens, at most warm_max_reuses times in a row.
     # warm_s 0: every session starts fresh.
     warm_s: float = 270.0
-    warm_max_context: int = 40_000
+    warm_max_context: int = 20_000  # past ~20k the carried history re-read costs more than the write saved
     warm_max_reuses: int = 8
     # Area specialists (areas.py): the areas on (none: no `specialist`, no alerts); their model
     # (None: the executor's, else the planner's).
@@ -559,7 +559,7 @@ class Settings:
             "delegate_grace_s": _non_negative(env, "AUTOPILOT_DELEGATE_GRACE_S", 20.0),
             "delegate_min_calls": int(_non_negative(env, "AUTOPILOT_DELEGATE_MIN_CALLS", 25)),
             "warm_s": _non_negative(env, "AUTOPILOT_WARM_S", 270.0),
-            "warm_max_context": int(_non_negative(env, "AUTOPILOT_WARM_MAX_CONTEXT", 40_000)),
+            "warm_max_context": int(_non_negative(env, "AUTOPILOT_WARM_MAX_CONTEXT", 20_000)),
             "warm_max_reuses": int(_non_negative(env, "AUTOPILOT_WARM_MAX_REUSES", 8)),
             "model_choices": tuple(_parse_choices(env["AUTOPILOT_MODEL_CHOICES"]))
             if env.get("AUTOPILOT_MODEL_CHOICES") else tuple(default_choices(env)),
