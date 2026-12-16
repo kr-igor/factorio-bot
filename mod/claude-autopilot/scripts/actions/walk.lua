@@ -16,7 +16,14 @@
 -- the goal, probed every 32 tiles along the straight line, at most 200 probes).
 -- A no_path first retries once from the nearest free spot, but only when the character's box
 -- really collides at its position (a box query that leaves the character itself out), not on a
--- rounding difference.
+-- rounding difference. A no_path report carries `detail`: what is known about the goal (a
+-- building or tile there, the nearest free ground) or that the way there is closed.
+-- A goal inside something the character collides with (a building's own position: live run
+-- 2026-12-16, walk_to a furnace's or drill's position was no_path 9 times in 40 minutes) is
+-- moved to the nearest free ground around it, when none lies within the tolerance less
+-- GOAL_RING (rings GOAL_RING apart up to the entity's size + GOAL_MARGIN tiles; on a ring the
+-- point nearest the character, so the near side): report.goal_adjusted {from, to, because =
+-- "<name> stands there"}.
 -- Belts: stepping across a belt is fine; walking along one is not (it carries the character and
 -- slows it). When the path found runs over belts for more than MAX_ON_BELT tiles in a row, a
 -- second path is asked with belts as obstacles; it is taken when it is at most DETOUR_FACTOR x
@@ -120,6 +127,34 @@ local function start_collides(c)
     return #c.surface.find_tiles_filtered{area = area, collision_mask = layers, limit = 1} > 0
   end)
   return ok and v == true
+end
+
+-- The first entity (other than the character) whose collision box covers `p` and that the
+-- character collides with; nil when none.
+local function occupant(c, p)
+  local ok, v = pcall(function()
+    local layers = {}
+    for name in pairs(c.prototype.collision_mask.layers) do layers[#layers + 1] = name end
+    local area = {{p.x - 0.01, p.y - 0.01}, {p.x + 0.01, p.y + 0.01}}
+    for _, e in pairs(c.surface.find_entities_filtered{area = area, collision_mask = layers}) do
+      if e ~= c then return e end
+    end
+    return nil
+  end)
+  if ok then return v end
+  return nil
+end
+
+-- The tile at `p` the character collides with (water, a wall of the map); nil when none.
+local function blocking_tile(c, p)
+  local ok, v = pcall(function()
+    local layers = {}
+    for name in pairs(c.prototype.collision_mask.layers) do layers[#layers + 1] = name end
+    local area = {{p.x - 0.01, p.y - 0.01}, {p.x + 0.01, p.y + 0.01}}
+    return c.surface.find_tiles_filtered{area = area, collision_mask = layers, limit = 1}[1]
+  end)
+  if ok then return v end
+  return nil
 end
 
 local BELT_LAYER = "transport_belt"
@@ -324,9 +359,95 @@ local function stand_off_belt(c, goal, tol)
   return nil
 end
 
----------------------------------------------------------------------------- enemies
-
 local function pos_of(p) return {x = round(p.x), y = round(p.y)} end
+
+local GOAL_RING = 0.5     -- tiles between the rings searched around an occupied goal
+local GOAL_MARGIN = 2     -- tiles past the occupant's box the search goes
+local GOAL_MAX = 16       -- tiles: the farthest ring
+
+-- The nearest free point around `goal` (the character's box collides with nothing there; off
+-- belts when `belts`), searched on rings GOAL_RING apart up to `max_r`; on each ring the point
+-- nearest the character. nil when there is none.
+local function nearest_free(c, goal, max_r, belts)
+  local from = c.position
+  for r = GOAL_RING, max_r, GOAL_RING do
+    local n = math.max(8, math.floor(2 * math.pi * r / 0.25))
+    local best, best_d = nil, nil
+    for i = 0, n - 1 do
+      local a = 2 * math.pi * i / n
+      local p = {x = goal.x + r * math.cos(a), y = goal.y + r * math.sin(a)}
+      if not blocked_at(c, p) and not (belts and on_belt(c.surface, p)) then
+        local d = geom.distance(from, p)
+        if best_d == nil or d < best_d then best, best_d = p, d end
+      end
+    end
+    if best then return best, r end
+  end
+  return nil
+end
+
+-- How far the occupant's box reaches from `p` (tiles), at most GOAL_MAX - GOAL_MARGIN.
+local function reach_of(e, p)
+  local ok, v = pcall(function()
+    local b = e.bounding_box
+    local lt, rb = b.left_top or b[1], b.right_bottom or b[2]
+    local x1, y1, x2, y2 = lt.x or lt[1], lt.y or lt[2], rb.x or rb[1], rb.y or rb[2]
+    local dx = math.max(math.abs(p.x - x1), math.abs(x2 - p.x))
+    local dy = math.max(math.abs(p.y - y1), math.abs(y2 - p.y))
+    return math.sqrt(dx * dx + dy * dy)
+  end)
+  local r = (ok and finite(v)) and v or 3
+  return math.min(r, GOAL_MAX - GOAL_MARGIN)
+end
+
+-- A goal inside an entity the character collides with, and no free ground within the
+-- tolerance: the goal moved to the nearest free ground around it (report.goal_adjusted).
+local function adjust_occupied_goal(ctx)
+  local c, slot = ctx.character, ctx.slot
+  local e = occupant(c, slot.goal)
+  if e == nil then return end
+  local p, r = nearest_free(c, slot.goal, reach_of(e, slot.goal) + GOAL_MARGIN, slot.belt_check)
+  -- (free ground just inside the radius is not enough: live, a stone furnace with free ground 0.99
+  -- tiles from its centre was no_path with tolerance 1)
+  if p == nil or r <= slot.tolerance - GOAL_RING then return end
+  slot.goal_adjusted = {from = pos_of(slot.goal), to = pos_of(p),
+                        because = tostring(e.name or "something") .. " stands there"}
+  ctx.note("goal_adjusted", slot.goal_adjusted)
+  slot.goal = {x = p.x, y = p.y}
+end
+
+-- What is known about a goal no path was found to (report.detail of no_path).
+local function no_path_detail(ctx)
+  local c, slot = ctx.character, ctx.slot
+  local g = slot.goal
+  local at = "(" .. round(g.x) .. ", " .. round(g.y) .. ")"
+  local e = occupant(c, g)
+  local tile = e == nil and blocking_tile(c, g) or nil
+  local why
+  if e ~= nil then
+    why = "the goal " .. at .. " is inside " .. tostring(e.name or "something")
+  elseif tile ~= nil then
+    why = "the goal " .. at .. " is on " .. tostring(tile.name) .. ", which you cannot walk on"
+  else
+    local problem = chunk_problem(c, g)
+    if problem then
+      why = "the goal " .. at .. " lies in an " .. problem .. " chunk"
+    else
+      why = "no way found to " .. at .. " within " .. slot.tolerance ..
+            " tiles: it may be closed in by buildings, water or cliffs"
+    end
+  end
+  if e ~= nil or tile ~= nil then
+    local p = nearest_free(c, g, GOAL_MAX, false)
+    if p then
+      why = why .. "; nearest free ground: (" .. round(p.x) .. ", " .. round(p.y) .. ")"
+    end
+  end
+  if slot.lead_in then why = why .. "; your own position is blocked too" end
+  return why
+end
+
+---------------------------------------------------------------------------- enemies
 
 -- True when the chunk of p or one around it is ungenerated or uncharted (chunk_problem's rules).
 local function near_edge(c, p)
@@ -440,6 +561,7 @@ function walk.start(ctx, args, opts)
   end
   slot.avoid_belts = false
   slot.belt_check = belt_layer_known() and not belt_immune(ctx.character)
+  adjust_occupied_goal(ctx)
   if slot.belt_check and on_belt(ctx.character.surface, slot.goal) then
     -- never end standing on a belt (it carries the character off): the nearest free ground,
     -- within the tolerance if there is any, else up to MAX_SHIFT tiles
@@ -589,6 +711,7 @@ function walk.on_event(ctx, name, ev)
         return nil
       end
     end
+    slot.detail = no_path_detail(ctx)
     return {status = "blocked", reason = "no_path"}
   end
   local pts = {}
@@ -625,7 +748,8 @@ function walk.report(ctx)
   local pos = (c and c.valid) and c.position or slot.last_pos
   return {position = {x = round(pos.x), y = round(pos.y)},
           distance_walked = round(slot.walked or 0), detour = slot.detour,
-          warning = slot.warning, bases = slot.bases, detail = slot.detail}
+          warning = slot.warning, bases = slot.bases, detail = slot.detail,
+          goal_adjusted = slot.goal_adjusted}
 end
 
 function walk.stop(ctx)

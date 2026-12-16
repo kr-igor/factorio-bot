@@ -184,7 +184,7 @@ local function close_walk(ctx)
   slot.walked = (slot.walked or 0) + ((rep and rep.distance_walked) or 0)
   if rep and rep.detail then slot.detail = rep.detail end
   if rep and rep.nearest_charted then slot.nearest_charted = rep.nearest_charted end
-  for _, k in ipairs({"detour", "warning", "bases", "waypoints", "base"}) do
+  for _, k in ipairs({"detour", "warning", "bases", "waypoints", "base", "goal_adjusted"}) do
     if rep and rep[k] ~= nil then slot[k] = rep[k] end
   end
   slot.walk = nil
@@ -917,6 +917,7 @@ function auto.report(ctx)
   local slot = ctx.slot
   out.detour, out.warning, out.bases, out.waypoints, out.base =
     slot.detour, slot.warning, slot.bases, slot.waypoints, slot.base
+  out.goal_adjusted = slot.goal_adjusted
   return out
 end
 

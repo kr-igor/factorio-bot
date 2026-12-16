@@ -1170,13 +1170,16 @@ function world.find_in(surface, f)
     -- for "something overlaps the box"
     if f.collision_mask ~= nil then
       if world.start_collides then out[1] = { valid = true } end
-      -- world.blocked = list of {x1, y1, x2, y2}: ground the character's box collides with
+      -- world.blocked = list of {x1, y1, x2, y2, name?}: ground the character's box collides
+      -- with (a name: an entity of that name stands there)
       local a = f.area and (f.area[1] or f.area.left_top)
       local z = f.area and (f.area[2] or f.area.right_bottom)
       for _, bx in ipairs(world.blocked or {}) do
         if a and (a.x or a[1]) < bx[3] and (z.x or z[1]) > bx[1] and (a.y or a[2]) < bx[4]
            and (z.y or z[2]) > bx[2] then
-          out[#out + 1] = { valid = true }
+          out[#out + 1] = { valid = true, name = bx[5] or "rock-huge",
+                            bounding_box = { left_top = { x = bx[1], y = bx[2] },
+                                             right_bottom = { x = bx[3], y = bx[4] } } }
           break
         end
       end
@@ -1246,7 +1249,17 @@ end
 world.tiles, world.pollution, world.chunks = {}, {}, {}
 world.water_tiles = { water = true, deepwater = true }
 world.surface.find_tiles_filtered = function(f)
-  if f.collision_mask and f.limit then return {} end
+  if f.collision_mask and f.limit then
+    -- world.blocking_tiles = list of {x1, y1, x2, y2, name}: tiles the character collides with
+    local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
+    for _, bx in ipairs(world.blocking_tiles or {}) do
+      if (a.x or a[1]) < bx[3] and (b.x or b[1]) > bx[1] and (a.y or a[2]) < bx[4]
+         and (b.y or b[2]) > bx[2] then
+        return { { name = bx[5], position = { x = bx[1], y = bx[2] } } }
+      end
+    end
+    return {}
+  end
   local a, b = f.area[1] or f.area.left_top, f.area[2] or f.area.right_bottom
   local x1, y1, x2, y2 = a.x or a[1], a.y or a[2], b.x or b[1], b.y or b[2]
   local out = {}

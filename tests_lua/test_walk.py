@@ -314,3 +314,75 @@ def test_an_unknown_belt_layer_skips_the_check(rt):
     walk(rt, 10, 0)  # the fake has no prototypes.collision_layer
     rt.path_found([(10, 0)])
     assert len(rt.path_requests()) == 1
+
+
+# ---- goals inside a building (live run 2026-12-16: walk_to a furnace's own position, no_path)
+
+def _furnace_at(rt, x, y, name="stone-furnace"):
+    rt.lua.execute(f"world.blocked = world.blocked or {{}}; table.insert(world.blocked, "
+                   f"{{{x - 1}, {y - 1}, {x + 1}, {y + 1}, '{name}'}})")
+
+
+def test_a_goal_inside_a_building_is_moved_to_free_ground_beside_it(rt):
+    _furnace_at(rt, 10, 0)
+    walk(rt, 10, 0)
+    (req,) = rt.path_requests()
+    g = req.params.goal
+    # beside the furnace's box (+-1 tile, the character's half-box 0.2), on the near side
+    assert max(abs(g.x - 10), abs(g.y)) >= 1.2 and math.hypot(g.x - 10, g.y) <= 2
+    assert g.x < 10
+    rt.path_found([(g.x, g.y)])
+    rt.run_ticks(200)
+    s = rt.status("c1")
+    assert s["status"] == "finished"
+    adj = s["report"]["goal_adjusted"]
+    assert adj["from"] == {"x": 10, "y": 0}
+    assert adj["to"] == {"x": round(g.x, 3), "y": round(g.y, 3)}
+    assert adj["because"] == "stone-furnace stands there"
+    # also an event (companion shaping drops it: the report says the same)
+    assert "goal_adjusted" in [e["event"] for e in s["events"]]
+
+
+def test_a_goal_with_free_ground_within_the_tolerance_is_left_to_the_pathfinder(rt):
+    _furnace_at(rt, 10, 0)
+    walk(rt, 10, 0, tolerance=3)
+    (req,) = rt.path_requests()
+    assert req.params.goal.x == 10 and req.params.goal.y == 0
+    rt.path_found([(8, 0)])
+    rt.run_ticks(200)
+    s = rt.status("c1")
+    assert s["status"] == "finished" and "goal_adjusted" not in s["report"]
+
+
+def test_a_free_goal_is_not_adjusted(rt):
+    walk(rt, 10, 0)
+    (req,) = rt.path_requests()
+    assert req.params.goal.x == 10
+    rt.path_found([(10, 0)])
+    rt.run_ticks(200)
+    assert "goal_adjusted" not in rt.status("c1")["report"]
+
+
+def test_no_path_detail_names_what_is_at_the_goal(rt):
+    walk(rt, 10, 0)
+    _furnace_at(rt, 10, 0, name="boiler")  # placed after the walk started
+    rt.path_failed()
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "no_path"
+    d = s["report"]["detail"]
+    assert "inside boiler" in d and "nearest free ground" in d
+
+
+def test_no_path_detail_names_water_at_the_goal(rt):
+    rt.lua.execute("world.blocking_tiles = {{5, -5, 15, 5, 'water'}}")
+    walk(rt, 10, 0)
+    rt.path_failed()
+    d = rt.status("c1")["report"]["detail"]
+    assert "on water" in d and "(4." in d  # the shore toward the character
+
+
+def test_no_path_detail_for_a_free_goal_says_the_way_is_closed(rt):
+    walk(rt, 10, 0)
+    rt.path_failed()
+    d = rt.status("c1")["report"]["detail"]
+    assert "no way found to (10, 0)" in d

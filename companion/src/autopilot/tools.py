@@ -6113,7 +6113,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         1 tile of it. Game time passes while you walk. finished:
         report.position, distance_walked, detour?, warning?. blocked: goal_in_enemy_zone,
         enemy_on_route (report.bases, waypoints), goal_uncharted (report.nearest_charted: the
-        last charted point toward it), no_path (choose another point) or stuck (walk around it in
+        last charted point toward it), no_path (report.detail says why) or stuck (walk around it in
         shorter legs). Paths go only through charted land (about 2 chunks around you are revealed
         as you walk): for a long trip, walk to its edge and go on from there."""
         args = {"x": x, "y": y, "why": why, "car": car, "through_enemies": through_enemies}
