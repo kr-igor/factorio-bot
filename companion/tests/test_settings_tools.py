@@ -23,7 +23,6 @@ async def test_schemas_and_groups(tools):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("set_filters", {"unit_number": 5, "items": ["coal"]}),                    # no why
     ("set_filters", {"unit_number": 5, "why": "w"}),                           # nothing to set
     ("set_filters", {"unit_number": 5, "items": ["Coal"], "why": "w"}),
     ("set_filters", {"unit_number": 5, "items": ["a"] * 6, "why": "w"}),

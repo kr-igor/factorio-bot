@@ -18,7 +18,6 @@ async def test_schemas_and_groups(tools):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("wire", {"from": 1, "to": 2, "color": "red"}),                             # no why
     ("wire", {"from": 1, "to": 2, "color": "blue", "why": "w"}),
     ("wire", {"from": 1, "to": 0, "color": "red", "why": "w"}),
     ("wire", {"from": 1, "to": 2, "color": "red", "to_side": "left", "why": "w"}),

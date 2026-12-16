@@ -243,3 +243,51 @@ def test_gun_turret_magazines_in_and_out_then_service(h):
     a = h.rcon("ap_area_status", {"x1": -8, "y1": -2, "x2": 8, "y2": 8})
     assert a["machines"]["gun-turret"] == {"no_ammo": 2}, a
     assert {p["unit_number"] for p in a["problems"]} == {unit, unit2}
+
+
+# ------------------------------------------------------------------ beyond 64 tiles: walk there
+
+def test_take_and_pickup_walk_to_a_building_beyond_64_tiles(h, tmp_path):
+    """A building of yours 80 tiles away: the mod finds it among your buildings (not only within
+    64 tiles), its out_of_reach report names where it stands, and the companion walks there and
+    tries once more (walked_into_reach)."""
+    import asyncio
+
+    from test_ingame_actions import end_any_run
+    from test_ingame_build_plan import companion
+    r = h.rcon("dev_find", {"what": "clear_area", "w": 8, "h": 8})
+    assert r.get("left_top"), r
+    cx, cy = r["left_top"]["x"] + 4.5, r["left_top"]["y"] + 4.5
+    units = h.rcon("dev_place", {"name": "wooden-chest",
+                                 "positions": [{"x": cx, "y": cy}, {"x": cx + 2, "y": cy}]})
+    chest, other = units["unit_numbers"]
+    h.built.extend([chest, other])
+    assert h.rcon("dev_insert", {"unit_number": chest, "items": {"coal": 7}})["ok"] is True
+    teleport(h, cx + 80, cy)
+    stock(h)
+    start_run(h)
+    settings, client, game, Run, build_server = companion(h, tmp_path)
+
+    async def main():
+        await client.connect()
+        setup = await game.setup(lineage_id="ingamereach0123456789abc")
+        run = Run.create(settings.runs_dir, "ingame-reach", "test", setup, {})
+        server = build_server(game, run, settings)
+        took = await server.dispatch("take", {"unit_number": chest, "why": "fetch the coal"})
+        print("take:", took)
+        assert took["status"] == "finished", took
+        assert took["report"]["moved"] == {"coal": 7} and "walked_into_reach" in took, took
+        await asyncio.to_thread(teleport, h, cx - 80, cy)
+        picked = await server.dispatch("pickup", {"unit_number": other})  # no why: defaulted
+        print("pickup:", picked)
+        assert picked["status"] == "finished" and "walked_into_reach" in picked, picked
+        assert picked["report"]["gained"].get("wooden-chest") == 1, picked
+        calls = [e for e in run.timeline_entries() if e["kind"] == "tool_call"]
+        assert calls[-1]["why_default"] is True and calls[-1]["why"] == "pickup"
+        await client.close()
+
+    try:
+        asyncio.run(main())
+    finally:
+        end_any_run(h)
+    assert inventory(h).get("coal") == 7

@@ -24,7 +24,6 @@ async def test_schema_and_groups(tools):
 
 
 @pytest.mark.parametrize("args", [
-    {"x": 1, "y": 2},                              # no why
     {"x": 1, "why": "w"},
     {"x": "a", "y": 2, "why": "w"},
     {"x": 1, "y": 2, "radius": 0, "why": "w"},

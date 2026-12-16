@@ -351,6 +351,11 @@ def _check_why(args: dict) -> None:
                        "action")
 
 
+def _why_missing(why: Any) -> bool:
+    """No why given (absent, null or blank): the call takes a default one (dispatch)."""
+    return why is None or isinstance(why, str) and not why.strip()
+
+
 def _given(args: dict, key: str) -> bool:
     return args.get(key) is not None
 
@@ -395,6 +400,87 @@ def _lenient(args: dict, allowed: set | frozenset | None,
     return out
 
 
+# Wrong argument names the models send most (live run 2026-12-16: ~250 refused calls), per tool:
+# {wrong: canonical}. Applied by _aliases only when the canonical name is absent and the wrong one
+# is not a parameter of the tool; anything else unknown stays an error.
+ARG_ALIASES: dict[str, dict[str, str]] = {
+    "place": {"name": "item"},
+    "craft": {"item": "recipe"},
+    "stock": {"item": "items"},
+    "tool_help": {"tool": "name"},
+    "take": {"from": "unit_number"},
+}
+SCAN_BOX = ("x1", "y1", "x2", "y2")
+# insert's slot is the game's choice (as a click): an `inventory` naming one of these is dropped
+INSERT_SLOTS_DROPPED = ("fuel", "input", "chest", "ammo", "any", "main", "default")
+
+
+def _as_number(v: Any) -> float | None:
+    if _is_number(v):
+        return v
+    if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
+        return float(v)
+    return None
+
+
+def _aliases(tool: str, args: dict, allowed: dict[str, set],
+             have: Callable[[str], bool]) -> tuple[str, dict, dict]:
+    """The call with the wrong argument names the models use most put right (ARG_ALIASES and the
+    shapes below): (tool, args, aliased {given: taken as}). `have(tool)`: the session has it."""
+    own = allowed.get(tool)
+    if own is None:
+        return tool, args, {}
+    out, aliased = dict(args), {}
+
+    def absent(k: str) -> bool:
+        return out.get(k) is None
+
+    for wrong, canon in ARG_ALIASES.get(tool, {}).items():
+        if wrong in out and wrong not in own and absent(canon):
+            v = out.pop(wrong)
+            if tool == "stock" and isinstance(v, str):
+                v = [v]
+            out[canon] = v
+            aliased[wrong] = canon
+    if tool == "scan" and all(k in out for k in SCAN_BOX) and absent("x") and absent("y"):
+        box = [_as_number(out[k]) for k in SCAN_BOX]
+        if all(v is not None for v in box):
+            x1, y1, x2, y2 = box
+            for k in SCAN_BOX:
+                del out[k]
+            out["x"], out["y"] = (x1 + x2) / 2, (y1 + y2) / 2
+            if absent("radius"):
+                half = math.ceil(max(abs(x2 - x1), abs(y2 - y1)) / 2)
+                out["radius"] = min(max(half, 1), MAX_SCAN_RADIUS)
+            aliased["x1, y1, x2, y2"] = "x, y, radius"
+    if tool == "take" and "items" in out and "items" not in own and absent("item"):
+        v = out["items"]
+        if isinstance(v, dict) and len(v) == 1:
+            (item, n), = v.items()
+            del out["items"]
+            out["item"] = item
+            if absent("count") and _as_number(n) is not None:
+                out["count"] = n
+            aliased["items"] = "item, count"
+        elif isinstance(v, list) and len(v) == 1 and isinstance(v[0], str):
+            del out["items"]
+            out["item"] = v[0]
+            aliased["items"] = "item"
+    if tool == "insert" and "inventory" not in own and out.get("inventory") in \
+            INSERT_SLOTS_DROPPED:
+        del out["inventory"]
+        aliased["inventory"] = "dropped: insert picks the slot as a click does"
+    if tool == "research" and "set" in out and "set" not in own and have("set_research"):
+        v = out.pop("set")
+        if v is True and isinstance(out.get("technology"), str):
+            v = out.pop("technology")
+        if isinstance(v, str) and absent("technology") or isinstance(v, list):
+            out["queue" if isinstance(v, list) else "technology"] = v
+            return "set_research", out, {"research set": "set_research"}
+        out["set"] = v  # not a technology or a queue: refused as an unknown argument
+    return tool, out, aliased
+
+
 def _params_taking(schema: dict, kinds: set) -> frozenset:
     """The parameters whose schema takes one of `kinds` and never a string."""
     out = set()
@@ -436,6 +522,18 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
                            f"gives it ({example}), got {name!r}")
         return {"x": x, "y": y, "name": name}
     raise ArgError("bad_args", "give unit_number (from scan), or x, y and name")
+
+
+def _report_position(result: dict) -> tuple[float, float] | None:
+    """Where an out_of_reach action's target stands, as its report names it (take / insert:
+    report.target, pickup: report.target): a building farther than any read reaches is still
+    walked to (live run 2026-12-16)."""
+    rep = result.get("report")
+    target = rep.get("target") if isinstance(rep, dict) else None
+    p = target.get("position") if isinstance(target, dict) else None
+    if isinstance(p, dict) and _is_number(p.get("x")) and _is_number(p.get("y")):
+        return p["x"], p["y"]
+    return None
 
 
 def _belt_args(args: dict) -> dict[str, Any]:
@@ -1056,9 +1154,20 @@ class FactorioServer(MCPServer):
         t0 = time.monotonic()
         call_perf, perf_token = perf.begin()  # the call's own RCON exchanges (perf.py)
         tick_before, updates = self.game.last_tick, self.game.tick_updates
-        args = _lenient(arguments, self._allowed.get(name), self._structured.get(name),
-                        self._booleans.get(name)) if isinstance(arguments, dict) else {}
+        aliased: dict = {}
+        if isinstance(arguments, dict):
+            name, args, aliased = _aliases(name, arguments, self._allowed,
+                                           lambda t: t in self._handlers)
+            args = _lenient(args, self._allowed.get(name), self._structured.get(name),
+                            self._booleans.get(name))
+        else:
+            args = {}
+        why_default = False
+        if name in ACTION_TOOLS and _why_missing(args.get("why")):
+            # live run 2026-12-16: 165 calls refused for a missing why; the timeline marks it
+            args, why_default = {**args, "why": name}, True
         why = args.get("why") if name in ACTION_TOOLS else None
+        self._why_default = why_default  # a batch's steps take theirs from their tool (_do)
         call_args: dict | None = None  # as given: the off-focus count (delegate.py) reads these
         try:
             if self.gate is not None:
@@ -1207,6 +1316,8 @@ class FactorioServer(MCPServer):
             robots = await self._robots_note(result)
             if robots:
                 result["robots"] = robots
+        if aliased:
+            result["aliased"] = aliased
         repeated = self._repeats.note(name, result)
         if repeated:
             result["repeated"] = repeated
@@ -1247,7 +1358,8 @@ class FactorioServer(MCPServer):
             duration_s=round(time.monotonic() - t0, 3), result_bytes=size,
             perf=call_perf.summary(tick_after - tick_before
                                    if tick_after is not None and tick_before is not None
-                                   else None))
+                                   else None),
+            **({"why_default": True} if why_default else {}))
         if self.role != "planner" and self.delegation is not None:
             self.delegation.after_call(name, result, call_args)
             low = self.delegation.budget_low()
@@ -1372,6 +1484,8 @@ class FactorioServer(MCPServer):
         radius = args.get("radius")
         if radius is None:
             radius = 32
+        if _is_number(radius) and not _is_int(radius):
+            radius = math.floor(radius + 0.5)  # 12.5 tiles: 13 (live run 2026-12-16)
         if not _is_int(radius) or not 1 <= radius <= MAX_SCAN_RADIUS:
             raise ArgError("bad_args", f"radius must be an integer from 1 to {MAX_SCAN_RADIUS}, "
                            f"got {radius!r}")
@@ -1407,7 +1521,7 @@ class FactorioServer(MCPServer):
             pos: tuple[float, float] | None = (nb["x"], nb["y"])
             walk_args["tolerance"] = BELT_CLEAR_STANDOFF
         else:
-            pos = await self._target_position(args)
+            pos = _report_position(result) or await self._target_position(args)
         if pos is None:
             return result
         walk = await self._walk_to({"x": pos[0], "y": pos[1], "tolerance": REACH_STANCE,
@@ -1670,14 +1784,18 @@ class FactorioServer(MCPServer):
                                f"{args['as_ghosts']!r}")
             as_ghosts = args["as_ghosts"]
         if _given(args, "plan_name"):
-            extra = sorted(k for k in ("entities", "lines", "partial", "skip_built")
-                           if _given(args, k))
+            extra = sorted(k for k in ("entities", "lines", "skip_built") if _given(args, k))
             if extra:
                 raise ArgError("bad_args", f"plan_name builds a stored plan: leave out "
                                f"{', '.join(extra)}")
             if as_ghosts:
-                return await self._ghost_stored(args["plan_name"])
-            return await self._build_stored(args["plan_name"])
+                result = await self._ghost_stored(args["plan_name"])
+            else:
+                result = await self._build_stored(args["plan_name"])
+            if _given(args, "partial"):  # live run 2026-12-16: 11 calls refused for it
+                result["note"] = ("partial ignored: a stored plan always builds what your "
+                                  "items cover")
+            return result
         game_args: dict[str, Any] = {}
         if as_ghosts:
             game_args["as_ghosts"] = True
@@ -3680,6 +3798,12 @@ class FactorioServer(MCPServer):
         text = args.get("text")
         if text is None:
             text = args.get("notes")  # the name specialists reach for first (live run 2026-12-13)
+        # live run 2026-12-16 (36 refusals): the notes as a list of lines or as {topic: text}
+        if isinstance(text, list) and text and all(isinstance(t, str) for t in text):
+            text = "\n".join(text)
+        elif isinstance(text, dict) and text and all(
+                isinstance(k, str) and isinstance(v, (str, int, float)) for k, v in text.items()):
+            text = "\n".join(f"{k}: {v}" for k, v in text.items())
         if not isinstance(text, str) or not text.strip():
             raise ArgError("bad_args", "pass all of your area's notes as text, e.g. "
                            "area_notes(text=\"Boilers at (-36, 37), fed by ...\")")
@@ -3740,9 +3864,6 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"steps[{i}]: args must be an object")
             if "since" in sargs:
                 raise ArgError("bad_args", f"steps[{i}]: `since` is not available in a batch")
-            if tool == "wait" and not _given(sargs, "until"):
-                raise ArgError("bad_args", f"steps[{i}]: a batch's wait takes `until` (a "
-                               "condition), not ticks")
             for key, v in sargs.items():
                 if isinstance(v, dict) and "unit_number_of" in v:
                     k = v["unit_number_of"]
@@ -3821,9 +3942,14 @@ class FactorioServer(MCPServer):
                         step=i + 1)
                     return result
                 sargs[key] = got
-        why = None
+        tool, sargs, _ = _aliases(tool, sargs, self._allowed, lambda t: t in self._handlers)
+        why, why_default = None, False
         if tool in ACTION_TOOLS:
-            why = sargs.get("why") if sargs.get("why") is not None else batch["why"]
+            why = sargs.get("why")
+            if _why_missing(why):
+                why = batch["why"]
+                if batch.get("why_default"):  # no why for the batch nor the step
+                    why, why_default = tool, True
             sargs["why"] = why
         try:
             sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool),
@@ -3857,7 +3983,7 @@ class FactorioServer(MCPServer):
             "tool_call", tool=tool, args=step["args"], why=why, result=result,
             tick_before=tick_before, tick_after=tick_after,
             duration_s=round(time.monotonic() - t0, 3), result_bytes=len(dumps(result)),
-            batch=batch["id"], step=i + 1)
+            batch=batch["id"], step=i + 1, **({"why_default": True} if why_default else {}))
         return result
 
     @staticmethod
@@ -3885,7 +4011,8 @@ class FactorioServer(MCPServer):
         self._batch_n += 1
         batch = {"id": f"b{self._batch_n}-{uuid.uuid4().hex[:6]}", "steps": steps,
                  "stop_on": stop_on, "why": args["why"], "results": [], "failures": [],
-                 "command_id": None, "index": 0}
+                 "command_id": None, "index": 0,
+                 "why_default": getattr(self, "_why_default", False)}
         self._batch = None
         return await self._do_loop(batch, 0, None)
 
@@ -7552,8 +7679,8 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
     ) -> str:
         """Plan 2 to 10 steps, run them in one call, then check once. Each step goes through the
         same checks and handler as its single tool (reach, items, honesty), takes the game time it
-        would take alone, and is recorded as its own call. Not allowed in a batch: do, wait with
-        ticks (wait with until is), the combat and space tools, notes / goal / wiki / plan tools.
+        would take alone, and is recorded as its own call. Not allowed in a batch: do, the
+        combat and space tools, notes / goal / wiki / plan tools.
         Result: {status, done, of, stopped_at?, failed? {step, tool, status, reason, detail},
         steps [{tool, status, reason?, unit_number(s)?, counts}]}; steps are numbered from 1,
         done counts the steps that finished. A read step keeps its result when small. A step

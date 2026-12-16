@@ -65,20 +65,27 @@ def test_cap_must_stay_below_claude_code_tool_timeout(game, run, settings):
 
 # ------------------------------------------------------------------ garbage from Claude
 
-async def test_walk_to_blank_why_rejected_and_game_untouched(tools, fake_game, run):
-    received = len(fake_game.received)
-    r = await tools.call("walk_to", {"x": 1, "y": 1, "why": "   "})
-    assert r["status"] == "error" and r["reason"] == "why_required"
-    assert fake_game.acts == [] and len(fake_game.received) == received
-    e = _tool_calls(run)[-1]
-    assert e["tool"] == "walk_to" and e["result"]["reason"] == "why_required"
-
-
-@pytest.mark.parametrize("why", [None, 5, ""])
-async def test_missing_or_non_string_why_rejected(tools, fake_game, why):
+@pytest.mark.parametrize("why", [None, "", "   "])
+async def test_a_missing_or_blank_why_defaults_to_the_tool_and_is_marked(tools, fake_game, run,
+                                                                          why):
+    # live run 2026-12-16: 165 calls refused for a missing why; the call goes on, marked
     args = {"x": 1, "y": 1} if why is None else {"x": 1, "y": 1, "why": why}
     r = await tools.call("walk_to", args)
-    assert r["status"] == "error" and r["reason"] in ("why_required", "bad_args")
+    assert r["status"] == "finished", r
+    assert [k for k, _ in fake_game.acts] == ["walk_to"]
+    e = _tool_calls(run)[-1]
+    assert e["tool"] == "walk_to" and e["why"] == "walk_to" and e["why_default"] is True
+
+
+async def test_a_given_why_is_not_marked_default(tools, fake_game, run):
+    await tools.call("walk_to", {"x": 1, "y": 1, "why": "to the ore"})
+    e = _tool_calls(run)[-1]
+    assert e["why"] == "to the ore" and "why_default" not in e
+
+
+async def test_a_non_string_why_is_still_refused(tools, fake_game):
+    r = await tools.call("walk_to", {"x": 1, "y": 1, "why": 5})
+    assert r["status"] == "error" and r["reason"] == "bad_args"
     assert fake_game.acts == []
 
 
@@ -132,7 +139,7 @@ async def test_mine_bad_args(tools, fake_game, args):
     assert fake_game.acts == []
 
 
-@pytest.mark.parametrize("radius", [0, 65, "x32", 32.5, True, -1])
+@pytest.mark.parametrize("radius", [0, 65, "x32", 64.6, True, -1])
 async def test_scan_bad_radius(tools, fake_game, radius):
     received = len(fake_game.received)
     r = await tools.call("scan", {"radius": radius})
@@ -293,8 +300,6 @@ async def test_craft_schema(tools):
 
 
 @pytest.mark.parametrize("args", [
-    {"recipe": "iron-gear-wheel", "count": 5},                    # no why
-    {"recipe": "iron-gear-wheel", "count": 5, "why": "  "},
     {"count": 5, "why": "w"},
     {"recipe": "iron-gear-wheel", "why": "w"},
     {"recipe": "", "count": 1, "why": "w"},
@@ -391,7 +396,7 @@ async def test_craft_background_report_passes_through(tools, fake_game):
 @pytest.mark.parametrize("args", [
     {"why": "w", "recipe": ""}, {"why": "w", "recipe": "Iron Gear"}, {"why": "w", "recipe": 3},
     {"why": "w", "count": 0}, {"why": "w", "count": 1.5}, 
-    {"why": "w", "count": 10001}, {"recipe": "iron-gear-wheel"}, {"why": "w", "all": True},
+    {"why": "w", "count": 10001}, {"why": "w", "all": True},
 ])
 async def test_craft_cancel_bad_args_never_reach_the_game(tools, fake_game, args):
     r = await tools.call("craft_cancel", args)
@@ -451,8 +456,6 @@ async def test_place_schema(tools):
 
 
 @pytest.mark.parametrize("args", [
-    {"item": "stone-furnace", "x": 3, "y": 0},                     # no why
-    {"item": "stone-furnace", "x": 3, "y": 0, "why": " "},
     {"x": 3, "y": 0, "why": "w"},
     {"item": "Stone Furnace", "x": 3, "y": 0, "why": "w"},
     {"item": 7, "x": 3, "y": 0, "why": "w"},
@@ -512,8 +515,6 @@ LINE = {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 
 
 
 @pytest.mark.parametrize("args", [
-    LINE,                                                             # no why
-    {**LINE, "why": "  "},
     {**LINE, "item": "Transport Belt", "why": "w"},
     {**LINE, "from": None, "why": "w"},
     {**LINE, "from": [1, 2], "why": "w"},
@@ -613,7 +614,6 @@ async def test_build_plan_schema(tools):
 
 
 @pytest.mark.parametrize("args, says", [
-    ({"entities": BLOCK}, "why"),                                          # no why
     ({"why": "w"}, "entities"),
     ({"why": "w", "entities": []}, "entities"),
     ({"why": "w", "entities": "drill"}, "entities"),
@@ -709,7 +709,6 @@ async def test_build_plan_yields_at_the_cap_and_continues(tools, fake_game, sett
 # ------------------------------------------------------------------ pickup
 
 @pytest.mark.parametrize("args", [
-    {"unit_number": 5},                                   # no why
     {"why": "w"},
     {"unit_number": 0, "why": "w"},
     
@@ -774,8 +773,6 @@ async def test_insert_and_take_schemas(tools):
 
 
 @pytest.mark.parametrize("args", [
-    {"unit_number": 103, "item": "coal", "count": 5},                   # no why
-    {"unit_number": 103, "item": "coal", "count": 5, "why": ""},
     {"item": "coal", "count": 5, "why": "w"},
     
     {"unit_number": 0, "item": "coal", "count": 5, "why": "w"},
@@ -786,7 +783,7 @@ async def test_insert_and_take_schemas(tools):
     {"unit_number": 103, "item": "coal", "count": -1, "why": "w"},
     {"unit_number": 103, "item": "coal", "count": 2.5, "why": "w"},
     {"unit_number": 103, "item": "coal", "count": True, "why": "w"},
-    {"unit_number": 103, "item": "coal", "count": 5, "why": "w", "inventory": "fuel"},
+    {"unit_number": 103, "item": "coal", "count": 5, "why": "w", "inventory": "output"},
     {"x": 3, "y": -4, "name": "wooden-chest", "item": "coal", "count": 5, "why": "w"},
 ])
 async def test_insert_bad_args_never_reach_the_game(tools, fake_game, run, args):
@@ -798,7 +795,6 @@ async def test_insert_bad_args_never_reach_the_game(tools, fake_game, run, args)
 
 
 @pytest.mark.parametrize("args", [
-    {"unit_number": 103},                                               # no why
     {"why": "w"},
     {"unit_number": 103.0, "why": "w"},
     {"unit_number": 103, "count": 5, "why": "w"},                      # count without item
@@ -895,7 +891,6 @@ async def test_configure_set_research_research_schemas(tools):
 
 
 @pytest.mark.parametrize("args", [
-    {"unit_number": 103, "recipe": "iron-gear-wheel"},                   # no why
     {"unit_number": 103, "why": "w"},                                    # nothing to do
     {"recipe": "iron-gear-wheel", "why": "w"},
     
@@ -939,7 +934,6 @@ async def test_configure_blocked_reasons_pass_through(tools, fake_game, reason):
 
 
 @pytest.mark.parametrize("args", [
-    {"technology": "automation"},                                        # no why
     {"why": "w"},
     {"technology": "automation", "queue": ["automation"], "why": "w"},
     {"technology": "Automation", "why": "w"},
@@ -1052,9 +1046,9 @@ async def test_wait_bad_args_never_reach_the_game(tools, fake_game, run, args):
     assert _tool_calls(run)[-1]["tool"] == "wait"
 
 
-async def test_wait_needs_why(tools, fake_game):
+async def test_wait_without_why_takes_a_default(tools, fake_game, run):
     r = await tools.call("wait", {"ticks": 60})
-    assert r["reason"] == "why_required" and fake_game.acts == []
+    assert r["status"] == "finished" and _tool_calls(run)[-1]["why_default"] is True
 
 
 async def test_wait_ticks_and_until_round_trip_is_recorded(tools, fake_game, run):
@@ -1628,9 +1622,10 @@ async def test_mine_area_bad_args(tools, fake_game, args):
     assert fake_game.acts == []
 
 
-async def test_mine_area_needs_why(tools, fake_game):
-    r = await tools.call("mine_area", {"x1": 0, "y1": 0, "x2": 5, "y2": 5})
-    assert r["reason"] == "why_required" and fake_game.acts == []
+async def test_mine_area_without_why_takes_a_default(tools, fake_game, run):
+    await tools.call("mine_area", {"x1": 0, "y1": 0, "x2": 5, "y2": 5})
+    e = _tool_calls(run)[-1]
+    assert e["why"] == "mine_area" and e["why_default"] is True
 
 
 async def test_pickup_many_picks_the_listed_buildings(tools, fake_game):
@@ -1716,9 +1711,10 @@ async def test_service_bad_args(tools, fake_game, args):
     assert fake_game.acts == []
 
 
-async def test_service_needs_why(tools, fake_game):
-    r = await tools.call("service", {"targets": [103], "insert": {"coal": 1}})
-    assert r["reason"] == "why_required" and fake_game.acts == []
+async def test_service_without_why_takes_a_default(tools, fake_game, run):
+    await tools.call("service", {"targets": [103], "insert": {"coal": 1}})
+    e = _tool_calls(run)[-1]
+    assert e["why"] == "service" and e["why_default"] is True
 
 
 async def test_save_through_the_game_client(game, fake_game):
@@ -1871,7 +1867,6 @@ async def test_equip_and_unequip_schemas_and_groups(tools):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("equip", {"item": "heavy-armor"}),                                  # no why
     ("equip", {"why": "w"}),
     ("equip", {"item": "Heavy Armor", "why": "w"}),
     ("equip", {"item": "firearm-magazine", "count": 0, "why": "w"}),

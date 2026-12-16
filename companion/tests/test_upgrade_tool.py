@@ -40,10 +40,11 @@ async def test_bad_args_are_refused_before_the_game(tools, fake_game, patch):
     assert fake_game.acts == []
 
 
-async def test_needs_why(tools, fake_game):
+async def test_without_why_takes_a_default(tools, fake_game, run):
     args = {k: v for k, v in GOOD.items() if k != "why"}
-    r = await tools.call("upgrade", args)
-    assert r["reason"] == "why_required" and fake_game.acts == []
+    await tools.call("upgrade", args)
+    e = [e for e in run.timeline_entries() if e["kind"] == "tool_call"][-1]
+    assert e["why"] == "upgrade" and e["why_default"] is True
 
 
 async def test_a_long_job_yields_and_continue_command_finishes_it(tools, fake_game, settings):

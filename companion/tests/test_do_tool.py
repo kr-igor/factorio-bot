@@ -99,7 +99,7 @@ async def test_a_bad_step_argument_stops_the_batch_before_the_game(tools, fake_g
 
 @pytest.mark.parametrize("steps", [
     [], [step("do", steps=[])], [step("notes_write", text="x")], [step("goal", text="x")],
-    [step("continue_command")], [step("wait", ticks=600)], [step("nonsense")],
+    [step("continue_command")], [step("nonsense")],
     [step("scan", since="s1")], [{"tool": "walk_to", "args": {}, "extra": 1}],
     [step("walk_to", x=1, y=1)] * 21, "walk",
 ])
