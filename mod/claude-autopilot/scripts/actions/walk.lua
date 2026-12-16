@@ -532,7 +532,8 @@ local function accept(ctx, pts)
   local slot = ctx.slot
   if slot.enemies then
     local c = ctx.character
-    local z, deep = danger.first_hit(danger.zones(c.force, c.surface), c.position, pts)
+    local z, deep = danger.first_hit(danger.zones_for(c.force, c.surface, slot.goal), c.position,
+                                     pts)
     if z then
       slot.splits = (slot.splits or 0) + 1
       if slot.splits > MAX_SPLITS then

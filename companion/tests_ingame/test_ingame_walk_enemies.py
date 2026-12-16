@@ -75,3 +75,24 @@ def test_a_goal_in_a_base_is_refused_and_through_enemies_walks(h):
     print("through:", s["status"], s["report"])
     assert s["status"] == "finished", s
     assert health(h) == 250
+
+
+def test_a_goal_our_loaded_turret_holds_is_walked_to_without_through_enemies(h):
+    # the same goal as above (the nest's guard, beyond the worm's reach), but our loaded turret
+    # stands beside it: our ground, so walk_to goes in (an unloaded one would not count)
+    sx, gx, mx, y = scene(h)
+    placed = ok(h, "dev_place", {"name": "gun-turret",
+                                 "positions": [{"x": mx - 31, "y": y + 22}]})["unit_numbers"]
+    try:
+        start_run(h)
+        act(h, "w0", "walk_to", {"x": mx - 25, "y": y + 20})
+        s = wait_end(h, "w0")
+        assert s["reason"] == "goal_in_enemy_zone", s       # an empty turret holds nothing
+        ok(h, "dev_insert", {"unit_number": placed[0], "items": {"firearm-magazine": 10}})
+        act(h, "w1", "walk_to", {"x": mx - 25, "y": y + 20})
+        s = wait_end(h, "w1", timeout_s=60)
+        print("held:", s)
+        assert s["status"] == "finished", s
+        assert health(h) == 250
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": placed})

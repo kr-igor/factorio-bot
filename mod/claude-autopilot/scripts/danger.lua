@@ -243,7 +243,7 @@ function danger.zones(force, surface)
     b.x, b.y, b.r = sx / n, sy / n, 0
     for _, m in ipairs(cl.members) do
       b.r = math.max(b.r, dist(b, m.position) + m.r)
-      zones[#zones + 1] = {x = m.position.x, y = m.position.y, r = m.r, base = b}
+      zones[#zones + 1] = {x = m.position.x, y = m.position.y, r = m.r, base = b, kind = m.kind}
     end
   end
   st.zones, st.zones_version = zones, st.version
@@ -472,11 +472,30 @@ danger.length = length
 --    near = true when the route passes within NEAR tiles of a zone}
 --   {blocked = "goal_in_enemy_zone", base = row}
 --   {blocked = "enemy_on_route", bases = [rows], waypoints = [...]? (a detour longer than allowed)}
-function danger.plan(force, surface, from, goal, passable)
-  local zs = live(danger.zones(force, surface), from)
+-- The zones a walk to `goal` must keep out of: all known ones, less a spawner's circle around a
+-- goal our own armed turrets hold (danger.held: our ground, so the goal and the way in are
+-- allowed; a worm's or enemy turret's reach still counts: they shoot whatever comes). Second
+-- value: the zone that refuses the goal itself (goal_in_enemy_zone), if any.
+function danger.zones_for(force, surface, goal)
+  local zs = danger.zones(force, surface)
+  local held, kept, refuse = nil, {}, nil
   for _, z in ipairs(zs) do
-    if inside(z, goal) then return {blocked = "goal_in_enemy_zone", base = danger.row(z.base)} end
+    if goal ~= nil and inside(z, goal) then
+      if z.kind == "spawner" and held == nil then held = danger.held(force, surface, goal) end
+      if z.kind ~= "spawner" or not held then refuse = refuse or z end
+    else
+      kept[#kept + 1] = z
+    end
   end
+  if refuse then return zs, refuse end
+  if held then return kept, nil end
+  return zs, nil
+end
+
+function danger.plan(force, surface, from, goal, passable)
+  local all, refuse = danger.zones_for(force, surface, goal)
+  if refuse then return {blocked = "goal_in_enemy_zone", base = danger.row(refuse.base)} end
+  local zs = live(all, from)
   local crossed, near = {}, false
   for _, z in ipairs(zs) do
     local d = seg_dist(z, from, goal)
@@ -508,6 +527,32 @@ function danger.plan(force, surface, from, goal, passable)
             direct = r1(direct)}
   end
   return {legs = pts, near = true, detour = {bases = rows, extra = r1(len - direct)}}
+end
+
+-- Whether `force`'s own turrets that can fire stand within HELD_TILES of `p`: an ammo turret
+-- with ammo, a fluid turret with fluid, an electric turret on a powered network.
+danger.HELD_TILES = 24
+function danger.held(force, surface, p)
+  local list = try(function()
+    return surface.find_entities_filtered{position = p, radius = danger.HELD_TILES, force = force,
+                                          type = {"ammo-turret", "fluid-turret", "electric-turret"}}
+  end) or {}
+  for _, t in ipairs(list) do
+    if t.valid then
+      local armed = false
+      if t.type == "ammo-turret" then
+        local inv = try(function() return t.get_inventory(defines.inventory.turret_ammo) end)
+        armed = inv ~= nil and not inv.is_empty()
+      elseif t.type == "fluid-turret" then
+        local fb = try(function() return t.fluidbox[1] end)
+        armed = fb ~= nil and (fb.amount or 0) > 0
+      else
+        armed = (try(function() return t.energy end) or 0) > 0
+      end
+      if armed then return true end
+    end
+  end
+  return false
 end
 
 ---------------------------------------------------------------------------- place's check
