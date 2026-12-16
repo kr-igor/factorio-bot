@@ -166,3 +166,70 @@ def test_damage_interrupts_mining(rt):
     s = rt.status("c1")
     assert s["status"] == "interrupted" and s["reason"] == "damaged"
     assert rt.character.mining_state["mining"] is False
+
+
+NEUTRAL = {"name": "neutral"}
+
+
+def test_mine_a_neutral_wreck_that_gives_nothing(rt):
+    """crash-site-spaceship-wreck-small-*: simple-entity-with-owner of the neutral force, minable,
+    no products: finished when it is gone after the character mined it."""
+    wreck = rt.add_entity(name="crash-site-spaceship-wreck-small-4",
+                          type="simple-entity-with-owner", x=2, y=0, force=NEUTRAL, products=[])
+    assert mine(rt, x=2, y=0, name="crash-site-spaceship-wreck-small-4")["ok"] is True
+    rt.run_ticks(100)
+    s = rt.status("c1")
+    assert s["status"] == "finished" and wreck.valid is False
+    assert s["report"]["gained"] == {}
+    assert 30 <= s["report"]["ticks"] <= 32  # the game's mining time, not instant
+    assert rt.character.writes.mining >= 30
+
+
+def test_mine_a_neutral_wreck_gives_its_products_and_contents(rt):
+    wreck = rt.add_entity(name="crash-site-spaceship-wreck-medium-1", type="container", x=2, y=0,
+                          force=NEUTRAL, products=[{"type": "item", "name": "iron-plate",
+                                                    "amount": 2}],
+                          inventories=[{"iron-gear-wheel": 5}])
+    mine(rt, x=2, y=0, name="crash-site-spaceship-wreck-medium-1")
+    rt.run_ticks(100)
+    s = rt.status("c1")
+    assert s["status"] == "finished" and wreck.valid is False
+    assert s["report"]["gained"] == {"iron-plate": 2, "iron-gear-wheel": 5}
+
+
+def test_mine_a_neutral_wreck_out_of_reach_changes_nothing(rt):
+    wreck = rt.add_entity(name="crash-site-spaceship-wreck-small-1",
+                          type="simple-entity-with-owner", x=30, y=0, force=NEUTRAL, products=[])
+    mine(rt, x=30, y=0, name="crash-site-spaceship-wreck-small-1")
+    s = rt.status("c1")
+    assert s["status"] == "blocked" and s["reason"] == "out_of_reach" and wreck.valid is True
+    assert rt.character.writes.mining == 0
+
+
+def test_neutral_wreck_gone_before_any_progress_is_target_gone(rt):
+    wreck = rt.add_entity(name="crash-site-spaceship-wreck-small-1",
+                          type="simple-entity-with-owner", x=2, y=0, force=NEUTRAL, products=[])
+    rt.world.refuse_mining = True  # no progress at all
+    mine(rt, x=2, y=0, name="crash-site-spaceship-wreck-small-1")
+    rt.run_ticks(3)
+    wreck.valid = False  # destroyed by something else
+    rt.run_ticks(1)
+    s = rt.status("c1")
+    assert s["status"] == "interrupted" and s["reason"] == "target_gone"
+
+
+def test_mine_refuses_a_neutral_entity_the_player_cannot_mine(rt):
+    rt.add_entity(name="cliff", type="cliff", x=2, y=0, force=NEUTRAL, proto_minable=False)
+    out = mine(rt, x=2, y=0, name="cliff")
+    assert out["error"] == "bad_args" and "cliff" in out["detail"]
+
+
+@pytest.mark.parametrize("force", [{"name": "enemy"}, None])
+def test_mine_refuses_enemy_and_own_wreck_like_entities(rt, force):
+    spec = dict(name="crash-site-spaceship-wreck-small-2", type="simple-entity-with-owner", x=2,
+                y=0, products=[])
+    if force is not None:
+        spec["force"] = force
+    rt.add_entity(**spec)
+    out = mine(rt, x=2, y=0, name="crash-site-spaceship-wreck-small-2")
+    assert out["error"] == "bad_args" and "pickup" in out["detail"]

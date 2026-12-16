@@ -435,7 +435,8 @@ function world.add_entity(spec)
                       right_bottom = { x = spec.x + half, y = spec.y + half } }
   e.bounding_box = e.selection_box
   if spec.unit_number then e.unit_number = spec.unit_number end
-  local products = PRODUCTS[spec.type] or { { type = "item", name = spec.name, amount = 1 } }
+  local products = spec.products or PRODUCTS[spec.type]
+                   or { { type = "item", name = spec.name, amount = 1 } }
   local proto = prototypes.entity[spec.name] or {}
   e.prototype = { name = spec.name, type = spec.type,
                   fast_replaceable_group = proto.fast_replaceable_group,

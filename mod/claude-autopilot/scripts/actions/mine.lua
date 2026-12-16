@@ -1,6 +1,9 @@
 -- mine {unit_number} | {x, y, name}, count?: mine a tree, rock or resource by hand, or the
 -- character's own corpse (character-corpse: the game moves the items it holds into the
--- character, as when a player mines their corpse).
+-- character, as when a player mines their corpse), or any other neutral entity whose prototype
+-- the player can mine (the crash site's wrecks: simple-entity-with-owner and containers of the
+-- neutral force; the game's mining time, products and, for a wreck that holds items, its
+-- contents, as a player mining it gets). Enemy entities are refused; the force's own go to pickup.
 --
 -- Trees and rocks have no unit_number in 2.x (only entities with an owner do), so they are named
 -- by position and name, as scan reports them; the nearest entity of that name within 0.5 tiles
@@ -17,7 +20,8 @@
 -- commands on the same entity.
 --
 -- Ends: trees/rocks finished when the target itself is gone (interrupted / target_gone if it
--- vanished without anything gained); resources finished when `count` of the product was gained
+-- vanished without anything gained; a target that gives nothing, e.g. a small wreck, is finished
+-- when it is gone while the character's mining progress on it was above 0); resources finished when `count` of the product was gained
 -- (blocked / depleted if the tile ran out first); blocked / no_progress when mining progress and
 -- the inventory haven't changed for 120 ticks (e.g. inventory full, or the game refuses).
 -- Report: {gained = {item = count}, target = {name, position}, ticks}.
@@ -32,6 +36,17 @@ local MINABLE = {tree = true, ["simple-entity"] = true, resource = true,
 local NO_PROGRESS_TICKS = 120
 local finite = targets.finite
 
+-- A neutral entity other than a tree, rock, resource or corpse that the player can mine by hand
+-- (its prototype's mineable_properties.minable): the crash site's wrecks.
+local function neutral_minable(target)
+  local ok, v = pcall(function()
+    local mp = target.prototype.mineable_properties
+    return target.force ~= nil and target.force.name == "neutral" and mp ~= nil and
+           mp.minable == true and target.minable ~= false
+  end)
+  return ok and v == true
+end
+
 local function product_names(target)
   local names = {}
   if target.type == "character-corpse" then  -- what it holds
@@ -40,9 +55,26 @@ local function product_names(target)
     for _, it in pairs(inv and inv.get_contents() or {}) do names[#names + 1] = it.name end
     return names
   end
+  local seen = {}
   local mp = target.prototype.mineable_properties
   for _, p in pairs(mp and mp.products or {}) do
-    if p.type == nil or p.type == "item" then names[#names + 1] = p.name end
+    if (p.type == nil or p.type == "item") and not seen[p.name] then
+      seen[p.name] = true
+      names[#names + 1] = p.name
+    end
+  end
+  if not MINABLE[target.type] then  -- a wreck that holds items: mining moves them to the player
+    pcall(function()
+      for i = 1, target.get_max_inventory_index() do
+        local inv = target.get_inventory(i)
+        for _, it in pairs(inv and inv.get_contents() or {}) do
+          if not seen[it.name] then
+            seen[it.name] = true
+            names[#names + 1] = it.name
+          end
+        end
+      end
+    end)
   end
   return names
 end
@@ -74,9 +106,10 @@ end
 function mine.start(ctx, args)
   local target, why = targets.find(ctx, args)
   if target == nil then return {error = "bad_args", detail = why} end
-  if not MINABLE[target.type] then
+  if not MINABLE[target.type] and not neutral_minable(target) then
     return {error = "bad_args", detail = "cannot mine " .. target.name .. " (type " .. target.type ..
-            "): only trees, rocks, resources and your corpse (pick up buildings with pickup)"}
+            "): only trees, rocks, resources, your corpse and neutral wrecks (pick up buildings " ..
+            "with pickup)"}
   end
   local slot = ctx.slot
   local count = args.count
@@ -85,8 +118,8 @@ function mine.start(ctx, args)
       return {error = "bad_args", detail = "count (a positive integer) is required for resources"}
     end
   elseif count ~= nil and count ~= 1 then
-    return {error = "bad_args", detail = "count must be 1 (or left out) for trees, rocks and "
-            .. "corpses"}
+    return {error = "bad_args", detail = "count must be 1 (or left out) for trees, rocks, wrecks "
+            .. "and corpses"}
   end
   slot.target = target
   slot.resource = target.type == "resource"
@@ -94,6 +127,7 @@ function mine.start(ctx, args)
   slot.target_info = {name = target.name, position = {x = target.position.x, y = target.position.y}}
   local products = product_names(target)
   slot.product = products[1]
+  slot.gives_nothing = #products == 0
   slot.before = counts(ctx.character, products)
   if not honesty.reach_mine(ctx.character, target) then
     return {status = "blocked", reason = "out_of_reach"}
@@ -109,6 +143,7 @@ function mine.tick(ctx)
     if not target.valid then return {status = "blocked", reason = "depleted"} end
   elseif not target.valid then
     if total(got) > 0 then return {status = "finished"} end
+    if slot.gives_nothing and (slot.last_progress or 0) > 0 then return {status = "finished"} end
     return {status = "interrupted", reason = "target_gone"}
   end
   if not honesty.reach_mine(c, target) then return {status = "blocked", reason = "out_of_reach"} end

@@ -418,16 +418,25 @@ handlers.dev_find = function(args)
           detail = "what must be trees, water, open, shore_line, ore_area or clear_area"}
 end
 
--- {name, positions = [{x, y}, ...], power_production? (an electric-energy-interface: J per tick)}:
--- create obstacle entities (force player). Returns unit_numbers.
+-- {name, positions = [{x, y}, ...], power_production? (an electric-energy-interface: J per tick),
+-- force? = "player" | "neutral" (neutral: e.g. the crash site's wrecks), contents? = {item = count}
+-- (inserted into each placed entity, e.g. a wreck that holds items)}: create obstacle entities.
+-- Returns unit_numbers.
 handlers.dev_place = function(args)
   local s = game.surfaces["nauvis"]
+  local force = args.force or "player"
+  if force ~= "player" and force ~= "neutral" then
+    return {ok = false, error = "bad_args", detail = "force must be player or neutral"}
+  end
   local placed = {}
   for _, q in ipairs(args.positions or {}) do
-    local e = s.create_entity{name = args.name, position = {x = q.x, y = q.y}, force = "player"}
+    local e = s.create_entity{name = args.name, position = {x = q.x, y = q.y}, force = force}
     if e and args.power_production and e.name == "electric-energy-interface" then
       e.power_production = args.power_production  -- script power for a test rig
       e.power_usage = 0
+    end
+    if e and type(args.contents) == "table" then
+      for item, n in pairs(args.contents) do e.insert{name = item, count = n} end
     end
     if e then placed[#placed + 1] = e.unit_number end
   end
@@ -440,6 +449,11 @@ local function by_unit(u)
   local e = game.get_entity_by_unit_number(u)
   if e and e.valid then return e end
   for _, f in pairs(game.surfaces["nauvis"].find_entities_filtered{force = "player"}) do
+    if f.unit_number == u then return f end
+  end
+  -- dev_place {force = "neutral"}: wrecks (not the trees and rocks, which have no unit number)
+  for _, f in pairs(game.surfaces["nauvis"].find_entities_filtered{
+      force = "neutral", type = {"simple-entity-with-owner", "container"}}) do
     if f.unit_number == u then return f end
   end
   return nil

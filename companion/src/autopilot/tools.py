@@ -6170,9 +6170,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Ore: how many to gain (required, 1 to 10000). Trees and rocks are mined "
                         "whole: leave it out.")] = None,
     ) -> str:
-        """Mine a tree, rock or ore tile by hand at hand-mining speed (game time passes). Name
-        it by x, y and name from scan. HAND REACH IS SHORT: about 2.7 tiles from you to the
-        target's edge (reach.resource), so walk_to within about 1 tile of it first.
+        """Mine a tree, rock, neutral wreck or ore tile by hand at hand-mining speed (game time
+        passes). Name it by x, y and name from scan. HAND REACH IS SHORT: about 2.7 tiles from
+        you to the target's edge (reach.resource), so walk_to within about 1 tile of it first.
         finished: report.gained (a tree gives wood, a rock stone, ore its ore). blocked:
         out_of_reach (walk closer; nothing happened), depleted (that ore tile ran out: pick
         another tile of the patch), no_progress (usually your inventory is full), cannot_select.

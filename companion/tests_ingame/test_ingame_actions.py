@@ -227,6 +227,51 @@ def test_walk_into_a_wall_is_stuck_within_61_ticks(h):
         h.rcon("dev_remove", {"unit_numbers": placed})
 
 
+def clear_area(h, w=12, h_=10):
+    teleport(h, 0, 0)
+    r = h.rcon("dev_find", {"what": "clear_area", "w": w, "h": h_})
+    assert r["ok"] is True, r
+    return r["left_top"]
+
+
+def test_walk_to_a_furnace_position_ends_beside_it(h):
+    """Live run 2026-12-16: walk_to a building's own position was no_path. The goal moves to the
+    nearest free ground beside it (report.goal_adjusted), on the character's side."""
+    lt = clear_area(h)
+    start = teleport(h, lt["x"] + 1.5, lt["y"] + 5.5)
+    furnace = {"x": lt["x"] + 8, "y": lt["y"] + 5}  # 2x2: centred on a tile corner
+    placed = h.rcon("dev_place", {"name": "stone-furnace", "positions": [furnace]})["unit_numbers"]
+    try:
+        assert len(placed) == 1
+        start_run(h)
+        act(h, "w1", "walk_to", furnace)
+        s = wait_end(h, "w1")
+        print("furnace", start, furnace, s["report"], s["events"])
+        assert s["status"] == "finished", s
+        adj = s["report"]["goal_adjusted"]
+        assert adj["from"] == furnace and adj["because"] == "stone-furnace stands there", adj
+        p = s["report"]["position"]
+        assert dist(p, adj["to"]) <= 1.0
+        # outside the furnace's box (+-0.8, the character's half-box 0.2), next to it, near side
+        assert max(abs(p["x"] - furnace["x"]), abs(p["y"] - furnace["y"])) >= 0.95, p
+        assert dist(p, furnace) <= 2.6 and p["x"] < furnace["x"]
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": placed})
+
+
+def test_walk_no_path_has_a_detail(h):
+    teleport(h, 0, 0)
+    w = h.rcon("dev_find", {"what": "water"})
+    assert w["ok"] is True, w
+    teleport(h, w["shore"]["x"], w["shore"]["y"])
+    start_run(h)
+    act(h, "w1", "walk_to", w["water"])
+    s = wait_end(h, "w1")
+    print("water detail", s["report"])
+    assert s["status"] == "blocked" and s["reason"] == "no_path", s
+    assert "water" in s["report"]["detail"], s["report"]
+
+
 # ------------------------------------------------------------------ mine
 
 def same_spot(a, b, tol=0.01):
@@ -452,3 +497,55 @@ def test_take_back_with_no_companion_returns_to_idle(h):
     le = p["last_ended"]
     assert le["run_id"] == rid and le["reason"] == "take_back_no_companion"
     assert t0 + 300 <= le["tick"] <= t0 + 302
+
+
+# ------------------------------------------------------------------ mine: crash-site wrecks
+
+def test_mine_a_crash_site_wreck(h):
+    """A player can hand-mine the crash site's wrecks (neutral force): the small ones
+    (simple-entity-with-owner) give nothing and vanish; a medium one (a container) gives what it
+    holds. The game's mining time, not instant."""
+    lt = clear_area(h)
+    me = teleport(h, lt["x"] + 3.5, lt["y"] + 5.5)
+    small = h.rcon("dev_place", {"name": "crash-site-spaceship-wreck-small-1", "force": "neutral",
+                                 "positions": [{"x": me["x"] + 2.5, "y": me["y"]}]})
+    medium = h.rcon("dev_place", {"name": "crash-site-spaceship-wreck-medium-1",
+                                  "force": "neutral", "contents": {"iron-plate": 8},
+                                  "positions": [{"x": me["x"] - 2.5, "y": me["y"]}]})
+    placed = small["unit_numbers"] + medium["unit_numbers"]
+    try:
+        assert len(placed) == 2, (small, medium)
+        start_run(h)
+        speed = h.rcon("dev_find", {"what": "trees", "n": 1})["character_mining_speed"]
+        act(h, "m1", "mine", {"unit_number": small["unit_numbers"][0]})
+        s = wait_end(h, "m1")
+        print("small wreck", s["report"], s["events"])
+        assert s["status"] == "finished", s
+        assert s["report"]["gained"] == {}
+        expected = 0.75 / speed * 60  # its prototype's mining_time
+        assert expected <= s["report"]["ticks"] <= expected + 4
+        plates0 = h.rcon("ap_observe_self", {})["inventory"].get("iron-plate", 0)
+        act(h, "m2", "mine", {"unit_number": medium["unit_numbers"][0]})
+        s = wait_end(h, "m2")
+        print("medium wreck", s["report"], s["events"])
+        assert s["status"] == "finished", s
+        assert s["report"]["gained"] == {"iron-plate": 8}
+        assert h.rcon("ap_observe_self", {})["inventory"].get("iron-plate", 0) == plates0 + 8
+        assert h.rcon("dev_remove", {"unit_numbers": placed})["removed"] == 0  # both gone
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": placed})
+
+
+def test_mine_refuses_your_own_building(h):
+    lt = clear_area(h)
+    me = teleport(h, lt["x"] + 3.5, lt["y"] + 5.5)
+    placed = h.rcon("dev_place", {"name": "stone-furnace",
+                                  "positions": [{"x": me["x"] + 2.5, "y": me["y"] + 0.5}]})
+    try:
+        start_run(h)
+        r = h.rcon("ap_act", {"command_id": "m1", "kind": "mine",
+                              "args": {"unit_number": placed["unit_numbers"][0]}})
+        assert r["ok"] is False and r["error"] == "bad_args", r
+        assert "pickup" in r.get("detail", ""), r
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": placed["unit_numbers"]})

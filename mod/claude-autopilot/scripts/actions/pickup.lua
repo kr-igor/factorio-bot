@@ -71,7 +71,11 @@ function pickup.refusal(c, target)
     return "cannot pick up " .. target.name .. " (type " .. target.type ..
            "): only buildings (mine trees, rocks and resources with mine)"
   end
-  if target.force ~= c.force then return target.name .. " is not your building" end
+  if target.force ~= c.force then
+    local neutral = target.force ~= nil and target.force.name == "neutral"
+    return target.name .. " is not your building" ..
+           (neutral and " (a neutral wreck is mined with mine)" or "")
+  end
   if not minable(target) then return target.name .. " cannot be picked up" end
   return nil
 end
