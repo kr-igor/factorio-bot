@@ -295,6 +295,15 @@ async def test_plan_tile_save_as_returns_a_summary_not_the_plan(tools, world_gam
     assert r2["entities_from"] == r["entities_to"] + 1
 
 
+async def test_build_plan_by_name_ignores_partial_with_a_note(tools, world_game):
+    # live run 2026-12-16: 11 calls refused for partial beside plan_name
+    await tools.call("plan_save", {"name": "two", "plan": grid(2, 1)})
+    world_game.inventory = {"wooden-chest": 2}
+    r = await tools.call("build_plan", {"plan_name": "two", "partial": True, "why": "w"})
+    assert r["status"] == "finished", r
+    assert r["note"].startswith("partial ignored")
+
+
 async def test_build_plan_by_name_builds_700_in_chunks_nothing_twice(tools, world_game, run):
     g = world_game
     await tools.call("plan_tile", {"plan": grid(10, 10), "copies": 7, "dx": 10, "dy": 0,

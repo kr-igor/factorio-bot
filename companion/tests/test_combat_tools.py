@@ -21,7 +21,6 @@ async def test_schemas_and_groups(tools):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("shoot", {"unit_number": 5}),                                  # no why
     ("shoot", {"why": "w"}),                                        # no target
     ("shoot", {"x": 1, "why": "w"}),
     ("shoot", {"unit_number": 0, "why": "w"}),

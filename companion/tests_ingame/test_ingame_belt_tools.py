@@ -100,3 +100,58 @@ def test_belt_line_names_the_coal_side_load_onto_the_iron_line_as_a_junction_ris
     assert x["at"] == j["position"] and x["from"] == sc["entry"]["position"]
     assert x["joins_lane"] == "right" and x["unwanted"] == ["coal"], x
     assert x["mixes_with"] == ["iron-plate"], x
+
+
+def test_belt_clear_snaps_to_the_only_belt_beside_the_point(h):
+    sc = ok(h, "dev_scene", {"kind": "full_chest"})
+    wait_ticks(h, "w1", 60 * 5)
+    first = sc["first_belt"]
+    fx, fy = first["position"]["x"], first["position"]["y"]
+    teleport(h, fx + 3, fy + 2.5)
+    stock(h)
+    # 1.4 tiles below the third belt (the belts run east): the only belt that near
+    act(h, "bc", "belt_clear", {"x": fx + 2, "y": fy + 1.4})
+    s = wait_end(h, "bc")
+    print("snapped:", s)
+    assert s["status"] == "finished", s
+    assert s["report"]["snapped_from"] == {"x": fx + 2, "y": fy + 1.4}, s
+    assert s["report"]["belt"]["position"] == {"x": fx + 2, "y": fy}, s
+    assert s["report"]["belts_cleared"] >= 1 and inventory(h).get("iron-plate", 0) > 0
+    # a point as near to three belts: refused, the nearest three named
+    r = h.rcon("ap_act", {"command_id": "bc2", "kind": "belt_clear",
+                          "args": {"x": fx + 2, "y": fy + 1.0}})
+    print("ambiguous:", r)
+    assert r["ok"] is False and r["error"] == "bad_args", r
+    assert "nearest: transport-belt" in r["detail"] and "facing east" in r["detail"], r
+
+
+def test_belt_line_beside_no_belt_names_the_nearest(h):
+    sc = ok(h, "dev_scene", {"kind": "full_chest"})
+    first = sc["first_belt"]
+    fx, fy = first["position"]["x"], first["position"]["y"]
+    teleport(h, fx + 3, fy + 2.5)
+    r = h.rcon("ap_belt_line", {"x": fx + 2, "y": fy + 5})
+    print("belt_line:", r)
+    assert r["ok"] is False and "no belt there" in r["detail"], r
+    assert f"transport-belt {first['unit_number'] + 2}" in r["detail"] or \
+        "nearest: transport-belt" in r["detail"], r
+    beside = ok(h, "ap_belt_line", {"x": fx + 2, "y": fy + 1.4})
+    assert beside["snapped_from"] == {"x": fx + 2, "y": fy + 1.4}, beside
+
+
+def test_entity_reads_a_far_building_only_under_a_working_radar(h):
+    plain = ok(h, "dev_scene", {"kind": "belt_through"})
+    wait_ticks(h, "w1", 60)
+    p = plain["first_belt"]
+    teleport(h, p["position"]["x"], p["position"]["y"] - 100)
+    far = h.rcon("ap_entity", {"unit_number": p["unit_number"]})
+    print("far:", far)
+    assert far["ok"] is False and "radars watch" in far["detail"], far
+    assert f"is at ({p['position']['x']:g}, {p['position']['y']:g})" in far["detail"], far
+    watched = ok(h, "dev_scene", {"kind": "belt_through", "radar": True})
+    wait_ticks(h, "w2", 120)
+    w = watched["first_belt"]
+    teleport(h, w["position"]["x"], w["position"]["y"] - 100)
+    r = ok(h, "ap_entity", {"unit_number": w["unit_number"]})
+    print("remote entity:", r)
+    assert r["remote"] == "radar" and r["name"] == "transport-belt"

@@ -74,11 +74,30 @@ def test_entity_other_force_has_no_inventories(rt):
 
 def test_entity_too_far_and_bad_args(rt):
     rt.add_entity(name="wooden-chest", type="container", x=70, y=0, unit_number=603)
-    rt.lua.execute("game.get_entity_by_unit_number = nil")  # found by the 64-tile search only
-    bad(rt.invoke("ap_entity", {"unit_number": 603}), "within 64 tiles")
+    rt.lua.execute("game.get_entity_by_unit_number = nil")  # found among your own buildings
+    bad(rt.invoke("ap_entity", {"unit_number": 603}), "is at (70, 0), 70 tiles from you")
+    bad(rt.invoke("ap_entity", {"unit_number": 9999}), "within 64 tiles")
     bad(rt.invoke("ap_entity", {"unit_number": 0}), "positive integer")
     bad(rt.invoke("ap_entity", {}), "unit_number")
     bad(rt.invoke("ap_entity", {"x": 1, "y": 1, "name": "stone-furnace"}), "no stone-furnace")
+
+
+def test_entity_far_in_a_watched_chunk_is_read(rt):
+    rt.add_entity(name="wooden-chest", type="container", x=200, y=0, unit_number=605,
+                  inventories=[{"wood": 5}])
+    rt.lua.execute("game.get_entity_by_unit_number = nil")
+    bad(rt.invoke("ap_entity", {"unit_number": 605}), "not in a chunk your radars watch")
+    rt.lua.execute("rawset(world.force, 'is_chunk_visible', function(s, c) return c.x == 6 end)")
+    r = ok(rt.invoke("ap_entity", {"unit_number": 605}))
+    assert r["remote"] == "radar" and r["inventories"] == {"chest": {"wood": 5}}
+
+
+def test_entity_far_and_not_seen_is_not_told(rt):
+    rt.add_entity(name="wooden-chest", type="container", x=200, y=0, unit_number=606,
+                  force={"name": "enemy"})
+    rt.lua.execute("world.uncharted['6,0'] = true")
+    r = bad(rt.invoke("ap_entity", {"unit_number": 606}), "within 64 tiles")
+    assert "200" not in r["detail"]
 
 
 def test_entity_too_far_by_lookup(rt):

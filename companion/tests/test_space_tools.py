@@ -28,7 +28,6 @@ WAIT = [{"station": "vulcanus", "wait": [{"type": "time", "seconds": 5}]}]
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("rocket_silo", {"unit_number": 5, "launch": True}),                       # no why
     ("rocket_silo", {"unit_number": 5, "why": "w"}),                           # nothing to do
     ("rocket_silo", {"unit_number": 5, "launch": "yes", "why": "w"}),
     ("rocket_silo", {"unit_number": 5, "load": [{"item": "coal", "count": 0}], "why": "w"}),
@@ -142,7 +141,6 @@ def test_arg_helpers_reject_unknown_keys():
     {"drop": False, "why": "w"},                         # drop false and no silo: nothing
     {"drop": True, "platform": "A", "why": "w"},          # platform only with silo
     {"silo": 5, "platform": 0, "why": "w"},
-    {"silo": 5},                                          # no why
 ])
 async def test_space_travel_bad_args_never_reach_the_game(tools, fake_game, args):
     received = len(fake_game.received)

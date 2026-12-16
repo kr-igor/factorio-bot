@@ -34,8 +34,32 @@ function target.by_unit_number(c, n)
   return nil
 end
 
--- args {unit_number} or {x, y, name}: the entity, or nil and why (bad_args). By position, the
--- nearest entity of that name within 0.5 tiles of (x, y).
+-- The character's force's own entity with unit number `n` anywhere on the character's surface (a
+-- player's map shows every building of theirs), or nil. Searched only when the lookups above miss
+-- (live run 2026-12-16: about 300 calls refused for a building more than 64 tiles away).
+function target.own_by_unit_number(c, n)
+  if c.force == nil then return nil end
+  local ok, found = pcall(function()
+    return c.surface.find_entities_filtered{force = c.force}
+  end)
+  if not ok then return nil end
+  for _, f in pairs(found) do
+    if f.valid and f.unit_number == n then return f end
+  end
+  return nil
+end
+
+-- The refusal for a unit_number nothing answers to; reads give it also for an entity the force
+-- can't see, so the two can't be told apart.
+function target.not_found(n)
+  return "no entity with unit_number " .. tostring(n) .. " within " .. SEARCH_RADIUS ..
+         " tiles of you, and no building of yours with it on this surface"
+end
+
+-- args {unit_number} or {x, y, name}: the entity, or nil and why (bad_args). By unit_number: any
+-- entity within SEARCH_RADIUS, or one of the force's own anywhere on the surface (actions check
+-- reach, reads check sight). By position, the nearest entity of that name within 0.5 tiles of
+-- (x, y).
 function target.find(ctx, args)
   if args.unit_number ~= nil then
     if args.x ~= nil or args.y ~= nil or args.name ~= nil then
@@ -46,10 +70,8 @@ function target.find(ctx, args)
       return nil, "unit_number must be a positive integer"
     end
     local e = target.by_unit_number(ctx.character, n)
-    if e == nil then
-      return nil, "no entity with unit_number " .. n .. " within " .. SEARCH_RADIUS ..
-             " tiles of you"
-    end
+      or target.own_by_unit_number(ctx.character, n)
+    if e == nil then return nil, target.not_found(n) end
     return e
   end
   if not (finite(args.x) and finite(args.y)) or type(args.name) ~= "string" or args.name == "" then

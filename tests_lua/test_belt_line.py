@@ -198,8 +198,11 @@ def test_not_a_belt_or_too_far_is_refused(crt):
     start(crt)
     assert "no belt there" in bad(crt.invoke("ap_belt_line", {"unit_number": 300}))
     assert "no belt there" in bad(crt.invoke("ap_belt_line", {"x": 40.5, "y": 40.5}))
+    near = bad(crt.invoke("ap_belt_line", {"x": 20.5, "y": 10.5}))   # the nearest are listed
+    assert "no belt there" in near and "nearest: transport-belt 102 at (2.5, 10.5)" in near
     crt.lua.globals().chain(500, 200.5, 10.5, 2, t(crt, {}))
-    assert "farther than" in bad(crt.invoke("ap_belt_line", {"unit_number": 500}))
+    far = bad(crt.invoke("ap_belt_line", {"unit_number": 500}))
+    assert "farther than" in far and "is at (200.5, 10.5)" in far
     bad(crt.invoke("ap_belt_line", {}))
     bad(crt.invoke("ap_belt_line", {"unit_number": 100, "max_belts": 0}))
 
@@ -347,4 +350,5 @@ def test_an_inserter_or_a_point_beside_a_belt_reads_that_belt(crt):
     assert r["line"]["belts"] == 5 and r["started_from"] == "inserter 301's drop belt"
     r = crt.invoke("ap_belt_line", {"x": 3.5, "y": 11.5})      # one tile off the line
     assert r["line"]["belts"] == 5 and r["started_from"] == "nearest belt, 1 tile away"
+    assert r["snapped_from"] == {"x": 3.5, "y": 11.5}
     assert "started_from" not in crt.invoke("ap_belt_line", {"x": 2.5, "y": 10.5})

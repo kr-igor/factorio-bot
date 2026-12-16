@@ -561,8 +561,11 @@ end)
 -- it or opening it sees it. Any entity within observe.MAX_RADIUS (64, scan's largest radius: about
 -- what a player sees on screen) of the character, on its surface, that the force can see (its
 -- own, or in a charted chunk: honesty.visible); inventories only for the character's own force
--- (a player can't open another force's buildings). An entity the force can't see gets the same
--- answer as no entity at all, so the reply never tells what is in an uncharted chunk.
+-- (a player can't open another force's buildings). Farther than that: only in a charted chunk the
+-- force watches now (honesty.chunk_watched: radar coverage, as belt_line), else the refusal says
+-- where it is. By unit_number the force's own buildings are found anywhere on the surface
+-- (targets.find). An entity the force can't see gets the same answer as no entity at all, so the
+-- reply never tells what is in an uncharted chunk.
 bridge.register("ap_entity", function(args)
   local real = observed_character()
   local character = real
@@ -594,20 +597,37 @@ bridge.register("ap_entity", function(args)
   end
   if e ~= nil and not honesty.visible(character.force, character.surface, e) then
     if args.unit_number ~= nil then
-      why = "no entity with unit_number " .. args.unit_number .. " within " ..
-            observe.MAX_RADIUS .. " tiles of you"
+      why = targets.not_found(args.unit_number)
     else
       why = "no " .. args.name .. " within 0.5 tiles of (" .. args.x .. ", " .. args.y .. ")"
     end
     e = nil
   end
   if e == nil then bridge.fail("bad_args", why) end
-  if remote == nil and (e.surface ~= character.surface or
-     geom.distance(character.position, e.position) > observe.MAX_RADIUS) then
-    bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
-                " tiles from you: walk closer to inspect it")
+  local remote_read = false
+  if remote == nil and e.surface ~= character.surface then
+    bridge.fail("bad_args", e.name .. " is on " .. e.surface.name .. ", not your surface: give "
+                .. "surface = \"" .. e.surface.name .. "\" (remote view)")
   end
-  return observe.entity(character, e)
+  if remote == nil and geom.distance(character.position, e.position) > observe.MAX_RADIUS then
+    -- beyond sight: in a charted chunk the force watches now (radar coverage) it is read as the
+    -- map shows it; else the refusal says where it is (the force sees it: its own, or charted)
+    local c = honesty.chunk_of(e.position)
+    if honesty.chunk_charted(character.force, character.surface, c.x, c.y) and
+       honesty.chunk_watched(character.force, character.surface, c.x, c.y) then
+      remote_read = true
+    else
+      local d = geom.distance(character.position, e.position)
+      local p = belts.pos_of(e.position)
+      bridge.fail("bad_args", string.format(
+        "%s is at (%s, %s), %d tiles from you: farther than %d tiles and not in a chunk your "
+        .. "radars watch; walk closer to inspect it", e.name, tostring(p.x), tostring(p.y),
+        math.floor(d + 0.5), observe.MAX_RADIUS))
+    end
+  end
+  local out = observe.entity(character, e)
+  if remote_read and type(out) == "table" then out.remote = "radar" end
+  return out
 end)
 
 -- {unit_number | x, y, max_belts?}: the belt line through one belt (belt_line.read), as facts. The
@@ -629,7 +649,7 @@ bridge.register("ap_belt_line", function(args)
     end
   end
   local BELT_TYPES = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}
-  local e, started_from
+  local e, started_from, snapped_from
   if args.unit_number ~= nil then
     local found = targets.find({character = character}, {unit_number = args.unit_number})
     if found ~= nil and found.valid and found.surface == character.surface then e = found end
@@ -659,13 +679,21 @@ bridge.register("ap_belt_line", function(args)
         e = best
         started_from = "nearest belt, " .. math.floor(bd + 0.5) .. " tile" ..
                        (math.floor(bd + 0.5) == 1 and "" or "s") .. " away"
+        snapped_from = {x = args.x, y = args.y}
       end
     end
   end
   if e ~= nil and (not belts.valid(e) or not honesty.visible(character.force, character.surface, e)) then
-    e = nil
+    e, snapped_from = nil, nil
   end
   if e == nil then
+    if args.unit_number == nil and targets.finite(args.x) and targets.finite(args.y) then
+      -- the nearest belts the force sees, so the next call can name one
+      local sight = honesty.sight(character.force, character.surface)
+      local _, why = belts.at_point(character.surface, args.x, args.y,
+                                    function(b) return sight.entity(b) end, "belt")
+      bridge.fail("bad_args", "no belt there: " .. tostring(why))
+    end
     bridge.fail("bad_args", "no belt there (give the unit_number of a belt, underground belt or "
                 .. "splitter, or x and y on one) within " .. observe.MAX_RADIUS .. " tiles of you")
   end
@@ -677,9 +705,12 @@ bridge.register("ap_belt_line", function(args)
        honesty.chunk_watched(real.force, real.surface, c.x, c.y) then
       remote_read = true
     else
-      bridge.fail("bad_args", e.name .. " is farther than " .. observe.MAX_RADIUS ..
-                  " tiles from you and not in a chunk your radars watch: walk closer to read " ..
-                  "its line")
+      local p = belts.pos_of(e.position)
+      bridge.fail("bad_args", string.format(
+        "%s %d is at (%s, %s), %d tiles from you: farther than %d tiles and not in a chunk your "
+        .. "radars watch; walk closer to read its line", e.name, e.unit_number, tostring(p.x),
+        tostring(p.y), math.floor(geom.distance(real.position, e.position) + 0.5),
+        observe.MAX_RADIUS))
     end
   end
   local max = args.max_belts
@@ -690,6 +721,7 @@ bridge.register("ap_belt_line", function(args)
   local out = belt_line.read(character, e, max, function(b) return sight.entity(b) end)
   if remote_read then out.remote = "radar" end
   if started_from ~= nil then out.started_from = started_from end
+  if snapped_from ~= nil then out.snapped_from = snapped_from end
   out.tick = game.tick
   return out
 end)
@@ -700,11 +732,13 @@ bridge.register("ap_circuit", function(args)
   local character = observed_character()
   if args.unit_number == nil then bridge.fail("bad_args", "unit_number is required") end
   local e, why = targets.find({character = character}, {unit_number = args.unit_number})
-  if e ~= nil and (not honesty.visible(character.force, character.surface, e)
-                   or e.surface ~= character.surface
-                   or geom.distance(character.position, e.position) > observe.MAX_RADIUS) then
-    e, why = nil, "no entity with unit_number " .. args.unit_number .. " within "
-                  .. observe.MAX_RADIUS .. " tiles of you"
+  if e ~= nil and not honesty.visible(character.force, character.surface, e) then
+    e, why = nil, targets.not_found(args.unit_number)
+  elseif e ~= nil and (e.surface ~= character.surface
+                       or geom.distance(character.position, e.position) > observe.MAX_RADIUS) then
+    local p = belts.pos_of(e.position)
+    e, why = nil, e.name .. " is at (" .. p.x .. ", " .. p.y .. "), farther than " ..
+                  observe.MAX_RADIUS .. " tiles from you: walk closer to read it"
   end
   if e == nil then bridge.fail("bad_args", why) end
   return circuit_actions.read(e)

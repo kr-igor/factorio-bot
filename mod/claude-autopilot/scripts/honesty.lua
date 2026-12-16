@@ -459,6 +459,13 @@
 --     stands in chunks the run's force has charted (honesty.sight / visible / charted_area
 --     below, "what the map shows") and counts the rest only as uncharted chunks; the force's own
 --     buildings are always visible (area_status, power, finished read only those).
+--     ap_entity reads within 64 tiles of the character, or farther only in a charted chunk the
+--     force watches now (chunk_watched below: radar coverage, as belt_line), with remote =
+--     "radar"; a unit_number is looked up among the force's own buildings on the surface
+--     (target.own_by_unit_number: find_entities_filtered by force, a read) and its refusal
+--     names the position only of what the force sees (its own, or in a charted chunk).
+--     Belt lookups by position (belt_line, belt_clear) snap to the only belt within 1.5 tiles
+--     and list the nearest visible belts when none is there (belts.near: reads).
 --     supply.lua (ap_supply, ap_bottlenecks, and watch.lua's supply_short tracker) reads the
 --     force's own machines, inserters and belts (status, recipe, crafting speed, inventories,
 --     mining target, an inserter's pickup / drop targets, belt transport lines), recipe and entity

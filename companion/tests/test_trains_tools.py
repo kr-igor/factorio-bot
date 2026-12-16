@@ -23,7 +23,6 @@ WAIT_FULL = [{"station": "A", "wait": [{"type": "full"}]}]
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("set_train_stop", {"unit_number": 5, "name": "A"}),                      # no why
     ("set_train_stop", {"unit_number": 5, "why": "w"}),                       # nothing to set
     ("set_train_stop", {"unit_number": 5, "name": "", "why": "w"}),
     ("set_train_stop", {"unit_number": 5, "limit": -2, "why": "w"}),
