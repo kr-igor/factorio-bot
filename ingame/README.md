@@ -6,7 +6,7 @@ and mods are never touched.
 
 **Server-only is the chosen mode (player's decision, 2026-12-08):** Steam blocks the test client
 (see the end of this file). The server runs `claude-autopilot` with `autopilot-devtools`; what
-needs a real player is on `docs/checklists/plumbing.md`.
+needs a real player is on `docs/archive/checklists/plumbing.md`.
 
 ## Use
 
@@ -28,7 +28,7 @@ uv run python ../ingame/perf_bench.py run --label NAME [--reps 3] [--json out.js
 uv run python ../ingame/call_report.py <run_dir>    # includes time per tool by phase (perf)
 ```
 
-The perf benchmark and its numbers: `docs/superpowers/specs/2026-12-09-perf-results.md`.
+The perf benchmark and its numbers: `docs/archive/superpowers/specs/2026-12-09-perf-results.md`.
 
 Pacing in tests: a run started with a raw `ap_start {run_id}` (most in-game tests) pauses the game
 whenever no command runs, the mod's default when the option is left out, so tick counts stay exact.
@@ -37,9 +37,9 @@ companion does by default (`AUTOPILOT_PAUSE_WHILE_THINKING`, default `0`: the ga
 between commands, the player's decision of 2026-12-09); `test_ingame_long_run.py` builds its daemon
 with `pause_while_thinking=True` (it checks that a capped run stands still). `e2e.py`'s daemon takes
 the variable from the environment: set it to `1` for a scenario that needs nothing to move between
-Claude's calls.
+the model's calls.
 
-Claude's model: the companion (and `e2e.py`'s daemon, which inherits the environment) passes
+The Claude model: the companion (and `e2e.py`'s daemon, which inherits the environment) passes
 `--model claude-sonnet-5-5` by default (the player's decision, 2026-12-10);
 `AUTOPILOT_CLAUDE_MODEL` names another, an empty value means the default. Fake Claude ignores it.
 
@@ -55,6 +55,8 @@ stop whatever was started.
 ## Ports, dirs, processes
 
 - RCON `127.0.0.1:27016`, game `127.0.0.1:34198`. The player's game keeps 27015 / 34197.
+- The server runs the macOS Steam copy of Factorio unless `AUTOPILOT_FACTORIO_BIN` names another
+  binary (for example a Linux install's `bin/x64/factorio`; untested off macOS).
 - Everything under `~/.local/share/claude-autopilot/ingame/` (override `AUTOPILOT_INGAME_DIR`):
   `server-config.ini` / `client-config.ini` (`[path] write-data=` → `server/` / `client/`, which hold
   `factorio-current.log`, `script-output/`, the lock file), `mods/` (shared by server and client:
@@ -95,14 +97,14 @@ one JSON line each:
 - `dev_press_input {player_index?=0}` → as if that player pressed a linked movement / build / mine /
   shoot key (take back while `running` and the player is the run's player)
 - `dev_take_back_button` → `{taken_back}`: the GUI's Take back button (works in `requested` too)
-- `dev_player_note {kind, text, player?=1}` → `{ok, id?, error?}`: as if a player typed `text` into the window's "Add for Claude" box and pressed Add rule / Add lesson (`kind` rule or lesson; refused: blank, over 300 characters, bad kind)
+- `dev_player_note {kind, text, player?=1}` → `{ok, id?, error?}`: as if a player typed `text` into the window's "Add for the player" box and pressed Add rule / Add lesson (`kind` rule or lesson; refused: blank, over 300 characters, bad kind)
 - `dev_panel` → `{lines, players}`: the Autopilot panel's status lines, `lines` = {goal, now,
   thinking} ({caption, tooltip}; a hidden line is absent; no `lines` while no run is live), as
   every player's panel shows them (the server has no player whose GUI elements could be read),
   and `players` = each player's panel captions (state, goal, now, thinking)
 - `dev_teleport {x, y}` → moves the **test character** to the nearest free spot (test set-up only)
 - `dev_chart {x1, y1, x2, y2 | radius, x?=0, y?=0; follow?; clear?}` → charts an area for the
-  player force (set-up only). Claude sees only charted chunks, and this server charts nothing by
+  player force (set-up only). The model sees only charted chunks, and this server charts nothing by
   itself (no connected player: `force.chart`, `chart_all` and a powered radar leave chunks only
   requested, and the walking test character charts nothing; measured 2026-12-08), so each call
   also marks the chunks in claude-autopilot's test interface. `follow = n` charts n chunks around
@@ -112,11 +114,11 @@ one JSON line each:
   charts its own slot. Map generation: the game generates the map around a player's character,
   not around the player-less test character (past the ~224 tiles generated at map creation every
   chunk stayed ungenerated and `walk_to` there was refused `no_path`; measured 2026-12-09). So
-  `dev_chart` generates every chunk it charts first (Claude's map never shows land that does not
+  `dev_chart` generates every chunk it charts first (the model's map never shows land that does not
   exist yet), and `follow` also asks the game to generate `follow + 3` chunks around the
   character whenever it enters another chunk. `dev_charted {x1, y1, x2, y2}?` → what the game
   itself has charted (`chunks`, `charted`, `requested`), without the marks; with a box also
-  `box_chunks`, `generated`, `on_map` (Claude's map, marks included), `on_map_not_generated`.
+  `box_chunks`, `generated`, `on_map` (the model's map, marks included), `on_map_not_generated`.
   The harness's ports can be moved with `AUTOPILOT_INGAME_RCON_PORT` / `AUTOPILOT_INGAME_GAME_PORT`
   (with its own `AUTOPILOT_INGAME_DIR`) to run a second test server beside the default one.
 - `dev_state` → the test character's position, walking/mining state, `mining_progress`,
@@ -131,7 +133,7 @@ one JSON line each:
 - `dev_try_place {name, x, y, direction?, item?, create?, consume?, require_checks?, opts?}` →
   placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
   reach distances, item count; then (optionally) `remove_item` + `create_entity` with the build
-  events seen (`docs/superpowers/specs/2026-12-08-placement-results.md`)
+  events seen (`docs/archive/superpowers/specs/2026-12-08-placement-results.md`)
 - `dev_can_place {name, x, y, direction?, item?}` → claude-autopilot's `honesty.can_place` on the
   test character (`result`: ok / no_item / out_of_reach / cannot_place, `detail`, snapped `position`)
   next to the game's `character.can_place_entity` at the same spot; changes nothing
@@ -175,7 +177,7 @@ one JSON line each:
   (none is on the green-science path): wood from hand-mined trees is not in the production
   statistics (hand-mined ore is); a fallback `place` is not in the build-count statistics
   (pickup is); no `on_player_*` events fire for the test character.
-- Judges (green-science plan, Task 13; read the world only, never visible to Claude):
+- Judges (green-science plan, Task 13; read the world only, never visible to the model):
   `dev_science_check {item, seconds?=600, recipe?=item, x1?, y1?, x2?, y2?}` → `{id}`: the player
   force's machines on the recipe sampled now and on the window's last tick; `{id}` → `pending`
   until then, else crafts (products_finished gained; hand crafting never counts), products,
@@ -189,15 +191,15 @@ one JSON line each:
   game minutes after its window ends (informational: `judge_sustained_rate_met` is reported but
   kept out of `ok`, see `scenarios.py`). `e2e.py <scenario> --from-save <save> --judge-only
   [--module-plan NAME] [--lineage-id ID]` starts the harness from a save and runs only the
-  judges: no daemon, no Claude, no new run (the lineage is the save's own, from `ap_setup`).
-- Copy-check set-up (test server only; it checks Claude's module, not Claude's play):
+  judges: no daemon, no model, no new run (the lineage is the save's own, from `ap_setup`).
+- Copy-check set-up (test server only; it checks the model's module, not the model's play):
   `dev_blueprint_paste {x1, y1, x2, y2, dx, dy, clear?}` → blueprints the player force's
   buildings in the area and builds it as ghosts moved dx, dy (`offset`: where it landed;
   `pasted`: the area; `clear = n`: trees, rocks and items on the ground removed from the pasted
   area and n tiles around it first); `dev_revive_ghosts {x1, y1, x2, y2}` → builds the ghosts
   there (no items, no build event). `dev_free_spot {x1, y1, x2, y2, margin?=10, step?=8,
   tries?=25}` → `offset {dx, dy}` (even tiles) for a paste: east, south, west, north at growing
-  distances, the first whose moved box plus `margin` is charted as Claude's map shows it
+  distances, the first whose moved box plus `margin` is charted as the model's map shows it
   (claude-autopilot's test interface `chunk_charted`), generated, and free of player-force
   buildings (characters aside), enemies, cliffs, water and the map's edge; `rejected` counts
   the reasons. `dev_module_io {x1, y1, x2, y2, seconds?=30, band?=2}` → `{id}`, then `{id}`:

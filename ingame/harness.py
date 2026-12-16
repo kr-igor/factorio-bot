@@ -36,8 +36,11 @@ from autopilot.rcon import RconClient, RconError
 
 REPO = Path(__file__).resolve().parent.parent
 INGAME_SRC = REPO / "ingame"
-FACTORIO_BIN = Path.home() / ("Library/Application Support/Steam/steamapps/common/Factorio/"
-                              "factorio.app/Contents/MacOS/factorio")
+# The Factorio binary the test server runs (default: the macOS Steam copy; AUTOPILOT_FACTORIO_BIN
+# names another, e.g. ~/.steam/steam/steamapps/common/Factorio/bin/x64/factorio on Linux).
+FACTORIO_BIN = Path(os.environ.get("AUTOPILOT_FACTORIO_BIN") or Path.home() / (
+    "Library/Application Support/Steam/steamapps/common/Factorio/"
+    "factorio.app/Contents/MacOS/factorio")).expanduser()
 # The graphical test client needs a Factorio that does not hand itself over to Steam: the Steam copy
 # prints "Steam requires game restart" and exits when started directly (see ingame/README.md). A
 # standalone (factorio.com) build of the same version can be named here.
