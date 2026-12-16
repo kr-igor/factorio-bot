@@ -100,3 +100,26 @@ def test_refusals(crt):
         r = clear(crt, cid, **args)
         assert r["ok"] is False and r["error"] == "bad_args", (args, r)
     assert inv(crt) == {}
+
+
+def test_a_point_beside_one_belt_snaps_to_it(crt):
+    belts = chain(crt, 100, 0.5, 0.5, 4, {"coal": 1})
+    clear(crt, x=1.5, y=2.0)          # 1.5 tiles below belt 101, the only one that near
+    crt.run_ticks(100)
+    s = crt.status("bc")
+    assert s["status"] == "finished", s
+    assert s["report"]["snapped_from"] == {"x": 1.5, "y": 2.0}
+    assert s["report"]["belt"]["unit_number"] == 101
+    assert on_belts(crt, belts) == {} and inv(crt) == {"coal": 4}
+
+
+def test_a_point_near_several_belts_lists_the_nearest(crt):
+    chain(crt, 100, 0.5, 0.5, 4, {"coal": 1})
+    r = clear(crt, "a", x=1.5, y=1.4)   # 0.9 from 101, 1.35 from 100 and 102: ambiguous
+    assert r["ok"] is False and r["error"] == "bad_args"
+    assert "3 within 1.5 tiles" in r["detail"]
+    assert "transport-belt 101 at (1.5, 0.5) facing east" in r["detail"]
+    assert r["detail"].count(" at (") == 4      # the point and three belts
+    r = clear(crt, "b", x=40.5, y=40.5)
+    assert r["ok"] is False and "none within 32 tiles" in r["detail"]
+    assert inv(crt) == {}

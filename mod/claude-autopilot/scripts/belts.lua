@@ -177,4 +177,70 @@ function belts.walk(start, max, visible)
           truncated = truncated, loop = loop, hidden = hidden}
 end
 
+belts.TYPE_LIST = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}
+
+local direction_names = nil
+local function direction_name(v)
+  if direction_names == nil then
+    direction_names = {}
+    for k, n in pairs(defines.direction) do direction_names[n] = k end
+  end
+  return direction_names[v] or v
+end
+
+-- The belts of `surface` within `radius` tiles of `pos` that `keep(e)` allows (nil: all),
+-- nearest first: {{e = belt, d = distance}, ...}. Reads only.
+function belts.near(surface, pos, radius, keep)
+  local out = {}
+  local found = try(function()
+    return surface.find_entities_filtered{
+      area = {{pos.x - radius, pos.y - radius}, {pos.x + radius, pos.y + radius}},
+      type = belts.TYPE_LIST}
+  end) or {}
+  for _, b in pairs(found) do
+    if belts.valid(b) and (keep == nil or keep(b)) then
+      local dx, dy = b.position.x - pos.x, b.position.y - pos.y
+      local d = math.sqrt(dx * dx + dy * dy)
+      if d <= radius then out[#out + 1] = {e = b, d = d} end
+    end
+  end
+  table.sort(out, function(a, b) return a.d < b.d end)
+  return out
+end
+
+belts.SNAP_RADIUS = 1.5     -- a point beside a belt: the only belt this near is the one meant
+belts.NEAREST_RADIUS = 32   -- how far the refusal's nearest belts are looked for
+belts.NEAREST_LISTED = 3
+
+-- The belt at (x, y) for a tool given a point (belt_line, belt_clear): the belt on that tile, else
+-- the only belt within SNAP_RADIUS (and snapped_from, the point given), else nil and a refusal
+-- naming the nearest belts (position, unit_number, direction) so the next call can use one.
+-- `keep(e)`: the belts the caller may name (what the force sees, its own).
+function belts.at_point(surface, x, y, keep, what)
+  local pos = {x = x, y = y}
+  local on = try(function()
+    return surface.find_entities_filtered{area = {{x - 0.5, y - 0.5}, {x + 0.5, y + 0.5}},
+                                          type = belts.TYPE_LIST}
+  end) or {}
+  for _, b in pairs(on) do
+    if belts.valid(b) and (keep == nil or keep(b)) then return b, nil end
+  end
+  local close = belts.near(surface, pos, belts.SNAP_RADIUS, keep)
+  if #close == 1 then return close[1].e, nil, {x = x, y = y} end
+  local listed = {}
+  for _, b in ipairs(belts.near(surface, pos, belts.NEAREST_RADIUS, keep)) do
+    if #listed >= belts.NEAREST_LISTED then break end
+    local p = belts.pos_of(b.e.position)
+    listed[#listed + 1] = string.format("%s %d at (%s, %s) facing %s", b.e.name,
+      b.e.unit_number, tostring(p.x), tostring(p.y), tostring(direction_name(b.e.direction)))
+  end
+  local head = "no " .. (what or "belt") .. " at (" .. x .. ", " .. y .. ")"
+  if #close > 1 then head = head .. " and " .. #close .. " within " .. belts.SNAP_RADIUS ..
+                          " tiles (give one's unit_number)" end
+  if #listed == 0 then
+    return nil, head .. "; none within " .. belts.NEAREST_RADIUS .. " tiles"
+  end
+  return nil, head .. "; nearest: " .. table.concat(listed, "; ")
+end
+
 return belts

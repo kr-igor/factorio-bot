@@ -20,7 +20,9 @@
 -- out_of_reach (with next_belt). Ends: finished when every belt in reach was picked; blocked /
 -- inventory_full when something did not fit (what fitted is kept).
 -- Report: {removed = {item = count}, belts_cleared, out_of_reach_belts, next_belt? {x, y,
--- unit_number}, left_on_belts? {item = count} (inventory_full)}.
+-- unit_number}, left_on_belts? {item = count} (inventory_full), snapped_from? {x, y} and belt
+-- {unit_number, position} (x, y named no belt: the only one of yours within 1.5 tiles was
+-- used)}. No belt there and none to snap to: the refusal lists the nearest 3.
 
 local honesty = require("scripts.honesty")
 local belts = require("scripts.belts")
@@ -68,19 +70,20 @@ local function find_belt(c, args)
   if not (targets.finite(args.x) and targets.finite(args.y)) then
     return nil, "give unit_number, or x and y of a belt"
   end
-  local found = c.surface.find_entities_filtered{
-    area = {{args.x - 0.5, args.y - 0.5}, {args.x + 0.5, args.y + 0.5}},
-    type = {"transport-belt", "underground-belt", "splitter", "lane-splitter"}, limit = 1}
-  if found[1] == nil then
-    return nil, "no belt at (" .. args.x .. ", " .. args.y .. ")"
-  end
-  return found[1]
+  -- on that tile, else the only belt of yours within 1.5 tiles (live run 2026-12-16: 38 calls
+  -- refused for a point beside a belt), else the refusal lists the nearest
+  return belts.at_point(c.surface, args.x, args.y,
+                        function(b) return b.force == c.force end, "belt of yours")
 end
 
 function belt_clear.start(ctx, args)
   local c, slot = ctx.character, ctx.slot
-  local start, why = find_belt(c, args)
+  local start, why, snapped_from = find_belt(c, args)
   if start == nil then return {error = "bad_args", detail = why} end
+  slot.snapped_from = snapped_from
+  if snapped_from then
+    slot.belt_unit, slot.belt_pos = start.unit_number, belts.pos_of(start.position)
+  end
   if start.force ~= c.force then
     return {error = "bad_args", detail = start.name .. " is not your belt"}
   end
@@ -179,6 +182,10 @@ function belt_clear.report(ctx)
              out_of_reach_belts = slot.far or 0}
   if slot.next_belt and (slot.far or 0) > 0 then r.next_belt = slot.next_belt end
   if slot.left then r.left_on_belts = slot.left end
+  if slot.snapped_from then
+    r.snapped_from = slot.snapped_from
+    r.belt = {unit_number = slot.belt_unit, position = slot.belt_pos}
+  end
   return r
 end
 

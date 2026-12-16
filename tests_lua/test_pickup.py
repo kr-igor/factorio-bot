@@ -167,5 +167,13 @@ def test_pickup_by_unit_number_the_game_cannot_look_up(rt):
     rt.run_ticks(100)
     assert rt.status("c1")["status"] == "finished" and f.valid is False
     furnace(rt, x=80, unit=71)
-    out = pickup(rt, "c2", unit_number=71)  # farther than the search radius
+    pickup(rt, "c2", unit_number=71)  # farther than the search radius: one of yours, found
+    s = rt.status("c2")
+    assert (s["status"], s["reason"]) == ("blocked", "out_of_reach")
+    assert s["report"]["target"]["position"] == {"x": 80, "y": 0}  # where to walk
+    rt.add_entity(name="stone-furnace", type="furnace", x=90, y=0, unit_number=72,
+                  force={"name": "enemy"})
+    out = pickup(rt, "c3", unit_number=72)  # not yours and beyond 64 tiles: not looked up
     assert out["error"] == "bad_args" and "64" in out["detail"]
+    out = pickup(rt, "c4", unit_number=999)
+    assert out["error"] == "bad_args" and "no building of yours" in out["detail"]
