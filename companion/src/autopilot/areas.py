@@ -57,6 +57,8 @@ no `specialist` tool, no alerts, the prompt unchanged.
 """
 from __future__ import annotations
 
+import re
+
 import json
 import time
 from collections.abc import Callable
@@ -182,6 +184,7 @@ FRESH_DEFENCE = ("defence_outgunned", "nest_absorbing_pollution", "evolution_tie
 REVIEW_TICKS = 15 * 3600      # game ticks between two defence reviews without alerts
 REVIEW_ETA_MINUTES = 30       # a next unit tier closer than this is worth a review wake
 NEEDS_PREFIX = "NEEDS:"
+ITEM_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")  # a prototype name, e.g. firearm-magazine
 
 AREA_NOTES_MAX_BYTES = 3000
 AREAS_DIR = "areas"
@@ -662,8 +665,9 @@ def area_needs(report: Any, area: str = "defence") -> list[dict]:
             continue
         body = line[len(NEEDS_PREFIX):].strip()
         item, _, why = body.partition(":")
-        if item.strip():
-            out.append({"item": item.strip()[:60], "verdict": f"{area}_needs",
+        item = item.strip().strip("*`'\" ").lower()
+        if ITEM_NAME.fullmatch(item):  # an item's name, not prose ("nothing new ...")
+            out.append({"item": item[:60], "verdict": f"{area}_needs",
                         "detail": {"why": (why.strip() or body)[:NOTE_REPORT_CHARS],
                                    "area": area}})
     return out

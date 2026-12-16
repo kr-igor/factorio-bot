@@ -262,3 +262,10 @@ def test_a_later_defence_report_without_needs_closes_them():
     assert w.defence_gate("build a smelter") == []
     w.ended("supply", "blocked", "NEEDS: gun-turret: not a defence report")
     assert w.defence_gate("build a smelter") == []
+
+
+def test_a_needs_line_names_an_item_or_is_ignored():
+    got = areas.defence_needs("NEEDS: **firearm-magazine**: 150 for the creep\n"
+                              "NEEDS: ** Nothing new. The outposts stay hand-topped\n"
+                              "- NEEDS: `Gun-Turret`: 4 more")
+    assert [n["item"] for n in got] == ["firearm-magazine", "gun-turret"]
