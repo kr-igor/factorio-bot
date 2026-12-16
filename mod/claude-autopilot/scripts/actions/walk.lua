@@ -20,8 +20,8 @@
 -- building or tile there, the nearest free ground) or that the way there is closed.
 -- A goal inside something the character collides with (a building's own position: live run
 -- 2026-12-16, walk_to a furnace's or drill's position was no_path 9 times in 40 minutes) is
--- moved to the nearest free ground around it, when none lies within the tolerance less
--- GOAL_RING (rings GOAL_RING apart up to the entity's size + GOAL_MARGIN tiles; on a ring the
+-- moved to the nearest free ground around it, always (rings GOAL_RING apart up to the
+-- entity's size + GOAL_MARGIN tiles; on a ring the
 -- point nearest the character, so the near side): report.goal_adjusted {from, to, because =
 -- "<name> stands there"}.
 -- Belts: stepping across a belt is fine; walking along one is not (it carries the character and
@@ -400,16 +400,16 @@ local function reach_of(e, p)
   return math.min(r, GOAL_MAX - GOAL_MARGIN)
 end
 
--- A goal inside an entity the character collides with, and no free ground within the
--- tolerance: the goal moved to the nearest free ground around it (report.goal_adjusted).
+-- A goal inside an entity the character collides with: the goal moved to the nearest free ground around it (report.goal_adjusted).
 local function adjust_occupied_goal(ctx)
   local c, slot = ctx.character, ctx.slot
   local e = occupant(c, slot.goal)
   if e == nil then return end
   local p, r = nearest_free(c, slot.goal, reach_of(e, slot.goal) + GOAL_MARGIN, slot.belt_check)
-  -- (free ground just inside the radius is not enough: live, a stone furnace with free ground 0.99
-  -- tiles from its centre was no_path with tolerance 1)
-  if p == nil or r <= slot.tolerance - GOAL_RING then return end
+  -- always moved, even when free ground lies within the tolerance: the pathfinder needs a goal
+  -- point it can stand on (live: a stone furnace with free ground 0.99 tiles away was no_path at
+  -- tolerance 1; an assembler with free ground 0.49 tiles away, likewise)
+  if p == nil then return end
   slot.goal_adjusted = {from = pos_of(slot.goal), to = pos_of(p),
                         because = tostring(e.name or "something") .. " stands there"}
   ctx.note("goal_adjusted", slot.goal_adjusted)

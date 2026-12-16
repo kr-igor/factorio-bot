@@ -259,6 +259,27 @@ def test_walk_to_a_furnace_position_ends_beside_it(h):
         h.rcon("dev_remove", {"unit_numbers": placed})
 
 
+def test_walk_to_an_assembler_position_with_tolerance_ends_beside_it(h):
+    """Live run 2026-12-16: walk_to an assembler's centre with tolerance 1 was no_path although
+    free ground lay 0.49 tiles from the goal: the goal moves whenever a building holds it."""
+    lt = clear_area(h)
+    teleport(h, lt["x"] + 1.5, lt["y"] + 5.5)
+    am = {"x": lt["x"] + 7.5, "y": lt["y"] + 5.5}
+    placed = h.rcon("dev_place", {"name": "assembling-machine-1",
+                                  "positions": [am]})["unit_numbers"]
+    try:
+        assert len(placed) == 1
+        start_run(h)
+        act(h, "w1", "walk_to", {**am, "tolerance": 1})
+        s = wait_end(h, "w1")
+        print("assembler", am, s["report"])
+        assert s["status"] == "finished", s
+        assert s["report"]["goal_adjusted"]["because"] == "assembling-machine-1 stands there"
+        assert dist(s["report"]["position"], am) <= 3.0
+    finally:
+        h.rcon("dev_remove", {"unit_numbers": placed})
+
+
 def test_walk_no_path_has_a_detail(h):
     teleport(h, 0, 0)
     w = h.rcon("dev_find", {"what": "water"})
