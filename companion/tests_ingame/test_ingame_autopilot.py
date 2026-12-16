@@ -4,7 +4,7 @@ There is no connected player on the test server, so Take over and the take-back 
 through autopilot-devtools' dev_take_over / dev_press_input, which call the same Lua paths as the
 GUI button and the linked custom inputs (via a test interface claude-autopilot adds only when
 autopilot-devtools is active). What needs a real player (GUI, chat rejection, real key presses)
-is on docs/checklists/plumbing.md.
+is on docs/archive/checklists/plumbing.md.
 """
 import json
 import time

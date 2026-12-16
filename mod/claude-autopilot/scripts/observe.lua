@@ -1174,7 +1174,7 @@ observe.MAX_TILES_SIDE = 64     -- tiles: tiles per side
 -- tiles: its JSON's cap. ap_tiles is read by the companion's planning tools, never shown to
 -- Claude, and RCON carries a reply of any size in one packet: a dense 64 x 64 block (~2000
 -- buildings) fits, where the 8 KB of MAX_BYTES had the companion split it down to 8 x 8 blocks
--- (docs/superpowers/specs/2026-12-09-perf-results.md).
+-- (docs/archive/superpowers/specs/2026-12-09-perf-results.md).
 observe.MAX_TILES_BYTES = 1000000
 observe.LACKS_CRAFTS = 2        -- lacks: what two crafts need, minus what is in the input
 observe.BACKED_UP = 0.9         -- a belt lane at >= 90% of its capacity is backed up

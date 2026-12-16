@@ -1,5 +1,5 @@
 """The ratio calculator (planning/rates.py) on the 2.1.25 snapshot, against the green-science
-plan's Measured numbers (docs/superpowers/plans/2026-12-08-green-science.md), and the MCP tools
+plan's Measured numbers (docs/archive/superpowers/plans/2026-12-08-green-science.md), and the MCP tools
 calc_rates / calc_research over FakeGame."""
 import json
 from pathlib import Path

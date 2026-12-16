@@ -30,7 +30,7 @@ a random hash seed makes set iteration order (and so a plan) vary between runs. 
 is built from nothing here (three variables), so -E has nothing to protect against.
 
 Measured on the dev machine (macOS 26.7.3, Apple silicon, CPython 3.11.18; see
-docs/superpowers/specs/2026-12-09-plan-script-results.md, "Task 2"):
+docs/archive/superpowers/specs/2026-12-09-plan-script-results.md, "Task 2"):
 - startup to the first (and only) byte of a trivial script's result: median 35 ms (33-38 ms
   over 20 runs), sandbox-exec, interpreter start and the child's imports included;
 - `while True: pass` and `10**10**10` end `timeout` after 2.06 s (SIGXCPU at the 2 s CPU soft

@@ -1,6 +1,6 @@
 """The committed prototype snapshot (tests/data/game-2.1.25.json, written by
 ingame/snapshot_gamedata.py from ap_dump) against the numbers the green-science plan measured
-(docs/superpowers/plans/2026-12-08-green-science.md, "Measured on 2.1.25 + Space Age"). The
+(docs/archive/superpowers/plans/2026-12-08-green-science.md, "Measured on 2.1.25 + Space Age"). The
 planning tools and their tests rely on these numbers: a game update that changes one fails here.
 
 `measured_mismatches(data)` is shared with the in-game test (tests_ingame/test_ingame_facts.py),

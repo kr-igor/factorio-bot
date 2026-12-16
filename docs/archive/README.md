@@ -1,0 +1,1 @@
+Historical design notes, plans, measurement results and checklists from the project's first weeks (December 2026); paths and names inside them refer to the repository as it was then (`docs/superpowers/...`, `spike/...`, "Claude Autopilot"), and they are not kept up to date.

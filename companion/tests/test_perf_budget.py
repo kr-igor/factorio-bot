@@ -1,4 +1,4 @@
-"""Time budgets for the companion's own work (docs/superpowers/specs/2026-12-09-perf-results.md),
+"""Time budgets for the companion's own work (docs/archive/superpowers/specs/2026-12-09-perf-results.md),
 against the fake game: fast, so they run in the normal suite. The game's side is measured by the
 opt-in in-game benchmark (tests_ingame/test_ingame_perf.py, ingame/perf_bench.py).
 

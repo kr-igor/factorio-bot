@@ -9,7 +9,7 @@ Some cheats are also covered by the per-action tests (test_place.py, test_transf
 are repeated here on purpose so the whole list is in one file.
 
 The same cheats against the real game: companion/tests_ingame/test_ingame_honesty.py. What only a
-player's client can show: docs/checklists/hand-play.md, "Honesty suite - player-client subset".
+player's client can show: docs/archive/checklists/hand-play.md, "Honesty suite - player-client subset".
 
 The static audit check at the end scans the mod for world-changing calls and fails on any not
 covered by an item of the audit list in scripts/honesty.lua (the single allowlist).

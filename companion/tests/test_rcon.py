@@ -1,6 +1,6 @@
 """RCON client against the fake game, which frames replies as Factorio 2.1.25 does: no answer to
 an empty type-0 end-marker packet, the whole reply in one packet (finding 0 in
-docs/superpowers/specs/2026-12-08-assumption-check-results.md). A reply is its first packet, or
+docs/archive/superpowers/specs/2026-12-08-assumption-check-results.md). A reply is its first packet, or
 ends on a quiet period when quiet_s is set."""
 import asyncio
 import json

@@ -10,7 +10,7 @@
 -- decides: on the player path by what is there, on the fallback create_entity makes an input.
 --
 -- Checks first, in the placement decision's order (honesty.can_place;
--- docs/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
+-- docs/archive/superpowers/specs/2026-12-08-placement-results.md, "Decision (step 3)"): snap the position,
 -- the item in the character's main inventory (no_item), box distance <= build_distance
 -- (out_of_reach: also on the player path, where build_from_cursor does not check reach), the
 -- game's manual placement check (cannot_place). Then the known worms and enemy turrets
