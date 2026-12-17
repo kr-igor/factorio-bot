@@ -21,13 +21,15 @@ def test_player_agy_and_gemini_alias_setting_command_and_model(monkeypatch):
     monkeypatch.delenv("AUTOPILOT_AGY_MODEL", raising=False)
     monkeypatch.delenv("AUTOPILOT_GEMINI_MODEL", raising=False)
     s = Settings.from_env({"AUTOPILOT_PLAYER": "agy"})
-    assert s.player_model() == ("gemini-4-hydrogen-high", "agy")
-    s.player_model_id = "gemini-4-hydrogen-low"
-    assert s.player_model() == ("gemini-4-hydrogen-low", "agy")
-    assert launcher.claude_env(s, base={})["AUTOPILOT_AGY_MODEL"] == "gemini-4-hydrogen-low"
+    assert s.player_model() == ("gemini-4-hydrogen", "agy")
+    s.player_model_id = "gemini-4-neon"
+    s.effort = "high"
+    assert s.player_model() == ("gemini-4-neon", "agy")
+    env = launcher.claude_env(s, base={})
+    assert env["AUTOPILOT_AGY_MODEL"] == "gemini-4-neon" and env["AUTOPILOT_AGY_EFFORT"] == "high"
     s2 = Settings.from_env({"AUTOPILOT_PLANNER": "claude:claude-sonnet-5-5",
-                            "AUTOPILOT_EXECUTOR": "agy:gemini-4-hydrogen-medium"})
-    assert (s2.executor_player, s2.executor_model_id) == ("agy", "gemini-4-hydrogen-medium")
+                            "AUTOPILOT_EXECUTOR": "agy:gemini-4-hydrogen"})
+    assert (s2.executor_player, s2.executor_model_id) == ("agy", "gemini-4-hydrogen")
     assert "agy" in delegate.WARM_PLAYERS  # `agy --resume <id>`
 
 
@@ -39,16 +41,16 @@ def test_argv_and_workspace_configs_have_only_factorio_and_avoid_effort_conflict
     argv = ap.agy_argv(cfg, "Chop a tree.", None)
     assert argv[0] == "agy" and "--resume" not in argv
     assert argv[argv.index("--output-format") + 1] == "stream-json"
-    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen"
     assert argv[argv.index("--agent") + 1] == "factorio"
     assert "--disable-slash-commands" in argv and "--dangerously-skip-permissions" in argv
-    assert "--effort" not in argv  # `-high` already encodes effort; `--effort` would conflict
+    assert argv[argv.index("--effort") + 1] == "low"
     assert argv[-2:] == ["-p", "Chop a tree."]
 
-    monkeypatch.setenv("AUTOPILOT_AGY_MODEL", "gemini-4-custom")
+    monkeypatch.setenv("AUTOPILOT_AGY_MODEL", "gemini-4-hydrogen-high")
     cfg2 = ap.Config()
     argv2 = ap.agy_argv(cfg2, "Hi", "cid-1")
-    assert argv2[argv2.index("--effort") + 1] == "low"
+    assert "--effort" not in argv2  # `-high` already encodes effort; `--effort` would conflict
     assert argv2[argv2.index("--resume") + 1] == "cid-1"
 
     mc = ap.mcp_config("http://127.0.0.1:1/mcp", 900)
@@ -216,9 +218,9 @@ def test_the_window_lists_agy_models_only_when_agy_is_found(monkeypatch):
                         lambda b: "/bin/agy" if b == "agy" else None)
     out = [c for c in default_choices({}) if c["player"] == "agy"]
     assert out == [
-        {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)", "player": "agy"},
-        {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)", "player": "agy"},
-        {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)", "player": "agy"},
+        {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "player": "agy"},
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "player": "agy"},
+        {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "player": "agy"},
     ]
     out = default_choices({"AUTOPILOT_AGY_MODELS": "gemini-x=Gemini X, gemini-y",
                            "AUTOPILOT_AGY_MODEL": "gemini-z"})

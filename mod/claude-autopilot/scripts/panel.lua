@@ -229,7 +229,7 @@ end
 -- executor_effort, pause_while_thinking}, notice}.
 -- Display and a request field only: the choice is stored with Take over and read by the companion.
 panel.EFFORTS = {"low", "medium", "high", "default"}
-panel.MAX_OPTIONS = 12
+panel.MAX_OPTIONS = 20
 -- The executor row: the model that carries out what the chosen model delegates ("same": none).
 panel.SAME_LABEL = "Same as planner"
 panel.EXECUTOR_EFFORTS = {"same", "low", "medium", "high"}

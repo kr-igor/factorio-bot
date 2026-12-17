@@ -29,7 +29,7 @@ What it relies on (Antigravity CLI `agy`, verified live against `agy` on 2026-12
   `agy:<name>` (or `agy:mcp:<server>/<tool>`), so the timeline and isolation checks see it.
 
 Settings (environment): AUTOPILOT_AGY_BIN (`agy`),
-AUTOPILOT_AGY_MODEL (`gemini-4-hydrogen-high`), AUTOPILOT_AGY_EFFORT (unset),
+AUTOPILOT_AGY_MODEL (`gemini-4-hydrogen`), AUTOPILOT_AGY_EFFORT (unset),
 AUTOPILOT_AGY_TOOL_TIMEOUT_S (`900`), AUTOPILOT_AGY_WORKDIR (optional parent dir for
 per-session temp dirs). (`AUTOPILOT_GEMINI_*` equivalents are accepted as fallbacks.)
 Message text is never logged: stderr gets only status lines and `agy`'s own stderr.
@@ -50,7 +50,7 @@ from autopilot.localplayer import TOOL_PREFIX, emit, parse_args
 SERVER = "factorio"
 AGENT = "factorio"
 DEFAULT_BIN = "agy"
-DEFAULT_MODEL = "gemini-4-hydrogen-high"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 EFFORT_SUFFIXES = ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
 
 

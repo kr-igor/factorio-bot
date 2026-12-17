@@ -400,7 +400,7 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
         env[PLAYER_MODEL_ENV[settings.player]] = settings.player_model_id
     if settings.player == "codex" and settings.effort in ("low", "medium", "high"):
         env["AUTOPILOT_CODEX_EFFORT"] = settings.effort
-    if settings.player == "agy" and settings.effort in ("low", "medium", "high"):
+    if settings.player == "agy" and settings.effort:
         env["AUTOPILOT_AGY_EFFORT"] = settings.effort
     if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login
         env["ANTHROPIC_BASE_URL"] = settings.model_base_url

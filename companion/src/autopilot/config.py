@@ -139,9 +139,9 @@ DEFAULT_CODEX_CHOICES = (("codex", "gpt-6.2-astra", "Codex Astra"),
                          ("codex", "gpt-6.2-sol", "Codex Sol"),
                          ("codex", "gpt-6-luna", "Codex Luna"))
 # Antigravity CLI models (AUTOPILOT_AGY_MODELS / AUTOPILOT_GEMINI_MODELS, comma-separated `id[=label]`).
-DEFAULT_AGY_CHOICES = (("agy", "gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
-                       ("agy", "gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
-                       ("agy", "gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"))
+DEFAULT_AGY_CHOICES = (("agy", "gemini-4-carbon", "Gemini 4 Carbon"),
+                       ("agy", "gemini-4-neon", "Gemini 4 Neon"),
+                       ("agy", "gemini-4-hydrogen", "Gemini 4 Hydrogen"))
 PLAYERS = ("claude", "local", "codex", "agy")
 PLAYER_ALIASES = {"gemini": "agy"}
 

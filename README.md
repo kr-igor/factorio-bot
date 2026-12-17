@@ -73,7 +73,7 @@ login for that CLI.
 |---|---|---|
 | **Claude Code** (`claude`) | Runs with its own config dir, `~/.local/share/claude-autopilot/claude-config`, so your normal Claude Code settings, memory and plugins stay out of the game. Sign in once: `CLAUDE_CONFIG_DIR=~/.local/share/claude-autopilot/claude-config claude`, then `/login`, then `/exit` (`setup-mac.sh` offers this). `ANTHROPIC_API_KEY` is removed from its environment, so it uses your plan login. | `claude-sonnet-5-5` |
 | **Codex CLI** (`codex`) | Install it and run `codex login`. Your Codex config and rules are not loaded. | `gpt-6.2-sol` |
-| **Antigravity CLI** (`agy`) | Install `agy` and run `agy login` to sign in with Google. | `gemini-4-hydrogen-high` |
+| **Antigravity CLI** (`agy`) | Install `agy` and run `agy login` to sign in with Google. | `gemini-4-hydrogen` |
 | **Local model** | Any OpenAI-compatible chat server with tool calling (for example `mlx_lm.server`). Set `AUTOPILOT_LOCAL_BASE_URL` (default `http://127.0.0.1:8090/v1`) and `AUTOPILOT_LOCAL_MODEL`, and optionally `AUTOPILOT_LOCAL_CONTEXT` (default 60000), `AUTOPILOT_LOCAL_API_KEY` and `AUTOPILOT_LOCAL_TOOLS` (`all` or `core`). Small models have not done well so far. | the server's |
 
 The window's Model menu lists the Claude models. It adds the Codex models when a `codex` binary
@@ -114,7 +114,7 @@ The companion reads environment variables when it starts. The full list is in
 |---|---|---|
 | `AUTOPILOT_PLAYER` | `claude` | Which CLI plays: `claude`, `codex`, `agy` or `local` (the window's choice overrides it for one run). |
 | `AUTOPILOT_CLAUDE_MODEL` | `claude-sonnet-5-5` | Claude Code's `--model`. |
-| `AUTOPILOT_CODEX_MODEL` / `AUTOPILOT_AGY_MODEL` | `gpt-6.2-sol` / `gemini-4-hydrogen-high` | The Codex and Antigravity models. |
+| `AUTOPILOT_CODEX_MODEL` / `AUTOPILOT_AGY_MODEL` | `gpt-6.2-sol` / `gemini-4-hydrogen` | The Codex and Antigravity models. |
 | `AUTOPILOT_EFFORT` | the CLI's default | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. |
 | `AUTOPILOT_MODEL_CHOICES` | built-in list | The window's Model menu: comma-separated `[claude\|codex\|agy\|local:]id[=label]`. |
 | `AUTOPILOT_EXECUTOR` | same as the planner | `[player:]model` for delegated routine work; a different model turns delegation on. `AUTOPILOT_PLANNER` sets the main model the same way. |
