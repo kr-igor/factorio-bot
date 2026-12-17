@@ -509,6 +509,9 @@ def _check_unknown(tool: str, args: dict, allowed: set,
         hint = " (to inspect one building or chest, use `entity`)"
     elif tool == "trace" and "unit_number" in unknown:
         hint = " (for one entity, use `entity`; `trace` takes {item, x?, y?})"
+    elif tool == "where" and "radius" in unknown:
+        hint = (" (`where` computes one placement's footprint; to find existing entities in an "
+                "area, use `scan`)")
     allowed_s = ", ".join(sorted(allowed)) or "none"
     raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; {tool} takes: "
                    f"{allowed_s}{hint}")
@@ -735,6 +738,9 @@ def _target_args(args: dict, example: str) -> dict[str, Any]:
             raise ArgError("bad_args", f"unit_number must be a positive integer, got {unit!r}")
         return {"unit_number": unit}
     if by_pos:
+        if not _given(args, "x") or not _given(args, "y"):
+            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
+                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         name = args.get("name")
         if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
@@ -1831,6 +1837,9 @@ class FactorioServer(MCPServer):
         return None
 
     async def _walk_to(self, args: dict) -> dict:
+        if not _given(args, "x") or not _given(args, "y"):
+            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
+                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         game_args: dict[str, Any] = {"x": x, "y": y}
         tol = args.get("tolerance") if args.get("tolerance") is not None else args.get("_tolerance")
@@ -2020,6 +2029,9 @@ class FactorioServer(MCPServer):
         if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
             raise ArgError("bad_args", f"item must be an item name like \"stone-furnace\" "
                            f"(lowercase, dashes), got {item!r}")
+        if not _given(args, "x") or not _given(args, "y"):
+            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
+                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         game_args: dict[str, Any] = {"item": item, "x": x, "y": y}
         if _given(args, "direction"):
@@ -3214,7 +3226,13 @@ class FactorioServer(MCPServer):
                                "side: split it")
             game_args.update(area)
         game_args.update(_surface_arg(args))
-        return self._ok(await self.game.supply(game_args))
+        try:
+            return self._ok(await self.game.supply(game_args))
+        except GameError as e:
+            if e.code == "bad_args" and "unknown item " in e.detail:
+                raise ArgError("bad_args", f"{e.detail} (supply tracks solid items only; for "
+                               "fluids, use trace)") from None
+            raise
 
     async def _bottlenecks(self, args: dict) -> dict:
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
@@ -5010,6 +5028,9 @@ class FactorioServer(MCPServer):
         if not isinstance(name, str) or not PROTOTYPE_NAME_RE.match(name):
             raise ArgError("bad_args", f"name must be an entity name like \"inserter\", "
                            f"got {name!r}")
+        if not _given(args, "x") or not _given(args, "y"):
+            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
+                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         direction = args.get("direction", "north")
         if direction not in DIRECTIONS:
@@ -5868,6 +5889,9 @@ class FactorioServer(MCPServer):
         rec = self._load_script(name)
         version = self._whole(args, "version", 1, 10 ** 6, int(rec.get("version") or 1)) \
             if _given(args, "version") else int(rec.get("version") or 1)
+        if not _given(args, "x") or not _given(args, "y"):
+            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
+                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         label = self.book_label(name, version)
         res = self._action_result(await self.game.run_command(

@@ -417,3 +417,20 @@ async def test_where_upgrade_grid_aliases_and_trace_hint(tools, fake_game):
     assert r_trace["reason"] == "bad_args"
     assert "use `entity`" in r_trace["detail"]
 
+
+async def test_where_and_supply_error_hints(tools, fake_game):
+    r_where_no_xy = await tools.call("where", {"name": "oil-refinery"})
+    assert r_where_no_xy["reason"] == "bad_args"
+    assert "use `scan`" in r_where_no_xy["detail"]
+
+    r_where_radius = await tools.call("where", {
+        "name": "oil-refinery", "x": -53, "y": -75, "radius": 64})
+    assert r_where_radius["reason"] == "bad_args"
+    assert "use `scan`" in r_where_radius["detail"]
+
+    fake_game.fail_next["supply"] = ("bad_args", "unknown item petroleum-gas")
+    r_supply_fluid = await tools.call("supply", {"item": "petroleum-gas"})
+    assert r_supply_fluid["reason"] == "bad_args"
+    assert "use trace" in r_supply_fluid["detail"]
+
+
