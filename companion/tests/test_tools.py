@@ -73,6 +73,7 @@ async def test_a_missing_or_blank_why_defaults_to_the_tool_and_is_marked(tools, 
     r = await tools.call("walk_to", args)
     assert r["status"] == "finished", r
     assert [k for k, _ in fake_game.acts] == ["walk_to"]
+    assert fake_game.whys[-1] is None  # default why isn't sent to the panel as "walk_to: walk_to"
     e = _tool_calls(run)[-1]
     assert e["tool"] == "walk_to" and e["why"] == "walk_to" and e["why_default"] is True
 

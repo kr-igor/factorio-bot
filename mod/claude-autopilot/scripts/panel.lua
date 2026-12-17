@@ -82,6 +82,7 @@ end
 function panel.command_started(kind, why)
   local d = data()
   local w = type(why) == "string" and trim(why) or ""
+  if w:lower() == kind:lower() then w = "" end
   d.now = {kind = kind, why = w ~= "" and panel.shorten(w, panel.WHY_MAX) or nil}
   d.thinking_s = nil
 end

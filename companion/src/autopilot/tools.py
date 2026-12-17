@@ -1197,7 +1197,7 @@ class FactorioServer(MCPServer):
                                f"{name} takes: {allowed}")
             if name in ACTION_TOOLS:
                 _check_why(args)
-                self.game.display_why = why.strip()
+                self.game.display_why = None if why_default else why.strip()
                 self.thinking_since, self._thinking_sent = None, None
             defaulted = None
             call_args = args
@@ -3966,7 +3966,7 @@ class FactorioServer(MCPServer):
                                f"{tool} takes: {', '.join(sorted(self._allowed[tool])) or 'none'}")
             if tool in ACTION_TOOLS:
                 _check_why(sargs)
-                self.game.display_why = why.strip()
+                self.game.display_why = None if why_default else why.strip()
             batch["command_id"] = None
             result = await self._call_reaching(tool, sargs)
             if result.get("status") == protocol.S_YIELDED:
