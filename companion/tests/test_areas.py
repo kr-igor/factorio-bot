@@ -88,6 +88,8 @@ async def test_tool_lists(game, run, spec):
     assert {"set_research", "calc_research", "area_notes"} <= research
     for banned in ("notes_write", "goal", "decide", "specialist", "delegate", "lesson"):
         assert banned not in power and banned not in research
+    for trimmed in ("set_train_stop", "place_ghost", "belt_line"):
+        assert trimmed not in power and trimmed not in research
     assert power <= set(EXECUTOR_TOOLS) | set(areas.EXTRA_TOOLS["power"]) | {"area_notes"}
 
 

@@ -112,6 +112,22 @@ NO_HANDS: dict[str, tuple[str, ...]] = {
                   "belt_clear", "insert", "take", "service", "place", "place_line", "equip",
                   "unequip", "insert_modules", "remove_modules", "configure"),
 }
+# Domain-irrelevant tools excluded per specialist area to shrink sub-session tool schemas.
+AREA_EXCLUDE: dict[str, tuple[str, ...]] = {
+    "power": ("belt_clear", "belt_line", "set_filters", "set_splitter", "set_requests",
+              "set_train_stop", "set_schedule", "place_ghost", "deconstruct_mark",
+              "cancel_mark", "cancel_ghosts", "trains", "surfaces", "spm", "bottlenecks",
+              "efficiency", "supply"),
+    "research": ("belt_clear", "belt_line", "set_filters", "set_splitter", "set_requests",
+                 "wire", "set_circuit", "set_combinator", "set_train_stop", "set_schedule",
+                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts", "trains",
+                 "surfaces", "ride", "pave"),
+    "defence": ("belt_clear", "belt_line", "set_filters", "set_splitter", "set_requests",
+                "wire", "set_circuit", "set_combinator", "set_train_stop", "set_schedule",
+                "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts", "trains",
+                "surfaces", "spm", "bottlenecks", "efficiency", "supply"),
+    "supply": ("place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts", "set_requests"),
+}
 
 GUIDES: dict[str, str] = {
     "power": (

@@ -134,6 +134,35 @@ def brief_build_report(report: dict) -> dict:
     return report
 
 
+LINE_KEEP_ENDS = 8
+
+
+def brief_place_line(report: dict) -> dict:
+    """place_line (finished, long lines): summarize placed counts and keep endpoints and corners
+    instead of repeating every middle tile."""
+    placed = report.get("placed")
+    if not isinstance(placed, list) or len(placed) <= LINE_KEEP_ENDS:
+        return report
+    report["placed_count"] = len(placed)
+    by_name: dict[str, int] = {}
+    kept: list[dict] = []
+    last_i = len(placed) - 1
+    prev_dir = None
+    for i, e in enumerate(placed):
+        if not isinstance(e, dict):
+            continue
+        name = e.get("name", "?")
+        by_name[name] = by_name.get(name, 0) + 1
+        d = e.get("direction")
+        if i == 0 or i == last_i or d != prev_dir:
+            kept.append(e)
+        prev_dir = d
+    report["placed_by_name"] = by_name
+    report["placed"] = kept[:BUILT_LISTED]
+    report.pop("path", None)
+    return report
+
+
 def brief_can_place(r: dict) -> dict:
     """can_place: refusals grouped by reason and what is in the way {reason, with?, at: [[x, y]
     or [x, y, bx, by] when the blocker stands elsewhere (bx, by: its position)]}."""

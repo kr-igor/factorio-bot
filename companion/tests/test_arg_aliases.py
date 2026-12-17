@@ -208,3 +208,71 @@ async def test_take_and_pickup_walk_to_the_building_their_report_names(tools, fa
     assert kinds[-3:] == [kind, "walk_to", kind]
     assert fake_game.acts[-2][1]["x"] == 150.5 and fake_game.acts[-2][1]["y"] == -20.5
     assert r["walked_into_reach"]["to"] == [150.5, -20.5]
+
+
+# ------------------------------------------------------------------ spatial / shape ergonomics
+
+async def test_spatial_boxes_and_centers_work_across_scan_area_status_and_map(tools, fake_game):
+    r1 = await tools.call("scan", {"area": {"x1": 0, "y1": 0, "x2": 20, "y2": 10}})
+    assert r1["status"] == "ok" and sent(fake_game, "ap_scan")["radius"] == 10
+
+    r2 = await tools.call("area_status", {"x": 10, "y": 5, "radius": 8})
+    assert r2["status"] == "ok" and fake_game.received[-1].startswith("/ap_area_status ")
+
+    r3 = await tools.call("area_status", {"area": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}})
+    assert r3["status"] == "ok"
+
+    r4 = await tools.call("map", {"centre": {"x": 4, "y": -6}, "radius": 20})
+    assert r4["status"] == "ok" and fake_game.map_calls[-1]["x"] == 4 and fake_game.map_calls[-1]["y"] == -6
+
+    r5 = await tools.call("map", {"box": {"x1": -10, "y1": -10, "x2": 10, "y2": 10}})
+    assert r5["status"] == "ok" and fake_game.map_calls[-1]["x1"] == -10
+
+
+async def test_common_ergonomic_aliases_succeed(tools, fake_game):
+    r_wait = await tools.call("wait", {"seconds": 2.5, "why": "smelt"})
+    assert r_wait["status"] == "finished" and fake_game.acts[-1] == ("wait", {"ticks": 150})
+    bad_wait = await tools.call("wait", {"seconds": 0, "why": "w"})
+    assert bad_wait["reason"] == "bad_args"
+
+    r_craft = await tools.call("craft", {"recipe": "iron-gear-wheel", "quantity": 2, "why": "w"})
+    assert r_craft["status"] == "finished" and fake_game.acts[-1][1]["count"] == 2
+
+    r_cp = await tools.call("can_place", {"item": "stone-furnace", "x": 3.0, "y": 4.0})
+    assert r_cp["status"] == "ok"
+
+    r_stock = await tools.call("stock", {"items": "coal"})
+    assert r_stock["status"] == "ok"
+    bad_stock = await tools.call("stock", {"unit_number": 103})
+    assert bad_stock["reason"] == "bad_args" and "entity" in bad_stock["detail"]
+
+    r_goal = await tools.call("goal", {"goal": "Automate red science"})
+    assert r_goal["status"] == "ok"
+
+    r_do = await tools.call("do", {"why": "w", "stop_on": False, "commands": [
+        step("walk_to", x=1, y=2)]})
+    assert r_do["status"] == "finished" and fake_game.acts[-1] == ("walk_to", {"x": 1, "y": 2})
+
+    r_line = await tools.call("place_line", {"name": "transport-belt", "from": {"x": 1, "y": 2},
+                                             "to": {"x": 3, "y": 2}, "why": "w"})
+    assert r_line["status"] == "finished"
+
+    fake_game.set_outcome("place_line", "finished", None, ticks=12, report={
+        "placed": [{"name": "transport-belt", "position": {"x": i + 0.5, "y": 0.5},
+                    "direction": "east" if i < 6 else "south", "unit_number": 10 + i}
+                   for i in range(12)],
+        "remaining": {}, "walks": {}, "segments": {}, "ticks": 12,
+        "path": {"player": 0, "fallback": 12}})
+    r_long = await tools.call("place_line", {"item": "transport-belt", "from": {"x": 0, "y": 0},
+                                             "to": {"x": 11, "y": 0}, "why": "long belt"})
+    rep = r_long["report"]
+    assert rep["placed_count"] == 12 and rep["placed_by_name"] == {"transport-belt": 12}
+    # endpoints + corner (index 0, 6, 11)
+    assert len(rep["placed"]) == 3
+    assert [p["unit_number"] for p in rep["placed"]] == [10, 16, 21]
+
+    fake_game.tiles_fn = lambda area: {"water": {}, "resources": {}, "obstacles": {},
+                                       "cliffs": {}, "entities": {}}
+    r_route = await tools.call("route", {"kind": "belt", "from": {"x": 0, "y": 0, "direction": "east"},
+                                         "to": {"x": 5, "y": 0, "direction": "east"}})
+    assert r_route["status"] == "ok" and r_route["check"]["ok"] is True

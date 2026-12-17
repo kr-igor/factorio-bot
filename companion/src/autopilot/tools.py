@@ -405,10 +405,15 @@ def _lenient(args: dict, allowed: set | frozenset | None,
 # is not a parameter of the tool; anything else unknown stays an error.
 ARG_ALIASES: dict[str, dict[str, str]] = {
     "place": {"name": "item"},
-    "craft": {"item": "recipe"},
+    "place_line": {"name": "item"},
+    "can_place": {"item": "name"},
+    "craft": {"item": "recipe", "quantity": "count"},
     "stock": {"item": "items"},
     "tool_help": {"tool": "name"},
     "take": {"from": "unit_number"},
+    "goal": {"goal": "text"},
+    "route": {"from": "start", "to": "goal"},
+    "do": {"commands": "steps"},
 }
 SCAN_BOX = ("x1", "y1", "x2", "y2")
 # insert's slot is the game's choice (as a click): an `inventory` naming one of these is dropped
@@ -421,6 +426,69 @@ def _as_number(v: Any) -> float | None:
     if isinstance(v, str) and _NUMBER_TEXT_RE.match(v):
         return float(v)
     return None
+
+
+def _unpack_box(out: dict, own: set, aliased: dict) -> None:
+    """Unpack `area` / `box` `{x1, y1, x2, y2}` dicts into top-level corners when absent."""
+    if any(out.get(k) is not None for k in SCAN_BOX):
+        return
+    for key in ("area", "box"):
+        v = out.get(key)
+        if key not in own and isinstance(v, dict) and set(v) == set(SCAN_BOX):
+            vals = [_as_number(v[c]) for c in SCAN_BOX]
+            if all(n is not None for n in vals):
+                del out[key]
+                for c, n in zip(SCAN_BOX, vals):
+                    out[c] = n
+                aliased[key] = "x1, y1, x2, y2"
+                return
+
+
+def _unpack_center(out: dict, own: set, aliased: dict) -> None:
+    """Unpack `center` / `centre` `{x, y}` dicts into top-level x, y when absent."""
+    if out.get("x") is not None or out.get("y") is not None:
+        return
+    for key in ("center", "centre"):
+        v = out.get(key)
+        if key not in own and isinstance(v, dict) and set(v) == {"x", "y"}:
+            xv, yv = _as_number(v["x"]), _as_number(v["y"])
+            if xv is not None and yv is not None:
+                del out[key]
+                out["x"], out["y"] = xv, yv
+                aliased[key] = "x, y"
+                return
+
+
+def _check_unknown(tool: str, args: dict, allowed: set) -> None:
+    unknown = sorted(set(args) - allowed)
+    if not unknown:
+        return
+    hint = ""
+    if tool == "stock" and "unit_number" in unknown:
+        hint = " (to inspect one building or chest, use `entity`)"
+    allowed_s = ", ".join(sorted(allowed)) or "none"
+    raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; {tool} takes: "
+                   f"{allowed_s}{hint}")
+
+
+def _plan_lines(lines: Any, err_prefix: str = "lines must be a list of {item, from, to} objects") -> list[dict[str, Any]]:
+    if not isinstance(lines, list):
+        raise ArgError("bad_args", f"{err_prefix}, got {lines!r}")
+    out = []
+    for j, line in enumerate(lines, 1):
+        if not isinstance(line, dict):
+            raise ArgError("bad_args", f"lines[{j}] must be an object {{item, from, to}}")
+        if "name" in line and "item" not in line:
+            line = {**line, "item": line["name"]}
+            line.pop("name")
+        extra = sorted(set(line) - set(PLAN_LINE_KEYS))
+        if extra:
+            raise ArgError("bad_args", f"lines[{j}]: unknown key(s) {', '.join(extra)}")
+        try:
+            out.append(_line_args(line))
+        except ArgError as e:
+            raise ArgError(e.reason, f"lines[{j}]: {e.detail}") from None
+    return out
 
 
 def _aliases(tool: str, args: dict, allowed: dict[str, set],
@@ -442,6 +510,37 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
                 v = [v]
             out[canon] = v
             aliased[wrong] = canon
+    if tool == "stock" and isinstance(out.get("items"), str):
+        out["items"] = [out["items"]]
+        aliased.setdefault("items", "list[str]")
+    if tool == "do" and out.get("stop_on") is False:
+        out["stop_on"] = "never"
+        aliased["stop_on"] = "never"
+    if tool == "wait" and "seconds" in out and "seconds" not in own and absent("ticks") and \
+            absent("until"):
+        sec = _as_number(out["seconds"])
+        if sec is not None and sec > 0:
+            del out["seconds"]
+            out["ticks"] = max(1, round(sec * 60))
+            aliased["seconds"] = "ticks"
+    if tool == "can_place" and "x" in out and "y" in out and "x" not in own and \
+            absent("positions"):
+        xv, yv = _as_number(out["x"]), _as_number(out["y"])
+        if xv is not None and yv is not None:
+            del out["x"], out["y"]
+            out["positions"] = [[xv, yv]]
+            aliased["x, y"] = "positions"
+    if tool in ("scan", "map", "area_status"):
+        _unpack_box(out, own, aliased)
+        _unpack_center(out, own, aliased)
+    if tool == "area_status" and all(absent(k) for k in SCAN_BOX) and \
+            all(k in out and k not in own for k in ("x", "y", "radius")):
+        xv, yv, rv = _as_number(out["x"]), _as_number(out["y"]), _as_number(out["radius"])
+        if xv is not None and yv is not None and rv is not None and rv > 0:
+            del out["x"], out["y"], out["radius"]
+            out["x1"], out["y1"] = xv - rv, yv - rv
+            out["x2"], out["y2"] = xv + rv, yv + rv
+            aliased["x, y, radius"] = "x1, y1, x2, y2"
     if tool == "scan" and all(k in out for k in SCAN_BOX) and absent("x") and absent("y"):
         box = [_as_number(out[k]) for k in SCAN_BOX]
         if all(v is not None for v in box):
@@ -1102,7 +1201,9 @@ class FactorioServer(MCPServer):
             keep = set(delegate.LOOK_TOOLS) if role == "look" else set(delegate.EXECUTOR_TOOLS) | (
                 set(areas.EXTRA_TOOLS.get(area or "", ())) | {"area_notes"}
                 if role == "specialist" else set())
-            keep -= set(areas.NO_HANDS.get(area or "", ())) if role == "specialist" else set()
+            if role == "specialist":
+                keep -= (set(areas.NO_HANDS.get(area or "", ()))
+                         | set(areas.AREA_EXCLUDE.get(area or "", ())))
             for k in [k for k in self._handlers if k not in keep]:
                 del self._handlers[k]
         self._attack_notice_sent = False  # the last result carried under_attack's notice
@@ -1220,12 +1321,7 @@ class FactorioServer(MCPServer):
                                "cancel stops it")
             if not isinstance(arguments, dict):
                 raise ArgError("bad_args", "arguments must be an object")
-            unknown = sorted(set(args) - self._allowed[name])
-            if unknown:
-                allowed = ", ".join(sorted(self._allowed[name])) or "none"
-                # (`why` on a read and numbers as text were already forgiven: _lenient)
-                raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
-                               f"{name} takes: {allowed}")
+            _check_unknown(name, args, self._allowed[name])
             if name in ACTION_TOOLS:
                 _check_why(args)
                 self.game.display_why = None if why_default else why.strip()
@@ -1805,7 +1901,9 @@ class FactorioServer(MCPServer):
         report = result.get("report")
         if isinstance(report, dict):
             _lists(report, "placed", "remaining", "walks", "segments")
-        return result
+            if result.get("status") == protocol.S_FINISHED:
+                shaping.brief_place_line(report)
+        return shaping.drop_trivial_events(result)
 
     async def _build_plan(self, args: dict) -> dict:
         as_ghosts = False
@@ -1839,21 +1937,7 @@ class FactorioServer(MCPServer):
             game_args["entities"] = [_plan_entity(i, e, PLANNING_ENTITY_KEYS)
                                      for i, e in enumerate(entities, 1)]
         if lines is not None:
-            if not isinstance(lines, list):
-                raise ArgError("bad_args", f"lines must be a list of {{item, from, to}} objects, "
-                               f"got {lines!r}")
-            out = []
-            for j, line in enumerate(lines, 1):
-                if not isinstance(line, dict):
-                    raise ArgError("bad_args", f"lines[{j}] must be an object {{item, from, to}}")
-                extra = sorted(set(line) - set(PLAN_LINE_KEYS))
-                if extra:
-                    raise ArgError("bad_args", f"lines[{j}]: unknown key(s) {', '.join(extra)}")
-                try:
-                    out.append(_line_args(line))
-                except ArgError as e:
-                    raise ArgError(e.reason, f"lines[{j}]: {e.detail}") from None
-            game_args["lines"] = out
+            game_args["lines"] = _plan_lines(lines)
         if not game_args.get("entities") and not game_args.get("lines"):
             raise ArgError("bad_args", "give entities (a list of {name, x, y, direction?}) "
                            "and / or lines")
@@ -3999,10 +4083,7 @@ class FactorioServer(MCPServer):
         try:
             sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool),
                              self._booleans.get(tool))
-            unknown = sorted(set(sargs) - self._allowed[tool])
-            if unknown:
-                raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; "
-                               f"{tool} takes: {', '.join(sorted(self._allowed[tool])) or 'none'}")
+            _check_unknown(tool, sargs, self._allowed[tool])
             if tool in ACTION_TOOLS:
                 _check_why(sargs)
                 self.game.display_why = None if why_default else why.strip()
@@ -4277,17 +4358,7 @@ class FactorioServer(MCPServer):
             out["entities"] = [_plan_entity(i, e, PLANNING_ENTITY_KEYS)
                                for i, e in enumerate(entities, 1)]
         if lines is not None:
-            if not isinstance(lines, list):
-                raise ArgError("bad_args", "plan.lines must be a list")
-            out["lines"] = []
-            for j, line in enumerate(lines, 1):
-                if not isinstance(line, dict) or set(line) - set(PLAN_LINE_KEYS):
-                    raise ArgError("bad_args", f"lines[{j}] must be an object {{item, from, to, "
-                                   f"direction?, underground?}}, got {line!r}")
-                try:
-                    out["lines"].append(_line_args(line))
-                except ArgError as e:
-                    raise ArgError(e.reason, f"lines[{j}]: {e.detail}") from None
+            out["lines"] = _plan_lines(lines, "plan.lines must be a list")
         n = len(out.get("entities", [])) + len(out.get("lines", []))
         if n == 0:
             raise ArgError("bad_args", "plan has no entities and no lines")
@@ -7701,11 +7772,9 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
 
     async def do(
         steps: Annotated[list[dict[str, Any]], Field(
-            description="1 to 20 steps run in order, each {tool, args, why?}: tool is one of "
-                        + ", ".join(DO_TOOLS) + "; args are that tool's own arguments (a step "
-                        "takes the batch's why unless it has its own). An argument may be "
-                        "{\"unit_number_of\": k}: the unit_number step k built or read (an "
-                        "earlier step; e.g. a place, then an insert into what it built).")],
+            description="1..20 steps, e.g. [{\"tool\": \"walk_to\", \"args\": {\"x\": 1, "
+                        "\"y\": 2}}]. Tools: " + ", ".join(DO_TOOLS) + "; optional why per step; "
+                        "{\"unit_number_of\": k} reuses step k's unit_number.")],
         why: Why,
         stop_on: Annotated[str | None, Field(
             description="failure (default): stop at the first step that does not finish; "

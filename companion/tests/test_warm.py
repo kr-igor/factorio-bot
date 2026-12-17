@@ -106,7 +106,7 @@ async def test_fresh_after_the_window(h):
 
 
 async def test_fresh_past_the_context_cap(h):
-    h.context = 40_000
+    h.context = 45_000
     await h.go()
     h.context = 5_000
     await h.go()
@@ -226,7 +226,7 @@ async def test_a_resumed_specialist_gets_the_current_notes(h):
 
 def test_warm_settings_from_env():
     s = Settings.from_env({})
-    assert (s.warm_s, s.warm_max_context, s.warm_max_reuses) == (270.0, 20_000, 8)
+    assert (s.warm_s, s.warm_max_context, s.warm_max_reuses) == (270.0, 45_000, 8)
     s = Settings.from_env({"AUTOPILOT_WARM_S": "0", "AUTOPILOT_WARM_MAX_CONTEXT": "30000",
                            "AUTOPILOT_WARM_MAX_REUSES": "3"})
     assert (s.warm_s, s.warm_max_context, s.warm_max_reuses) == (0.0, 30_000, 3)
