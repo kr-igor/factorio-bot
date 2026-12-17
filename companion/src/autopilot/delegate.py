@@ -236,7 +236,7 @@ class Delegation:
                  starter: Callable[["Delegation", str], Awaitable[ExecutorSession]],
                  yield_s: float = 100.0, grace_s: float = 20.0, min_calls: int = MIN_CALLS,
                  executor: bool = True, continue_s: float = 300.0,
-                 warm_s: float = 0.0, warm_max_context: int = 40_000, warm_max_reuses: int = 8,
+                 warm_s: float = 0.0, warm_max_context: int = 45_000, warm_max_reuses: int = 8,
                  plays: Callable[["Delegation"], tuple] | None = None,
                  clock: Callable[[], float] = time.time):
         self.timeline = timeline
