@@ -98,11 +98,11 @@ end
 
 ------------------------------------------------------------------------------ model
 
-panel.PLAYER_NAMES = {claude = "Claude", ["local"] = "local", codex = "Codex", gemini = "Gemini"}
+panel.PLAYER_NAMES = {claude = "Claude", ["local"] = "local", codex = "Codex", agy = "Antigravity", gemini = "Gemini"}
 panel.MODEL_MAX = 80
 
 -- The model the run's player uses (display only; the companion sends it with ap_start / ap_model):
--- `model` a string or nil, `player` "claude" | "local" | "codex" | "gemini" or nil. nil/"" model: none.
+-- `model` a string or nil, `player` "claude" | "local" | "codex" | "agy" | "gemini" or nil. nil/"" model: none.
 function panel.set_model(model, player)
   local d = data()
   if type(model) ~= "string" or trim(model) == "" then
@@ -246,7 +246,7 @@ function panel.set_choices(options, current, notice)
     if type(o) ~= "table" or type(o.id) ~= "string" or trim(o.id) == "" or #o.id > panel.MODEL_MAX
        or type(o.label) ~= "string" or trim(o.label) == "" or seen[o.id]
        or (o.player ~= nil and panel.PLAYER_NAMES[o.player] == nil) then
-      return nil, "each option needs a distinct id and a label (and player claude, local, codex or gemini)"
+      return nil, "each option needs a distinct id and a label (and player claude, local, codex, agy or gemini)"
     end
     seen[o.id] = true
     list[#list + 1] = {id = o.id, label = panel.shorten(trim(o.label), panel.MODEL_MAX),

@@ -138,15 +138,22 @@ DEFAULT_CHOICES = (("claude", "claude-fable-5-2", "Fable 5.2"),
 DEFAULT_CODEX_CHOICES = (("codex", "gpt-6.2-astra", "Codex Astra"),
                          ("codex", "gpt-6.2-sol", "Codex Sol"),
                          ("codex", "gpt-6-luna", "Codex Luna"))
-# The Gemini CLI's models (AUTOPILOT_GEMINI_MODELS, comma-separated `id[=label]`, replaces these).
-DEFAULT_GEMINI_CHOICES = (("gemini", "gemini-3.1-pro-preview", "Gemini 3.1 Pro"),
-                          ("gemini", "gemini-3.8-flash", "Gemini 3.8 Flash"))
-PLAYERS = ("claude", "local", "codex", "gemini")
+# Antigravity CLI models (AUTOPILOT_AGY_MODELS / AUTOPILOT_GEMINI_MODELS, comma-separated `id[=label]`).
+DEFAULT_AGY_CHOICES = (("agy", "gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+                       ("agy", "gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+                       ("agy", "gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"))
+PLAYERS = ("claude", "local", "codex", "agy")
+PLAYER_ALIASES = {"gemini": "agy"}
+
+
+def _norm_player(value: str) -> str:
+    v = value.strip().lower()
+    return PLAYER_ALIASES.get(v, v)
 
 
 def _parse_choices(raw: str) -> list[dict]:
     """AUTOPILOT_MODEL_CHOICES: comma-separated `[player:]id[=label]` (player claude, local,
-    codex or gemini; default claude)."""
+    codex, agy or gemini; default claude)."""
     out = []
     for item in raw.split(","):
         item = item.strip()
@@ -156,18 +163,18 @@ def _parse_choices(raw: str) -> list[dict]:
         head, _, label = item.partition("=")
         if ":" in head:
             player, _, head = head.partition(":")
-            player = player.strip()
+            player = _norm_player(player)
         if player not in PLAYERS or not head.strip():
             raise ValueError(f"AUTOPILOT_MODEL_CHOICES: bad item {item!r} "
-                             "(want [claude|local|codex|gemini:]id[=label])")
+                             "(want [claude|local|codex|agy:]id[=label])")
         out.append({"id": head.strip(), "label": label.strip() or head.strip(), "player": player})
     return out
 
 
 def default_choices(env: Mapping[str, str]) -> list[dict]:
     """The built-in list: the four Claude models; Codex Astra, Sol and Luna (and AUTOPILOT_CODEX_MODEL) when the codex binary is found; the
-    Gemini models (AUTOPILOT_GEMINI_MODELS, else Gemini 3.1 Pro and 3.8 Flash, and
-    AUTOPILOT_GEMINI_MODEL) when the gemini binary is found; the local model when any
+    Antigravity models (AUTOPILOT_AGY_MODELS / AUTOPILOT_GEMINI_MODELS, else Gemini 4 Hydrogen,
+    and AUTOPILOT_AGY_MODEL) when the agy binary is found; the local model when any
     AUTOPILOT_LOCAL_* is set."""
     out = [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_CHOICES]
     if shutil.which(env.get("AUTOPILOT_CODEX_BIN") or "codex"):
@@ -175,15 +182,15 @@ def default_choices(env: Mapping[str, str]) -> list[dict]:
         own = env.get("AUTOPILOT_CODEX_MODEL")
         if own and own not in {c["id"] for c in out}:
             out.append({"id": own, "label": f"Codex ({own})", "player": "codex"})
-    if shutil.which(env.get("AUTOPILOT_GEMINI_BIN") or "gemini"):
-        listed = env.get("AUTOPILOT_GEMINI_MODELS", "").strip()
+    if shutil.which(env.get("AUTOPILOT_AGY_BIN") or env.get("AUTOPILOT_GEMINI_BIN") or "agy"):
+        listed = (env.get("AUTOPILOT_AGY_MODELS") or env.get("AUTOPILOT_GEMINI_MODELS") or "").strip()
         if listed:
-            out += [dict(c, player="gemini") for c in _parse_choices(listed)]
+            out += [dict(c, player="agy") for c in _parse_choices(listed)]
         else:
-            out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_GEMINI_CHOICES]
-        own = env.get("AUTOPILOT_GEMINI_MODEL")
+            out += [{"id": i, "label": label, "player": p} for p, i, label in DEFAULT_AGY_CHOICES]
+        own = env.get("AUTOPILOT_AGY_MODEL") or env.get("AUTOPILOT_GEMINI_MODEL")
         if own and own not in {c["id"] for c in out}:
-            out.append({"id": own, "label": f"Gemini ({own})", "player": "gemini"})
+            out.append({"id": own, "label": f"Antigravity ({own})", "player": "agy"})
     if any(k.startswith("AUTOPILOT_LOCAL_") for k in env):
         model = env.get("AUTOPILOT_LOCAL_MODEL") or "default"
         out.append({"id": model, "label": f"Local model ({model})", "player": "local"})
@@ -191,9 +198,9 @@ def default_choices(env: Mapping[str, str]) -> list[dict]:
 
 
 def _player(value: str | None) -> str:
-    v = (value or "claude").strip().lower()
+    v = _norm_player(value or "claude")
     if v not in PLAYERS:
-        raise ValueError(f"AUTOPILOT_PLAYER must be claude, local, codex or gemini, not {value!r}")
+        raise ValueError(f"AUTOPILOT_PLAYER must be claude, local, codex or agy, not {value!r}")
     return v
 
 
@@ -217,8 +224,8 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
         if not raw:
             return None, None
         head, sep, rest = raw.partition(":")
-        player, model = (head.strip().lower(), rest) if sep and head.strip().lower() in \
-            PLAYERS else (None, raw)
+        norm = _norm_player(head)
+        player, model = (norm, rest) if sep and norm in PLAYERS else (None, raw)
         return player, model.strip() or None
 
     p_player, p_model = spec("AUTOPILOT_PLANNER")
@@ -236,10 +243,11 @@ def _split_from_env(env: Mapping[str, str]) -> dict:
 
 
 def _player_model(raw: str) -> tuple[str | None, str | None]:
-    """`[claude|local|codex|gemini:]model` as (player or None, model or None)."""
+    """`[claude|local|codex|gemini|agy:]model` as (player or None, model or None)."""
     head, sep, rest = raw.partition(":")
-    if sep and head.strip().lower() in PLAYERS:
-        return head.strip().lower(), rest.strip() or None
+    norm = _norm_player(head)
+    if sep and norm in PLAYERS:
+        return norm, rest.strip() or None
     return None, raw
 
 
@@ -343,10 +351,10 @@ class Settings:
     # below that (about 50000) if handoffs are wanted; the default 100000 is not forced. "codex":
     # autopilot.codexplayer runs OpenAI's Codex CLI (AUTOPILOT_CODEX_* in codexplayer.py), which
     # keeps and compacts its own context, so the daemon's handoff never fires for it. "gemini":
-    # autopilot.geminiplayer runs Google's Gemini CLI (AUTOPILOT_GEMINI_* in geminiplayer.py),
-    # which also keeps and compresses its own context.
+    # autopilot.agyplayer runs Antigravity CLI `agy` (AUTOPILOT_AGY_* in agyplayer.py),
+    # which reports per-step usage on assistant events and keeps its own context.
     player: str = "claude"
-    # The model id a local / codex / gemini player uses when the window chose it (None: its own env).
+    # The model id a local / codex / agy player uses when the window chose it (None: its own env).
     player_model_id: str | None = None
     # The window's Model options [{id, label, player}] (AUTOPILOT_MODEL_CHOICES; None: the
     # built-in list, default_choices).
@@ -511,18 +519,18 @@ class Settings:
 
     def player_model(self) -> tuple[str | None, str]:
         """The model the chosen player uses, and the player kind: what the panel shows. Claude:
-        claude_model (None: the account default, unnamed); local / codex / gemini: the model their
+        claude_model (None: the account default, unnamed); local / codex / agy: the model their
         own config would use (AUTOPILOT_LOCAL_MODEL / AUTOPILOT_CODEX_MODEL /
-        AUTOPILOT_GEMINI_MODEL)."""
+        AUTOPILOT_AGY_MODEL)."""
         if self.player == "local":
             from autopilot import localplayer
             return self.player_model_id or localplayer.Config().model, "local"
         if self.player == "codex":
             from autopilot import codexplayer
             return self.player_model_id or codexplayer.Config().model, "codex"
-        if self.player == "gemini":
-            from autopilot import geminiplayer
-            return self.player_model_id or geminiplayer.Config().model, "gemini"
+        if self.player == "agy":
+            from autopilot import agyplayer
+            return self.player_model_id or agyplayer.Config().model, "agy"
         return self.claude_model, "claude"
     model_base_url: str | None = None  # a local Anthropic-compatible endpoint (open-weights trial)
     game_speed: float | None = None  # set at each run start (0.25..4); None: left as it is

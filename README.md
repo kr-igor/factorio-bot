@@ -5,11 +5,11 @@ Take over, and a language model plays your character toward it under a regular p
 walking speed, reach, hand-mining and crafting time, real items, no console commands or cheats.
 A Python companion connects the game to the model: it reads the game over RCON, offers the
 model a set of game tools over MCP, and records every action with the model's stated reason.
-The model can be Claude (through Claude Code), OpenAI's Codex CLI, Google's Gemini CLI, or an
+The model can be Claude (through Claude Code), OpenAI's Codex CLI, Google's Antigravity CLI (`agy`), or an
 open-weights model behind an OpenAI-compatible server.
 
 ```
-Factorio (mod claude-autopilot) ──RCON──> companion (Python: MCP server, run records) ──MCP──> player CLI (Claude Code / Codex / Gemini CLI / local)
+Factorio (mod claude-autopilot) ──RCON──> companion (Python: MCP server, run records) ──MCP──> player CLI (Claude Code / Codex / Antigravity / local)
 ```
 
 Status: experimental, developed and played on macOS. Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
@@ -23,7 +23,7 @@ Contributing: `CONTRIBUTING.md`.
   dependencies and Python version.
 - **At least one player CLI**, signed in: [Claude Code](https://docs.claude.com/en/docs/claude-code)
   (`claude`), [Codex CLI](https://github.com/openai/codex) (`codex`),
-  [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`), or a local
+  Antigravity CLI (`agy`) for Gemini models, or a local
   OpenAI-compatible model server. See [Players and sign-in](#players-and-sign-in).
 
 ## Install
@@ -73,12 +73,12 @@ login for that CLI.
 |---|---|---|
 | **Claude Code** (`claude`) | Runs with its own config dir, `~/.local/share/claude-autopilot/claude-config`, so your normal Claude Code settings, memory and plugins stay out of the game. Sign in once: `CLAUDE_CONFIG_DIR=~/.local/share/claude-autopilot/claude-config claude`, then `/login`, then `/exit` (`setup-mac.sh` offers this). `ANTHROPIC_API_KEY` is removed from its environment, so it uses your plan login. | `claude-sonnet-5-5` |
 | **Codex CLI** (`codex`) | Install it and run `codex login`. Your Codex config and rules are not loaded. | `gpt-6.2-sol` |
-| **Gemini CLI** (`gemini`) | Install it (`npm install -g @google/gemini-cli`), run `gemini` once and choose "Sign in with Google", or set `GEMINI_API_KEY`. | `gemini-3.8-flash` |
+| **Antigravity CLI** (`agy`) | Install `agy` and run `agy login` to sign in with Google. | `gemini-4-hydrogen-high` |
 | **Local model** | Any OpenAI-compatible chat server with tool calling (for example `mlx_lm.server`). Set `AUTOPILOT_LOCAL_BASE_URL` (default `http://127.0.0.1:8090/v1`) and `AUTOPILOT_LOCAL_MODEL`, and optionally `AUTOPILOT_LOCAL_CONTEXT` (default 60000), `AUTOPILOT_LOCAL_API_KEY` and `AUTOPILOT_LOCAL_TOOLS` (`all` or `core`). Small models have not done well so far. | the server's |
 
 The window's Model menu lists the Claude models. It adds the Codex models when a `codex` binary
-is on `PATH` (or `AUTOPILOT_CODEX_BIN`), the Gemini models when `gemini` is
-(`AUTOPILOT_GEMINI_BIN`), and the local model when any `AUTOPILOT_LOCAL_*` variable is set.
+is on `PATH` (or `AUTOPILOT_CODEX_BIN`), the Antigravity models when `agy` is
+(`AUTOPILOT_AGY_BIN`), and the local model when any `AUTOPILOT_LOCAL_*` variable is set.
 
 ## Running
 
@@ -112,11 +112,11 @@ The companion reads environment variables when it starts. The full list is in
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AUTOPILOT_PLAYER` | `claude` | Which CLI plays: `claude`, `codex`, `gemini` or `local` (the window's choice overrides it for one run). |
+| `AUTOPILOT_PLAYER` | `claude` | Which CLI plays: `claude`, `codex`, `agy` or `local` (the window's choice overrides it for one run). |
 | `AUTOPILOT_CLAUDE_MODEL` | `claude-sonnet-5-5` | Claude Code's `--model`. |
-| `AUTOPILOT_CODEX_MODEL` / `AUTOPILOT_GEMINI_MODEL` | `gpt-6.2-sol` / `gemini-3.8-flash` | The Codex and Gemini models. |
+| `AUTOPILOT_CODEX_MODEL` / `AUTOPILOT_AGY_MODEL` | `gpt-6.2-sol` / `gemini-4-hydrogen-high` | The Codex and Antigravity models. |
 | `AUTOPILOT_EFFORT` | the CLI's default | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`. |
-| `AUTOPILOT_MODEL_CHOICES` | built-in list | The window's Model menu: comma-separated `[claude\|codex\|gemini\|local:]id[=label]`. |
+| `AUTOPILOT_MODEL_CHOICES` | built-in list | The window's Model menu: comma-separated `[claude\|codex\|agy\|local:]id[=label]`. |
 | `AUTOPILOT_EXECUTOR` | same as the planner | `[player:]model` for delegated routine work; a different model turns delegation on. `AUTOPILOT_PLANNER` sets the main model the same way. |
 | `AUTOPILOT_SPECIALISTS` | none | `all` or a comma list of `power, research, defence, logistics, supply`: area specialists that alerts wake up. `AUTOPILOT_SPECIALIST` sets their model (`[player:]model`). |
 | `AUTOPILOT_WARM_S` | `270` | Seconds within which a delegated session resumes its slot's previous session instead of starting fresh (0: always fresh). |

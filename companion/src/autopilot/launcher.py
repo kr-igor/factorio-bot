@@ -345,7 +345,7 @@ def verdict(text: str | None) -> dict:
 # ------------------------------------------------------------------ argv and env
 
 # The env setting that names the model of a player other than Claude Code.
-PLAYER_MODEL_ENV = {"codex": "AUTOPILOT_CODEX_MODEL", "gemini": "AUTOPILOT_GEMINI_MODEL",
+PLAYER_MODEL_ENV = {"codex": "AUTOPILOT_CODEX_MODEL", "agy": "AUTOPILOT_AGY_MODEL",
                     "local": "AUTOPILOT_LOCAL_MODEL"}
 
 
@@ -354,8 +354,8 @@ def claude_command(settings: Settings) -> list[str]:
         return [sys.executable, "-m", "autopilot.localplayer"]
     if settings.player == "codex":  # OpenAI's Codex CLI behind the same argv (codexplayer.py)
         return [sys.executable, "-m", "autopilot.codexplayer"]
-    if settings.player == "gemini":  # Google's Gemini CLI behind the same argv (geminiplayer.py)
-        return [sys.executable, "-m", "autopilot.geminiplayer"]
+    if settings.player == "agy":  # Antigravity CLI (`agy`) behind the same argv (agyplayer.py)
+        return [sys.executable, "-m", "autopilot.agyplayer"]
     b = settings.claude_bin
     return [b] if isinstance(b, (str, os.PathLike)) else [str(x) for x in b]
 
@@ -400,6 +400,8 @@ def claude_env(settings: Settings, base: dict[str, str] | None = None) -> dict[s
         env[PLAYER_MODEL_ENV[settings.player]] = settings.player_model_id
     if settings.player == "codex" and settings.effort in ("low", "medium", "high"):
         env["AUTOPILOT_CODEX_EFFORT"] = settings.effort
+    if settings.player == "agy" and settings.effort in ("low", "medium", "high"):
+        env["AUTOPILOT_AGY_EFFORT"] = settings.effort
     if settings.model_base_url:  # an open-weights trial: a local endpoint, not the plan login
         env["ANTHROPIC_BASE_URL"] = settings.model_base_url
         env["ANTHROPIC_AUTH_TOKEN"] = "local"
