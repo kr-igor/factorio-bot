@@ -12,6 +12,8 @@ open-weights model behind an OpenAI-compatible server.
 Factorio (mod claude-autopilot) ──RCON──> companion (Python: MCP server, run records) ──MCP──> player CLI (Claude Code / Codex / Antigravity / local)
 ```
 
+![Autopilot in-game panel](assets/autopilot-panel.png)
+
 Status: experimental, developed and played on macOS. Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
 Contributing: `CONTRIBUTING.md`. Security & privacy: `SECURITY.md`.
 
