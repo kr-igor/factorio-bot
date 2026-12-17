@@ -276,3 +276,64 @@ async def test_common_ergonomic_aliases_succeed(tools, fake_game):
     r_route = await tools.call("route", {"kind": "belt", "from": {"x": 0, "y": 0, "direction": "east"},
                                          "to": {"x": 5, "y": 0, "direction": "east"}})
     assert r_route["status"] == "ok" and r_route["check"]["ok"] is True
+
+
+async def test_live_run_five_ergonomics_fixes(tools, fake_game):
+    # 1. area: {left_top, right_bottom}
+    r_as = await tools.call("area_status", {
+        "area": {"left_top": {"x": -40, "y": -10}, "right_bottom": {"x": -10, "y": 20}}})
+    assert r_as["status"] == "ok"
+
+    # 2. can_place positions as [{x, y}, ...]
+    r_cp = await tools.call("can_place", {
+        "name": "big-electric-pole", "positions": [{"x": -97, "y": 22}, {"x": -94, "y": 22}]})
+    assert r_cp["status"] == "ok"
+
+    # 3. do step with top-level unit_number_of + upgrade inside do
+    fake_game.inventory["iron-plate"] = 5
+    r_do = await tools.call("do", {"why": "build and fill, then upgrade", "steps": [
+        step("place", item="wooden-chest", x=1.5, y=2.5),
+        step("insert", unit_number_of=1, item="iron-plate", count=2),
+        step("upgrade", x1=0, y1=0, x2=8, y2=8, **{"from": "inserter", "to": "fast-inserter"}),
+    ]})
+    assert r_do["status"] == "finished", r_do
+    assert [k for k, _ in fake_game.acts[-3:]] == ["place", "insert", "upgrade"]
+
+    # 4. supply item alias + notes_write notes alias
+    r_sup = await tools.call("supply", {"item": "iron-plate"})
+    assert r_sup["status"] == "ok"
+    r_notes = await tools.call("notes_write", {"notes": "# State\nall good"})
+    assert r_notes["status"] == "ok"
+
+
+async def test_live_run_scan_map_calc_rates_and_plan_show_ergonomics(tools, fake_game):
+    r_scan = await tools.call("scan", {
+        "left_top": {"x": -60, "y": -16}, "right_bottom": {"x": -40, "y": 2}})
+    assert r_scan["status"] == "ok" and sent(fake_game, "ap_scan")["radius"] == 10
+
+    r_bn = await tools.call("bottlenecks", {"x": 0, "y": 48, "radius": 20})
+    assert r_bn["status"] == "ok"
+
+    r_map_res = await tools.call("map", {"x": -67.5, "y": 3.5, "radius": 25, "resources": True})
+    assert r_map_res["status"] == "ok" and fake_game.map_calls[-1]["types"] == ["resources"]
+
+    r_map_ore1 = await tools.call("map", {
+        "ore_tiles": True, "resource": "iron-ore", "x1": 0, "y1": 0, "x2": 10, "y2": 10})
+    assert r_map_ore1["status"] == "ok"
+
+    r_map_ore2 = await tools.call("map", {
+        "ore_tiles": "iron-ore", "x": 0, "y": 102, "radius": 10})
+    assert r_map_ore2["status"] == "ok"
+
+    r_water = await tools.call("map", {"radius": 40, "types": ["water"]})
+    assert r_water["reason"] == "bad_args" and "water" in r_water["detail"]
+
+    r_cr1 = await tools.call("calc_rates", {"targets": {'"iron-gear-wheel"': 1}})
+    assert r_cr1["status"] == "ok"
+    r_cr2 = await tools.call("calc_rates", {"item": "iron-gear-wheel", "rate_per_s": 2})
+    assert r_cr2["status"] == "ok"
+
+    await tools.call("plan_save", {"name": "box_1", "plan": {
+        "entities": [{"name": "wooden-chest", "x": 0.5, "y": 0.5}]}})
+    r_ps = await tools.call("plan_show", {"plan_name": "box_1", "summary_only": True})
+    assert r_ps["status"] == "ok" and r_ps["summary"]["entities"] == 1
