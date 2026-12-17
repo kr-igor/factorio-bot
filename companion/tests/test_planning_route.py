@@ -402,3 +402,18 @@ async def test_route_tool_joins_a_belt_by_unit_number(tools, fake_game, run):
     bad = await tools.call("route", {"kind": "belt", "start": P(5, 8, "north"),
                                      "goal": {"join": 77, "lane": "middle"}})
     assert bad["status"] == "error" and bad["reason"] == "bad_args"
+
+
+def test_belt_route_continues_from_existing_belt(gd):
+    w = world(entities=[{"name": "transport-belt", "x": 0.5, "y": 0.5, "direction": "north"}])
+    r = R.route(gd, "belt", P(0, 0, "north"), P(4, -5, "east"), world=w)
+    assert r["check"]["ok"] is True, r["check"]
+    assert r["continued_from"] == {"x": 0.5, "y": 0.5}
+    assert (0, 0) not in tiles_of(gd, r)
+    assert (0, -1) in tiles_of(gd, r)
+
+    r_omit = R.route(gd, "belt", P(0, 0), P(4, -5, "east"), world=w)
+    assert r_omit["check"]["ok"] is True and r_omit["continued_from"] == {"x": 0.5, "y": 0.5}
+
+    mismatch = R.route(gd, "belt", P(0, 0, "east"), P(4, -5, "east"), world=w)
+    assert mismatch["error"] == "bad_end" and "facing north, not east" in mismatch["detail"]

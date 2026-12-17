@@ -199,7 +199,17 @@ def test_same_direction_belt_is_cannot_place(rt):
     give(rt, "transport-belt", 2)
     place(rt, "a", item="transport-belt", x=3.5, y=0.5)
     place(rt, "b", item="transport-belt", x=3.5, y=0.5)
-    assert rt.status("b")["reason"] == "cannot_place" and count(rt, "transport-belt") == 1
+    s = rt.status("b")
+    assert s["reason"] == "cannot_place" and count(rt, "transport-belt") == 1
+    assert "already at" in s["report"]["detail"] and "north" in s["report"]["detail"]
+
+
+def test_underground_belt_without_type_adds_note(rt):
+    give(rt, "underground-belt", 1)
+    place(rt, "u1", item="underground-belt", x=3.5, y=0.5, direction="east")
+    s = rt.status("u1")
+    assert s["status"] == "finished", s
+    assert "type" in s["report"]["note"] and "input" in s["report"]["note"]
 
 
 @pytest.mark.parametrize("args", [
