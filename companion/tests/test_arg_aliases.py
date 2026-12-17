@@ -337,3 +337,83 @@ async def test_live_run_scan_map_calc_rates_and_plan_show_ergonomics(tools, fake
         "entities": [{"name": "wooden-chest", "x": 0.5, "y": 0.5}]}})
     r_ps = await tools.call("plan_show", {"plan_name": "box_1", "summary_only": True})
     assert r_ps["status"] == "ok" and r_ps["summary"]["entities"] == 1
+
+
+async def test_calc_research_singular_and_string_aliases(tools):
+    r1 = await tools.call("calc_research", {"technology": "automation"})
+    assert r1["status"] == "ok", r1
+    assert r1["aliased"] == {"technology": "technologies"}
+
+    r2 = await tools.call("calc_research", {"technologies": "automation"})
+    assert r2["status"] == "ok", r2
+    assert r2["aliased"] == {"technologies": "list[str]"}
+
+
+async def test_walk_to_radius_alias_and_bounds(tools, fake_game):
+    r = await tools.call("walk_to", {"x": 5, "y": 6, "radius": 4, "why": "w"})
+    assert r["status"] == "finished", r
+    assert fake_game.acts[-1] == ("walk_to", {"x": 5, "y": 6, "tolerance": 4})
+    assert r["aliased"] == {"radius": "tolerance"}
+
+    bad = await tools.call("walk_to", {"x": 5, "y": 6, "radius": 25, "why": "w"})
+    assert bad["reason"] == "bad_args"
+
+
+async def test_scan_detail_full_names_and_box_with_xy(tools, fake_game):
+    fake_game.entities.extend([
+        {"unit_number": 901, "name": "stone-furnace", "type": "furnace",
+         "position": {"x": 2, "y": 2}},
+        {"unit_number": 902, "name": "steel-furnace", "type": "furnace",
+         "position": {"x": 3, "y": 2}},
+    ])
+
+    r_full = await tools.call("scan", {"detail": "full"})
+    assert r_full["status"] == "ok", r_full
+    assert r_full["aliased"] == {"detail": "true"}
+
+    r_yes = await tools.call("scan", {"detail": "yes"})
+    assert r_yes["reason"] == "bad_args"
+
+    r_name = await tools.call("scan", {"name": "steel-furnace"})
+    assert r_name["status"] == "ok", r_name
+    assert sent(fake_game, "ap_scan")["types"] == ["furnace"]
+    assert list(r_name["entities"]) == ["steel-furnace"]
+    assert r_name["entity_counts"] == {"furnace": 1}
+
+    r_names = await tools.call("scan", {"names": ["stone-furnace"], "detail": "full"})
+    assert r_names["status"] == "ok", r_names
+    assert [e["name"] for e in r_names["entities"]] == ["stone-furnace"]
+
+    r_unknown_name = await tools.call("scan", {"names": ["not-an-entity"]})
+    assert r_unknown_name["reason"] == "bad_args"
+
+    r_box_xy = await tools.call("scan", {
+        "x": 10, "y": 20, "x1": 0, "y1": 0, "x2": 20, "y2": 10})
+    assert r_box_xy["status"] == "ok", r_box_xy
+    got = sent(fake_game, "ap_scan")
+    assert (got["x"], got["y"], got["radius"]) == (10, 20, 10)
+
+
+async def test_where_upgrade_grid_aliases_and_trace_hint(tools, fake_game):
+    r_where = await tools.call("where", {"item": "inserter", "x": 0.5, "y": 0.5})
+    assert r_where["status"] == "ok", r_where
+    assert r_where["aliased"] == {"item": "name"}
+
+    r_upg = await tools.call("upgrade", {
+        "x1": 0, "y1": 0, "x2": 5, "y2": 5,
+        "from_name": "stone-furnace", "to_name": "steel-furnace", "why": "w"})
+    assert r_upg["status"] == "finished", r_upg
+    assert r_upg["aliased"] == {"from_name": "from", "to_name": "to"}
+
+    r_gi = await tools.call("grid_insert", {"name": "battery-equipment", "why": "w"})
+    assert r_gi["aliased"] == {"name": "equipment"}
+    assert fake_game.acts[-1][0] == "grid_insert"
+
+    r_gr = await tools.call("grid_remove", {"name": "battery-equipment", "why": "w"})
+    assert r_gr["aliased"] == {"name": "equipment"}
+    assert fake_game.acts[-1][0] == "grid_remove"
+
+    r_trace = await tools.call("trace", {"unit_number": 12})
+    assert r_trace["reason"] == "bad_args"
+    assert "use `entity`" in r_trace["detail"]
+
