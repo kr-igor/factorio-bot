@@ -418,6 +418,11 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "do": {"commands": "steps"},
     "plan_show": {"plan_name": "name"},
     "plan_delete": {"plan_name": "name"},
+    "calc_research": {"technology": "technologies"},
+    "where": {"item": "name"},
+    "upgrade": {"from_name": "from", "to_name": "to"},
+    "grid_insert": {"name": "equipment"},
+    "grid_remove": {"name": "equipment"},
 }
 SCAN_BOX = ("x1", "y1", "x2", "y2")
 # insert's slot is the game's choice (as a click): an `inventory` naming one of these is dropped
@@ -488,13 +493,22 @@ def _unpack_center(out: dict, own: set, aliased: dict) -> None:
             return
 
 
-def _check_unknown(tool: str, args: dict, allowed: set) -> None:
-    unknown = sorted(set(args) - allowed)
+def _check_unknown(tool: str, args: dict, allowed: set,
+                   aliased: dict | None = None) -> None:
+    effective = set(allowed)
+    if aliased:
+        if tool == "walk_to" and "radius" in aliased:
+            effective.add("_tolerance")
+        if tool == "scan" and ("name" in aliased or "names" in aliased):
+            effective.add("_names")
+    unknown = sorted(set(args) - effective)
     if not unknown:
         return
     hint = ""
     if tool == "stock" and "unit_number" in unknown:
         hint = " (to inspect one building or chest, use `entity`)"
+    elif tool == "trace" and "unit_number" in unknown:
+        hint = " (for one entity, use `entity`; `trace` takes {item, x?, y?})"
     allowed_s = ", ".join(sorted(allowed)) or "none"
     raise ArgError("bad_args", f"unknown argument(s): {', '.join(unknown)}; {tool} takes: "
                    f"{allowed_s}{hint}")
@@ -535,13 +549,35 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
     for wrong, canon in ARG_ALIASES.get(tool, {}).items():
         if wrong in out and wrong not in own and absent(canon):
             v = out.pop(wrong)
-            if tool in ("stock", "supply") and isinstance(v, str):
+            if tool in ("stock", "supply", "calc_research") and isinstance(v, str):
                 v = [v]
             out[canon] = v
             aliased[wrong] = canon
     if tool == "stock" and isinstance(out.get("items"), str):
         out["items"] = [out["items"]]
         aliased.setdefault("items", "list[str]")
+    if tool == "calc_research" and isinstance(out.get("technologies"), str):
+        out["technologies"] = [out["technologies"]]
+        aliased.setdefault("technologies", "list[str]")
+    if tool in compact.COMPACT_TOOLS and "detail" in own and out.get("detail") == "full":
+        out["detail"] = True
+        aliased["detail"] = "true"
+    if tool == "walk_to" and "radius" in out and "radius" not in own and \
+            absent("tolerance") and absent("_tolerance"):
+        rv = _as_number(out["radius"])
+        if rv is not None and 0 < rv <= 20:
+            del out["radius"]
+            out["_tolerance"] = rv
+            aliased["radius"] = "tolerance"
+    if tool == "scan" and absent("_names"):
+        if "names" in out and "names" not in own:
+            v = out.pop("names")
+            out["_names"] = [v] if isinstance(v, str) else v
+            aliased["names"] = "types"
+        elif "name" in out and "name" not in own:
+            v = out.pop("name")
+            out["_names"] = [v] if isinstance(v, str) else v
+            aliased["name"] = "types"
     if tool == "do" and out.get("stop_on") is False:
         out["stop_on"] = "never"
         aliased["stop_on"] = "never"
@@ -624,17 +660,19 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
             out["x1"], out["y1"] = xv - rv, yv - rv
             out["x2"], out["y2"] = xv + rv, yv + rv
             aliased["x, y, radius"] = "x1, y1, x2, y2"
-    if tool == "scan" and all(k in out for k in SCAN_BOX) and absent("x") and absent("y"):
+    if tool == "scan" and all(k in out for k in SCAN_BOX):
         box = [_as_number(out[k]) for k in SCAN_BOX]
         if all(v is not None for v in box):
             x1, y1, x2, y2 = box
             for k in SCAN_BOX:
                 del out[k]
-            out["x"], out["y"] = (x1 + x2) / 2, (y1 + y2) / 2
+            need_xy = absent("x") and absent("y")
+            if need_xy:
+                out["x"], out["y"] = (x1 + x2) / 2, (y1 + y2) / 2
             if absent("radius"):
                 half = math.ceil(max(abs(x2 - x1), abs(y2 - y1)) / 2)
                 out["radius"] = min(max(half, 1), MAX_SCAN_RADIUS)
-            aliased["x1, y1, x2, y2"] = "x, y, radius"
+            aliased["x1, y1, x2, y2"] = "x, y, radius" if need_xy else "radius"
     if tool == "take" and "items" in out and "items" not in own and absent("item"):
         v = out["items"]
         if isinstance(v, dict) and len(v) == 1:
@@ -1404,7 +1442,7 @@ class FactorioServer(MCPServer):
                                "cancel stops it")
             if not isinstance(arguments, dict):
                 raise ArgError("bad_args", "arguments must be an object")
-            _check_unknown(name, args, self._allowed[name])
+            _check_unknown(name, args, self._allowed[name], aliased)
             if name in ACTION_TOOLS:
                 _check_why(args)
                 self.game.display_why = None if why_default else why.strip()
@@ -1708,12 +1746,43 @@ class FactorioServer(MCPServer):
                 if not isinstance(t, str) or not ENTITY_TYPE_RE.match(t):
                     raise ArgError("bad_args", f"types must be entity type names like "
                                    f"\"mining-drill\" (lowercase, dashes), got {t!r}")
+        names_filter = args.get("_names")
+        if names_filter is not None:
+            if not isinstance(names_filter, list) or not 1 <= len(names_filter) <= MAX_SCAN_TYPES or \
+                    any(not isinstance(n, str) or not PROTOTYPE_NAME_RE.match(n)
+                        for n in names_filter):
+                raise ArgError("bad_args", f"names must be a list of 1 to {MAX_SCAN_TYPES} entity "
+                               f"names like \"inserter\" (lowercase, dashes), got {names_filter!r}")
+            names_filter = list(dict.fromkeys(names_filter))
+            if types is None:
+                gd = await self.gamedata()
+                unknown = [n for n in names_filter if n not in gd.entities]
+                if unknown:
+                    raise ArgError("bad_args", f"unknown entity name(s): {', '.join(unknown)}")
+                types = list(dict.fromkeys(
+                    gd.entities[n].type for n in names_filter if gd.entities[n].type)) or None
         extra = _surface_arg(args)
         if _given(args, "x") != _given(args, "y"):
             raise ArgError("bad_args", "x and y go together")
         if _given(args, "x"):  # remote view (charted ground), on this surface or another
             extra.update(x=_number(args, "x"), y=_number(args, "y"))
         result = self._ok(await self.game.scan(radius, types, extra))
+        if names_filter is not None:
+            wanted = set(names_filter)
+            if isinstance(result.get("entities"), list):
+                kept = [e for e in result["entities"]
+                        if isinstance(e, dict) and e.get("name") in wanted]
+                result["entities"] = kept
+                if isinstance(result.get("entity_counts"), dict):
+                    counts: dict[str, int] = {}
+                    for e in kept:
+                        t = e.get("type")
+                        if t:
+                            counts[t] = counts.get(t, 0) + 1
+                    result["entity_counts"] = counts
+            if isinstance(result.get("resources"), list):
+                result["resources"] = [r for r in result["resources"]
+                                       if isinstance(r, dict) and r.get("name") in wanted]
         return result if types is not None else shaping.group_scan(result)
 
     async def _call_reaching(self, name: str, args: dict) -> dict:
@@ -1764,8 +1833,9 @@ class FactorioServer(MCPServer):
     async def _walk_to(self, args: dict) -> dict:
         x, y = _number(args, "x"), _number(args, "y")
         game_args: dict[str, Any] = {"x": x, "y": y}
-        if _is_number(args.get("tolerance")):
-            game_args["tolerance"] = args["tolerance"]
+        tol = args.get("tolerance") if args.get("tolerance") is not None else args.get("_tolerance")
+        if _is_number(tol):
+            game_args["tolerance"] = tol
         if _given(args, "car"):
             if not isinstance(args["car"], bool):
                 raise ArgError("bad_args", f"car must be true or false, got {args['car']!r}")
@@ -4161,7 +4231,7 @@ class FactorioServer(MCPServer):
                         step=i + 1)
                     return result
                 sargs[key] = got
-        tool, sargs, _ = _aliases(tool, sargs, self._allowed, lambda t: t in self._handlers)
+        tool, sargs, s_aliased = _aliases(tool, sargs, self._allowed, lambda t: t in self._handlers)
         why, why_default = None, False
         if tool in ACTION_TOOLS:
             why = sargs.get("why")
@@ -4173,7 +4243,7 @@ class FactorioServer(MCPServer):
         try:
             sargs = _lenient(sargs, self._allowed.get(tool), self._structured.get(tool),
                              self._booleans.get(tool))
-            _check_unknown(tool, sargs, self._allowed[tool])
+            _check_unknown(tool, sargs, self._allowed[tool], s_aliased)
             if tool in ACTION_TOOLS:
                 _check_why(sargs)
                 self.game.display_why = None if why_default else why.strip()
