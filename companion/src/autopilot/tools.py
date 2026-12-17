@@ -416,6 +416,8 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "goal": {"goal": "text"},
     "route": {"from": "start", "to": "goal"},
     "do": {"commands": "steps"},
+    "plan_show": {"plan_name": "name"},
+    "plan_delete": {"plan_name": "name"},
 }
 SCAN_BOX = ("x1", "y1", "x2", "y2")
 # insert's slot is the game's choice (as a click): an `inventory` naming one of these is dropped
@@ -439,10 +441,18 @@ def _xy_pair(v: Any) -> list[float] | None:
 
 
 def _unpack_box(out: dict, own: set, aliased: dict) -> None:
-    """Unpack `area` / `box` (`{x1, y1, x2, y2}` or Factorio `{left_top, right_bottom}`) into
-    top-level corners when absent."""
+    """Unpack `area` / `box` (`{x1, y1, x2, y2}` or `{left_top, right_bottom}`) or top-level
+    `left_top`/`right_bottom` into top-level corners when absent."""
     if any(out.get(k) is not None for k in SCAN_BOX):
         return
+    if "left_top" in out and "right_bottom" in out and "left_top" not in own:
+        lt, rb = _xy_pair(out["left_top"]), _xy_pair(out["right_bottom"])
+        if lt is not None and rb is not None:
+            del out["left_top"], out["right_bottom"]
+            for c, n in zip(SCAN_BOX, (lt[0], lt[1], rb[0], rb[1])):
+                out[c] = n
+            aliased["left_top, right_bottom"] = "x1, y1, x2, y2"
+            return
     for key in ("area", "box"):
         v = out.get(key)
         if key in own or not isinstance(v, dict):
@@ -558,10 +568,55 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
             if all(p is not None for p in conv):
                 out["positions"] = conv
                 aliased["positions"] = "[[x, y]]"
-    if tool in ("scan", "map", "area_status"):
+    if tool == "calc_rates":
+        if isinstance(out.get("targets"), dict):
+            cleaned = {}
+            changed = False
+            for k, v in out["targets"].items():
+                sk = k.strip("\"'") if isinstance(k, str) and len(k) >= 2 and k[0] == k[-1] and \
+                    k[0] in ("\"", "'") else k
+                changed = changed or sk != k
+                cleaned[sk] = v
+            if changed and len(cleaned) == len(out["targets"]):
+                out["targets"] = cleaned
+                aliased["targets"] = "stripped quotes from keys"
+        if absent("targets"):
+            item_k = "item" if "item" in out else ("target" if "target" in out else None)
+            rate_k = "rate" if "rate" in out else ("rate_per_s" if "rate_per_s" in out else None)
+            if item_k and rate_k and item_k not in own and rate_k not in own:
+                iname, rval = out.get(item_k), _as_number(out.get(rate_k))
+                if isinstance(iname, str) and rval is not None:
+                    del out[item_k], out[rate_k]
+                    out["targets"] = {iname: rval}
+                    aliased[f"{item_k}, {rate_k}"] = "targets"
+    if tool in ("scan", "map", "area_status", "bottlenecks", "supply", "efficiency"):
         _unpack_box(out, own, aliased)
         _unpack_center(out, own, aliased)
-    if tool == "area_status" and all(absent(k) for k in SCAN_BOX) and \
+    if tool == "map":
+        if out.get("resources") is True and "resources" not in own and absent("types"):
+            del out["resources"]
+            out["types"] = ["resources"]
+            aliased["resources"] = "types"
+        elif isinstance(out.get("resources"), str) and "resources" not in own and absent("resource"):
+            out["resource"] = out.pop("resources")
+            aliased["resources"] = "resource"
+        if out.get("ore_tiles") is True and isinstance(out.get("resource"), str) and \
+                all(k in out for k in SCAN_BOX):
+            coords = [_as_number(out[k]) for k in SCAN_BOX]
+            if all(c is not None and float(c).is_integer() for c in coords):
+                out["ore_tiles"] = {"resource": out.pop("resource"),
+                                    **{k: int(out.pop(k)) for k in SCAN_BOX}}
+                aliased["ore_tiles"] = "{resource, x1, y1, x2, y2}"
+        elif isinstance(out.get("ore_tiles"), str) and "x" in out and "y" in out and "radius" in out:
+            xv, yv, rv = _as_number(out["x"]), _as_number(out["y"]), _as_number(out["radius"])
+            if xv is not None and yv is not None and rv is not None and rv > 0:
+                del out["x"], out["y"], out["radius"]
+                out["ore_tiles"] = {"resource": out["ore_tiles"],
+                                    "x1": math.floor(xv - rv), "y1": math.floor(yv - rv),
+                                    "x2": math.ceil(xv + rv), "y2": math.ceil(yv + rv)}
+                aliased["x, y, radius"] = "ore_tiles box"
+    if tool in ("area_status", "bottlenecks", "supply", "efficiency") and \
+            all(absent(k) for k in SCAN_BOX) and \
             all(k in out and k not in own for k in ("x", "y", "radius")):
         xv, yv, rv = _as_number(out["x"]), _as_number(out["y"]), _as_number(out["radius"])
         if xv is not None and yv is not None and rv is not None and rv > 0:
@@ -3172,8 +3227,10 @@ class FactorioServer(MCPServer):
             types = args["types"]
             if not isinstance(types, list) or not types or any(t not in MAP_TYPES
                                                                 for t in types):
+                hint = (" (water is in overview/route/can_place, not map.types)"
+                        if isinstance(types, list) and "water" in types else "")
                 raise ArgError("bad_args", f"types must be a list of {', '.join(MAP_TYPES)}, "
-                               f"got {types!r}")
+                               f"got {types!r}{hint}")
             game_args["types"] = list(dict.fromkeys(types))
         if _given(args, "page"):
             page = args["page"]

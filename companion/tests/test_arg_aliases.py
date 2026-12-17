@@ -304,3 +304,36 @@ async def test_live_run_five_ergonomics_fixes(tools, fake_game):
     assert r_sup["status"] == "ok"
     r_notes = await tools.call("notes_write", {"notes": "# State\nall good"})
     assert r_notes["status"] == "ok"
+
+
+async def test_live_run_scan_map_calc_rates_and_plan_show_ergonomics(tools, fake_game):
+    r_scan = await tools.call("scan", {
+        "left_top": {"x": -60, "y": -16}, "right_bottom": {"x": -40, "y": 2}})
+    assert r_scan["status"] == "ok" and sent(fake_game, "ap_scan")["radius"] == 10
+
+    r_bn = await tools.call("bottlenecks", {"x": 0, "y": 48, "radius": 20})
+    assert r_bn["status"] == "ok"
+
+    r_map_res = await tools.call("map", {"x": -67.5, "y": 3.5, "radius": 25, "resources": True})
+    assert r_map_res["status"] == "ok" and fake_game.map_calls[-1]["types"] == ["resources"]
+
+    r_map_ore1 = await tools.call("map", {
+        "ore_tiles": True, "resource": "iron-ore", "x1": 0, "y1": 0, "x2": 10, "y2": 10})
+    assert r_map_ore1["status"] == "ok"
+
+    r_map_ore2 = await tools.call("map", {
+        "ore_tiles": "iron-ore", "x": 0, "y": 102, "radius": 10})
+    assert r_map_ore2["status"] == "ok"
+
+    r_water = await tools.call("map", {"radius": 40, "types": ["water"]})
+    assert r_water["reason"] == "bad_args" and "water" in r_water["detail"]
+
+    r_cr1 = await tools.call("calc_rates", {"targets": {'"iron-gear-wheel"': 1}})
+    assert r_cr1["status"] == "ok"
+    r_cr2 = await tools.call("calc_rates", {"item": "iron-gear-wheel", "rate_per_s": 2})
+    assert r_cr2["status"] == "ok"
+
+    await tools.call("plan_save", {"name": "box_1", "plan": {
+        "entities": [{"name": "wooden-chest", "x": 0.5, "y": 0.5}]}})
+    r_ps = await tools.call("plan_show", {"plan_name": "box_1", "summary_only": True})
+    assert r_ps["status"] == "ok" and r_ps["summary"]["entities"] == 1
