@@ -1,7 +1,6 @@
 # Map seeds
 
-Chosen 2026-12-08 (Factorio 2.1.25, Space Age installed, Nauvis) for Task 1 of
-2026-12-08-hand-play.md (docs/archive, git history): iron ore, copper ore, coal, stone and trees
+Chosen 2026-12-08 (Factorio 2.1.25, Space Age installed, Nauvis): iron ore, copper ore, coal, stone and trees
 within ~60 tiles of spawn, water within ~100, no enemy base within ~400.
 
 ## Map settings: default, but **Starting area 300%**

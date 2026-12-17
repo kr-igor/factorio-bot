@@ -13,7 +13,7 @@ Factorio (mod claude-autopilot) ──RCON──> companion (Python: MCP server,
 ```
 
 Status: experimental, developed and played on macOS. Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
-Contributing: `CONTRIBUTING.md`.
+Contributing: `CONTRIBUTING.md`. Security & privacy: `SECURITY.md`.
 
 ## Requirements
 
@@ -36,7 +36,7 @@ Contributing: `CONTRIBUTING.md`.
    and sets `local-rcon-socket=127.0.0.1:27015` and `local-rcon-password=<that password>`. Run
    from a terminal, it also offers the Claude Code sign-in (see below). You can run it again
    safely.
-2. **The mod.** Link it into Factorio's mods folder:
+2. **The mod.** Link it into Factorio's mods folder (or run `scripts/package-mod.sh` to build a zip in `dist/`):
    ```bash
    ln -s "$PWD/mod/claude-autopilot" "$HOME/Library/Application Support/factorio/mods/claude-autopilot"
    ```
@@ -154,7 +154,18 @@ Reports, run from `companion/`:
 
 **Privacy.** Claude Code adds your account email to its transcripts. Run folders are therefore
 created readable by you only (mode 700), and the companion never logs message text. Don't
-attach transcripts to bug reports. `setup.json` and timeline excerpts are fine.
+attach transcripts to bug reports. `setup.json` and timeline excerpts are fine. See `SECURITY.md`
+for the local security model and reporting instructions.
+
+## Troubleshooting
+
+- **`game unreachable` / RCON connection refused:** Make sure Factorio is hosting **Multiplayer**
+  (RCON only listens in multiplayer), and that you quit Factorio before running
+  `scripts/setup-mac.sh` or editing `config.ini` (Factorio overwrites `config.ini` on exit).
+- **`codex` or `agy` models missing from the Model dropdown:** Ensure the CLI is on `PATH` in the
+  shell where you launch the companion, or set `AUTOPILOT_CODEX_BIN` / `AUTOPILOT_AGY_BIN`.
+- **`plan_script` unavailable off macOS:** `plan_script` uses macOS `sandbox-exec`. On Linux or
+  Windows WSL it reports `script_unavailable`; all other planning and gameplay tools still work.
 
 ## Tests
 

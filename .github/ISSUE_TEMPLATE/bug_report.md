@@ -11,7 +11,7 @@ labels: bug
 - Factorio version (and Steam or standalone):
 - OS:
 - Mods enabled besides base, space-age, quality, elevated-rails, recycler:
-- Player kind and model (Claude Code / Codex / Gemini CLI / local; model id; effort):
+- Player kind and model (Claude Code / Codex / Antigravity CLI / local; model id; effort):
 - Companion commit (`git rev-parse --short HEAD`):
 - Settings you changed (`AUTOPILOT_*` variables):
 

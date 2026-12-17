@@ -40,9 +40,7 @@ Run every command from `companion/`. Install with `uv sync` first.
    by default; set `AUTOPILOT_FACTORIO_BIN` to point it at another binary (untested off macOS).
    Without `AUTOPILOT_INGAME=1` the in-game tests skip.
 
-There is no CI: run the unit and Lua tests before opening a pull request.
-Please run the in-game tests yourself when you change mod Lua beyond text, and say in the pull
-request which ones you ran.
+CI runs the unit and Lua tests on pull requests (`ubuntu-latest`; `plan_script` sandbox tests run on macOS). Run them locally before opening a pull request, and run the in-game tests yourself when you change mod Lua beyond text, noting in the pull request which ones you ran.
 
 ## Rules the code doesn't make obvious
 
@@ -87,7 +85,7 @@ saves lose all autopilot state. Keep the name until a release that migrates save
 
 - Commit subjects say what changed in plain words, often with the area first:
   `walk_to: a spawner's ground our armed turrets hold is ours`,
-  `Gemini player: the Gemini CLI headless behind the claude -p argv`. The body explains why and
+  `configure: support absolute direction north/east/south/west`. The body explains why and
   what was measured. Keep each commit to one change, with its tests.
 - To propose a change: fork the repo, create a branch, commit, push, and open a pull request
   against `master`. Before you open it, unit and Lua tests must pass, and in-game tests must
