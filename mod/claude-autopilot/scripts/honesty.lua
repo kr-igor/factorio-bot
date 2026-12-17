@@ -693,6 +693,14 @@ local function round(v)
   return math.floor(v * 100 + 0.5) / 100
 end
 
+local CARDINALS = {"north", "east", "south", "west"}
+local function dir_name(v)
+  for _, d in ipairs(CARDINALS) do
+    if defines.direction[d] == v then return d end
+  end
+  return tostring(v)
+end
+
 -- Can the character place `item` as `entity_name` at `position` facing `direction`, by a player's
 -- rules? The order is the placement decision's (placement results, "Decision (step 3)"):
 --   1. snap the position;
@@ -722,6 +730,12 @@ function honesty.can_place(ctl, item, entity_name, position, direction)
     build_check_type = defines.build_check_type.manual,
   }
   if not placeable then
+    local existing = honesty.fast_replace_target(ctl, entity_name, pos, direction)
+    if existing ~= nil and existing.name == entity_name and existing.direction == direction then
+      return {error = "cannot_place",
+              detail = string.format("%s is already at (%s, %s) facing %s",
+                                     entity_name, pos.x, pos.y, dir_name(direction))}, pos
+    end
     return {error = "cannot_place",
             detail = string.format("%s cannot be placed at (%s, %s) facing that way (blocked, "
                                    .. "wrong ground or wrong direction)", entity_name, pos.x,

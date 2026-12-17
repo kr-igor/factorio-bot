@@ -73,6 +73,7 @@ async def test_a_missing_or_blank_why_defaults_to_the_tool_and_is_marked(tools, 
     r = await tools.call("walk_to", args)
     assert r["status"] == "finished", r
     assert [k for k, _ in fake_game.acts] == ["walk_to"]
+    assert fake_game.whys[-1] is None  # default why isn't sent to the panel as "walk_to: walk_to"
     e = _tool_calls(run)[-1]
     assert e["tool"] == "walk_to" and e["why"] == "walk_to" and e["why_default"] is True
 
@@ -505,8 +506,9 @@ async def test_place_blocked_reasons_pass_through(tools, fake_game, reason):
 async def test_place_line_schema(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     schema = listed["place_line"].input_schema
-    assert set(schema["required"]) == {"item", "from", "to", "why"}
-    assert set(schema["properties"]) == {"item", "from", "to", "why", "direction", "underground"}
+    assert set(schema["required"]) == {"item", "why"}
+    assert set(schema["properties"]) == {"item", "from", "to", "points", "why", "direction",
+                                         "end_direction", "underground"}
     d = listed["place_line"].description
     assert "WALKS" in d and "spacing" in d and "remaining" in d and "UNDERGROUND" in d
 
@@ -527,6 +529,13 @@ LINE = {"item": "transport-belt", "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 
     {**LINE, "why": "w", "count": 3},
     {**LINE, "why": "w", "underground": "yes"},
     {**LINE, "why": "w", "underground": 1},
+    {"item": "transport-belt", "points": [{"x": 0, "y": 0}], "why": "w"},
+    {"item": "transport-belt", "points": [{"x": 0, "y": 0}, {"x": 2, "y": 2}], "why": "w"},
+    {"item": "transport-belt", **LINE, "points": [{"x": 0, "y": 0}, {"x": 2, "y": 0}], "why": "w"},
+    {"item": "transport-belt",
+     "points": [{"x": 0, "y": 0}, {"x": 2, "y": 0}, {"x": 2, "y": 2}],
+     "direction": "east", "why": "w"},
+    {**LINE, "end_direction": "up", "why": "w"},
 ])
 async def test_place_line_bad_args_never_reach_the_game(tools, fake_game, run, args):
     received = len(fake_game.received)
@@ -569,6 +578,18 @@ async def test_place_line_direction_passes(tools, fake_game):
     r = await tools.call("place_line", {**LINE, "direction": "north", "why": "w"})
     assert r["status"] == "finished"
     assert fake_game.acts[-1][1]["direction"] == "north"
+
+
+async def test_place_line_points_and_end_direction_pass(tools, fake_game):
+    fake_game.set_outcome("place_line", "finished", None, ticks=5, report={
+        "placed": [], "remaining": {}, "walks": {}, "ticks": 5})
+    pts = [{"x": 0, "y": 0}, {"x": 3, "y": 0}, {"x": 3, "y": 3}]
+    r = await tools.call("place_line", {"item": "transport-belt", "points": pts,
+                                        "end_direction": "east", "why": "L corner"})
+    assert r["status"] == "finished"
+    assert fake_game.acts[-1] == ("place_line", {
+        "item": "transport-belt", "points": pts, "end_direction": "east",
+    })
 
 
 @pytest.mark.parametrize("reason", ["no_item", "out_of_reach", "cannot_place"])
@@ -881,7 +902,7 @@ async def test_configure_set_research_research_schemas(tools):
     listed = {t.name: t for t in await tools.list_tools()}
     cf = listed["configure"].input_schema
     assert set(cf["required"]) == {"unit_number", "why"}
-    assert set(cf["properties"]) == {"unit_number", "why", "recipe", "rotate"}
+    assert set(cf["properties"]) == {"unit_number", "why", "recipe", "rotate", "direction"}
     assert "Furnaces" in listed["configure"].description
     sr = listed["set_research"].input_schema
     assert set(sr["required"]) == {"why"}
@@ -922,6 +943,13 @@ async def test_configure_recipe_and_rotate_round_trip(tools, fake_game, run):
     assert fake_game.acts == [("configure", {"unit_number": 120, "recipe": "copper-cable",
                                              "rotate": "cw"})]
     assert _tool_calls(run)[-1]["why"] == "make cables for circuits"
+
+
+async def test_configure_direction_round_trip(tools, fake_game):
+    fake_game.set_outcome("configure", "finished", None, ticks=0)
+    r = await tools.call("configure", {"unit_number": 103, "direction": "west", "why": "face belt"})
+    assert r["status"] == "finished"
+    assert fake_game.acts[-1] == ("configure", {"unit_number": 103, "direction": "west"})
 
 
 @pytest.mark.parametrize("reason", ["out_of_reach", "recipe_unavailable", "inventory_full",

@@ -246,3 +246,48 @@ def test_with_a_player_refusals_stay_instant(rt):
     rt.act("c1", "configure", {"unit_number": 81, "rotate": "cw"})
     s = rt.status("c1")
     assert (s["status"], s["reason"]) == ("blocked", "out_of_reach") and s["report"]["ticks"] == 0
+
+
+# ------------------------------------------------------------------ direction
+
+def test_direction_turns_directly_and_is_unchanged_when_already_facing(np):
+    i = inserter(np)
+    s0 = run(np, "c0", unit_number=81, direction="north")
+    assert s0["status"] == "finished" and s0["report"]["unchanged"] is True
+    assert len(np.world.rotate_calls) == 0
+
+    s1 = run(np, "c1", unit_number=81, direction="west")
+    assert s1["status"] == "finished" and s1["report"]["entity"]["direction"] == "west"
+    assert s1["report"]["direction"] == "west" and "unchanged" not in s1["report"]
+    assert len(np.world.rotate_calls) == 1 and bool(np.world.rotate_calls[1].reverse) is True
+
+    s2 = run(np, "c2", unit_number=81, direction="east")
+    assert s2["status"] == "finished" and s2["report"]["entity"]["direction"] == "east"
+    assert i.direction == 4 and len(np.world.rotate_calls) == 3
+
+
+def test_direction_with_a_player_runs_by_player_on_first_tick_and_noop_is_instant(rt):
+    inserter(rt)
+    rt.act("c0", "configure", {"unit_number": 81, "direction": "north"})
+    s0 = rt.status("c0")
+    assert s0["status"] == "finished" and s0["report"]["ticks"] == 0
+    assert s0["report"]["unchanged"] is True
+
+    assert rt.act("c1", "configure", {"unit_number": 81, "direction": "south"})["ok"] is True
+    assert rt.status("c1")["status"] == "running"
+    assert rt.run_ticks(5) == 1
+    s1 = rt.status("c1")
+    assert s1["status"] == "finished" and s1["report"]["entity"]["direction"] == "south"
+    assert all(rt.world.rotate_calls[k].by_player.index == 1 for k in (1, 2))
+
+
+@pytest.mark.parametrize("bad", [
+    {"unit_number": 81, "rotate": "cw", "direction": "east"},
+    {"unit_number": 81, "direction": "northeast"},
+    {"unit_number": 84, "direction": "east"},
+])
+def test_direction_bad_args(np, bad):
+    inserter(np)
+    np.add_entity(name="wooden-chest", type="container", x=0, y=3, unit_number=84, half=0.35)
+    r = np.act("x", "configure", bad)
+    assert r["ok"] is False and r["error"] == "bad_args"

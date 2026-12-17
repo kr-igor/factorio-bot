@@ -339,6 +339,7 @@ class Daemon:
         # ids of the player's notes written down, sent back with the next poll (ack_notes)
         self._ack_notes: list[int] = []
         self._models_unsupported = False  # the game's mod has no ap_models: not asked again
+        self._models_sent = False       # send the current companion's choices once on connect/reconnect
 
     def _apply_caps(self, run: Run, new: dict) -> None:
         """Raise (or set, or clear with 0) the run's caps for its resume; refuse a resume that
@@ -402,6 +403,7 @@ class Daemon:
         if self._unreachable:
             log.info("game reachable again")
             self._unreachable = False
+            self._models_sent = False
         await self._perf_due(a)
         await self._usage_due(a)
         await self._spm_due(a)
@@ -609,12 +611,13 @@ class Daemon:
     # -------------------------------------------------------------- starting a run
 
     async def _send_models(self, reply: dict, notice: str | None = None) -> None:
-        """The window's Model / Effort options (config.Settings.choices), sent while the game
-        has none (a fresh game or save; ap_poll's `models_set`) and with a refusal's notice."""
-        if self._models_unsupported or (reply.get("models_set") and notice is None):
+        """The window's Model / Effort options (config.Settings.choices), sent once on connect or
+        reconnect, whenever the game has none (ap_poll's `models_set`), and with a refusal notice."""
+        if self._models_unsupported or (self._models_sent and reply.get("models_set") and notice is None):
             return
         try:
             await self.game.models(self.settings.choices(), self.settings.current_choice(), notice)
+            self._models_sent = True
         except GameError as e:
             log.warning("ap_models failed: %s; the window keeps no model list", e)
             self._models_unsupported = True

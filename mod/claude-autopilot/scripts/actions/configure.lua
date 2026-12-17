@@ -42,6 +42,7 @@ local NOT_BUILDINGS = {tree = true, ["simple-entity"] = true, resource = true, c
 local ROTATIONS = {cw = false, ccw = true} -- -> reverse
 
 local DIRECTIONS = {"north", "east", "south", "west"}
+local DIR_INDEX = {north = 0, east = 1, south = 2, west = 3}
 local function direction_name(v)
   for _, d in ipairs(DIRECTIONS) do
     if defines.direction[d] == v then return d end
@@ -72,9 +73,12 @@ end
 
 -- args checked; the entity, or nil and {error, detail}.
 local function parse(ctx, args)
-  if args.recipe == nil and args.rotate == nil then
+  if args.recipe == nil and args.rotate == nil and args.direction == nil then
     return nil, {error = "bad_args", detail = "give recipe (for an assembling machine) and / or "
-                 .. "rotate (cw or ccw)"}
+                 .. "rotate (cw or ccw) or direction (north, east, south or west)"}
+  end
+  if args.rotate ~= nil and args.direction ~= nil then
+    return nil, {error = "bad_args", detail = "give rotate OR direction, not both"}
   end
   if args.recipe ~= nil and (type(args.recipe) ~= "string" or args.recipe == "") then
     return nil, {error = "bad_args", detail = "recipe must be a recipe name, e.g. iron-gear-wheel"}
@@ -82,6 +86,10 @@ local function parse(ctx, args)
   if args.rotate ~= nil and ROTATIONS[args.rotate] == nil then
     return nil, {error = "bad_args", detail = "rotate must be cw or ccw, got "
                  .. tostring(args.rotate)}
+  end
+  if args.direction ~= nil and DIR_INDEX[args.direction] == nil then
+    return nil, {error = "bad_args", detail = "direction must be north, east, south or west, "
+                 .. "got " .. tostring(args.direction)}
   end
   if args.unit_number == nil then
     return nil, {error = "bad_args", detail = "unit_number (from scan or place) is required"}
@@ -99,7 +107,7 @@ local function parse(ctx, args)
     local _, err = honesty.machine_recipe(ctx.character, e, args.recipe)
     if err and err.error == "bad_args" then return nil, err end
   end
-  if args.rotate ~= nil and not e.rotatable then
+  if (args.rotate ~= nil or args.direction ~= nil) and not e.rotatable then
     return nil, {error = "bad_args", detail = e.name .. " cannot be rotated"}
   end
   return e, nil
@@ -150,6 +158,7 @@ end
 local function apply(ctx, e)
   local c, slot = ctx.character, ctx.slot
   local q, report = slot.req, slot.report
+  local dir_unchanged = false
   if q.rotate ~= nil then
     local before = e.direction
     local p = by_player(ctx)
@@ -162,11 +171,44 @@ local function apply(ctx, e)
       return {status = "blocked", reason = "cannot_rotate"}
     end
     report.rotated = q.rotate
+  elseif q.direction ~= nil then
+    local target = defines.direction[q.direction]
+    if e.direction == target then
+      dir_unchanged = true
+    else
+      local cur_idx = DIR_INDEX[direction_name(e.direction)]
+      local diff = cur_idx ~= nil and ((DIR_INDEX[q.direction] - cur_idx) % 4) or 1
+      local rev = diff == 3
+      local steps = rev and 1 or diff
+      local p = by_player(ctx)
+      for _ = 1, steps do
+        local before = e.direction
+        local ok, turned = pcall(function()
+          return e.rotate{reverse = rev, by_player = p}  -- audit: 10
+        end)
+        if not ok or not turned or e.direction == before then
+          report.entity = brief(e)
+          report.detail = e.name .. " cannot be turned" ..
+                          (ok and "" or (": " .. tostring(turned)))
+          return {status = "blocked", reason = "cannot_rotate"}
+        end
+        if e.direction == target then break end
+      end
+      if e.direction ~= target then
+        report.entity = brief(e)
+        report.detail = string.format("%s turned to %s, not %s", e.name,
+                                      tostring(direction_name(e.direction)), q.direction)
+        return {status = "blocked", reason = "cannot_rotate"}
+      end
+      report["direction"] = q.direction
+    end
   end
   report.returned = {}
   if q.recipe ~= nil then
     if recipe_name(e) == q.recipe then
-      report.unchanged = true
+      if q.rotate == nil and (q.direction == nil or dir_unchanged) then
+        report.unchanged = true
+      end
     else
       local back = e.set_recipe(q.recipe) or {}  -- audit: 9
       local stacks = {}
@@ -182,6 +224,8 @@ local function apply(ctx, e)
         report.detail = "your inventory filled up: the rest was dropped at your feet"
       end
     end
+  elseif dir_unchanged then
+    report.unchanged = true
   end
   report.entity = brief(e)
   return {status = "finished"}
@@ -191,12 +235,15 @@ function configure.start(ctx, args)
   local e, err = parse(ctx, args)
   if e == nil then return err end
   local slot = ctx.slot
-  slot.req = {recipe = args.recipe, rotate = args.rotate, unit_number = e.unit_number}
+  slot.req = {recipe = args.recipe, rotate = args.rotate, direction = args.direction,
+              unit_number = e.unit_number}
   slot.report = {}
   slot.entity = e
   local refused = check(ctx, e)
   if refused then return refused end
-  if args.rotate ~= nil and by_player(ctx) ~= nil then
+  local needs_turn = args.rotate ~= nil or
+                     (args.direction ~= nil and e.direction ~= defines.direction[args.direction])
+  if needs_turn and by_player(ctx) ~= nil then
     slot.pending = true
     return nil
   end

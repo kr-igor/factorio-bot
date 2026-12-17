@@ -435,3 +435,65 @@ def test_pipe_line_end_beside_a_machine_is_plain_and_blocked_exit_shifts(rt):
     assert all(not (k == "underground" and (a == 12.5 or b == 12.5)) for k, a, b, _ in segs)
     built = {(p["position"]["x"]) for p in s["report"]["placed"]}
     assert 12.5 not in built
+
+
+# ------------------------------------------------------------------ points / end_direction
+
+def test_points_L_path_turns_corner_without_duplicate(rt):
+    give(rt, "transport-belt", 10)
+    out = line(rt, **{"item": "transport-belt",
+                      "points": [{"x": 2, "y": 3}, {"x": 5, "y": 3}, {"x": 5, "y": 6}]})
+    assert out["ok"] is True, out
+    rt.run_ticks(20)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    placed = s["report"]["placed"]
+    assert s["report"]["total"] == 7 and len(placed) == 7
+    assert [(p["position"]["x"], p["position"]["y"], p["direction"]) for p in placed] == [
+        (2.5, 3.5, "east"), (3.5, 3.5, "east"), (4.5, 3.5, "east"),
+        (5.5, 3.5, "south"), (5.5, 4.5, "south"), (5.5, 5.5, "south"), (5.5, 6.5, "south"),
+    ]
+    assert count(rt, "transport-belt") == 3
+
+
+def test_points_Z_path_walking_and_end_direction(rt):
+    give(rt, "transport-belt", 25)
+    out = line(rt, **{"item": "transport-belt",
+                      "points": [{"x": 0, "y": 0}, {"x": 8, "y": 0}, {"x": 8, "y": 6},
+                                 {"x": 14, "y": 6}],
+                      "end_direction": "north"})
+    assert out["ok"] is True, out
+    drive(rt)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    placed = {(p["position"]["x"], p["position"]["y"]): p["direction"]
+              for p in s["report"]["placed"]}
+    assert len(placed) == 21
+    assert placed[(7.5, 0.5)] == "east"
+    assert placed[(8.5, 0.5)] == "south"
+    assert placed[(8.5, 6.5)] == "east"
+    assert placed[(13.5, 6.5)] == "east"
+    assert placed[(14.5, 6.5)] == "north"
+
+
+def test_straight_line_end_direction_turns_last_tile(rt):
+    give(rt, "transport-belt", 4)
+    line(rt, **{"item": "transport-belt", "from": {"x": 2, "y": 3}, "to": {"x": 5, "y": 3},
+                "end_direction": "south"})
+    rt.run_ticks(10)
+    s = rt.status("L")
+    assert s["status"] == "finished", s
+    assert [p["direction"] for p in s["report"]["placed"]] == ["east", "east", "east", "south"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"item": "pipe", "points": [{"x": 0, "y": 0}, {"x": 2, "y": 0}, {"x": 2, "y": 2}]},
+    {"item": "transport-belt", "points": [{"x": 0, "y": 0}, {"x": 2, "y": 0}, {"x": 2, "y": 2}],
+     "direction": "east"},
+    {"item": "transport-belt", "points": [{"x": 0, "y": 0}, {"x": 2, "y": 0}, {"x": 1, "y": 0}]},
+    {"item": "stone-wall", "from": {"x": 0, "y": 0}, "to": {"x": 2, "y": 0},
+     "end_direction": "north"},
+])
+def test_points_and_end_direction_bad_args(rt, bad):
+    r = line(rt, **bad)
+    assert r["ok"] is False and r["error"] == "bad_args", r

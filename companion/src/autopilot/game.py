@@ -216,7 +216,7 @@ class GameClient:
         """Start a command; returns its command id (GameError if the mod refuses it)."""
         command_id = uuid.uuid4().hex[:12]
         msg: dict[str, Any] = {"command_id": command_id, "kind": kind, "args": args}
-        if self.display_why:
+        if self.display_why and self.display_why.strip().lower() != kind.lower():
             msg["why"] = self.display_why[:MAX_DISPLAY_WHY]
         await self._call(protocol.ACT, msg)
         self.current_command_id = command_id

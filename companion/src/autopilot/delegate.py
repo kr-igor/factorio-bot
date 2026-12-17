@@ -120,10 +120,10 @@ BUILD_TOOLS = ("place", "place_line", "build_plan", "place_ghost")
 FREE_TOOLS = ("area_notes",)  # not counted against the budget, allowed past it
 LOW_CALLS = 3  # budget_low's notice on the last calls
 # The player kinds whose sessions can be resumed (codexplayer: `codex exec resume`;
-# geminiplayer: `gemini --resume <id>`). A local player keeps no session. Codex and Gemini put
-# usage 0 on their turns, so their context at the end is unknown and the context check sends
-# them fresh until they report one.
-WARM_PLAYERS = ("claude", "codex", "gemini")
+# agyplayer: `agy --resume <id>`). A local player keeps no session. Codex puts usage 0 on its
+# turns, so its context at the end is unknown and the context check sends it fresh until it reports
+# one.
+WARM_PLAYERS = ("claude", "codex", "agy")
 NORMAL_HALTS = (None, "budget")  # a session that ended this way (and was not killed) is kept
 
 

@@ -82,6 +82,7 @@ end
 function panel.command_started(kind, why)
   local d = data()
   local w = type(why) == "string" and trim(why) or ""
+  if w:lower() == kind:lower() then w = "" end
   d.now = {kind = kind, why = w ~= "" and panel.shorten(w, panel.WHY_MAX) or nil}
   d.thinking_s = nil
 end
@@ -98,11 +99,11 @@ end
 
 ------------------------------------------------------------------------------ model
 
-panel.PLAYER_NAMES = {claude = "Claude", ["local"] = "local", codex = "Codex", gemini = "Gemini"}
+panel.PLAYER_NAMES = {claude = "Claude", ["local"] = "local", codex = "Codex", agy = "Antigravity", gemini = "Gemini"}
 panel.MODEL_MAX = 80
 
 -- The model the run's player uses (display only; the companion sends it with ap_start / ap_model):
--- `model` a string or nil, `player` "claude" | "local" | "codex" | "gemini" or nil. nil/"" model: none.
+-- `model` a string or nil, `player` "claude" | "local" | "codex" | "agy" | "gemini" or nil. nil/"" model: none.
 function panel.set_model(model, player)
   local d = data()
   if type(model) ~= "string" or trim(model) == "" then
@@ -229,7 +230,7 @@ end
 -- executor_effort, pause_while_thinking}, notice}.
 -- Display and a request field only: the choice is stored with Take over and read by the companion.
 panel.EFFORTS = {"low", "medium", "high", "default"}
-panel.MAX_OPTIONS = 12
+panel.MAX_OPTIONS = 20
 -- The executor row: the model that carries out what the chosen model delegates ("same": none).
 panel.SAME_LABEL = "Same as planner"
 panel.EXECUTOR_EFFORTS = {"same", "low", "medium", "high"}
@@ -246,7 +247,7 @@ function panel.set_choices(options, current, notice)
     if type(o) ~= "table" or type(o.id) ~= "string" or trim(o.id) == "" or #o.id > panel.MODEL_MAX
        or type(o.label) ~= "string" or trim(o.label) == "" or seen[o.id]
        or (o.player ~= nil and panel.PLAYER_NAMES[o.player] == nil) then
-      return nil, "each option needs a distinct id and a label (and player claude, local, codex or gemini)"
+      return nil, "each option needs a distinct id and a label (and player claude, local, codex, agy or gemini)"
     end
     seen[o.id] = true
     list[#list + 1] = {id = o.id, label = panel.shorten(trim(o.label), panel.MODEL_MAX),

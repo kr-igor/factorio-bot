@@ -153,6 +153,21 @@ async def test_models_are_sent_until_the_game_has_them(daemon, fake_game, dsetti
     assert len(fake_game.models_calls) == n  # the game has them: not sent again
 
 
+async def test_new_companion_refreshes_models_once_even_when_game_had_them(
+        fake_game, dsettings):
+    fake_game.models = {"options": [{"id": "old", "label": "Old", "player": "claude"}],
+                        "current": {"id": "old"}}
+    d = Daemon(dsettings)
+    try:
+        await d.step()
+        assert len(fake_game.models_calls) == 1
+        assert fake_game.models["options"][0]["id"] == "claude-sonnet-5-5"
+        await d.step()
+        assert len(fake_game.models_calls) == 1
+    finally:
+        await d.shutdown()
+
+
 def test_default_choices_follow_the_machine(monkeypatch):
     monkeypatch.setattr("autopilot.config.shutil.which", lambda b: None)
     ids = [c["id"] for c in default_choices({})]

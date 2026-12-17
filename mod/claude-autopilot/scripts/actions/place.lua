@@ -409,6 +409,13 @@ local function build(ctx, player_ok)
     return blocked(slot, "cannot_place", name .. " was built as an " ..
                    tostring(report.entity.type) .. ", not the " .. ug_type .. " asked for")
   end
+  if entity.type == "underground-belt" and ug_type == nil then
+    local got = tostring(report.entity.type)
+    local other_end = got == "input" and "output" or "input"
+    report.note = string.format("type was omitted so the cursor chose %s; pass type=\"%s\" "
+                                .. "(or type=\"%s\") on underground-belt placements to control "
+                                .. "the end", got, got, other_end)
+  end
   if old_brief then report.replaced = old_brief end
   if entity.type == "inserter" then inserter_ends(entity, report) end
   return {status = "finished"}

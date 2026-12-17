@@ -71,6 +71,11 @@ def test_now_shows_the_command_and_its_why_then_last_and_thinking(rt):
     assert rt.status("w1")["status"] == "finished"
     assert lines(rt)["now"] == "Last: wait: Let the furnaces smelt"
     assert lines(rt)["thinking"] == "Thinking"
+    # a why equal to kind (case-insensitive) is omitted instead of "Last: wait: Wait"
+    wait_cmd(rt, "w2", "Wait")
+    assert lines(rt)["now"] == "Now: wait"
+    rt.run_ticks(20)
+    assert lines(rt)["now"] == "Last: wait"
 
 
 def test_thinking_seconds_come_from_the_companion_and_reset_with_commands(rt):

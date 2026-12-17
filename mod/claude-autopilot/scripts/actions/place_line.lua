@@ -198,7 +198,9 @@ function place_line.plan_pipes(n, free, span, start_plain, end_plain, cut)
   return kinds, segs
 end
 
--- args -> the plan {item, name, type, direction, positions, spacing, axis}; or nil, why.
+local MAX_POINTS = 20
+
+-- args -> the plan {item, name, type, direction, positions, spacing, axis, segs, from}; or nil, why.
 local function parse(args)
   local item = args.item
   if type(item) ~= "string" or item == "" then
@@ -213,9 +215,33 @@ local function parse(args)
   end
   local name, etype = result.name, result.type
   local eproto = lookup("entity", name) or result
-  local from, to = point(args.from), point(args.to)
-  if from == nil or to == nil then
-    return nil, "from and to must be positions {x, y} (numbers)"
+  local north = defines.direction.north
+  local pts = {}
+  if args.points ~= nil then
+    if args.from ~= nil or args.to ~= nil then
+      return nil, "give points OR from and to, not both"
+    end
+    if type(args.points) ~= "table" or #args.points < 2 or #args.points > MAX_POINTS then
+      return nil, string.format("points must be a list of 2 to %d positions {x, y}", MAX_POINTS)
+    end
+    for i = 1, #args.points do
+      local raw = point(args.points[i])
+      if raw == nil then
+        return nil, string.format("points[%d] must be a position {x, y} (numbers)", i)
+      end
+      local s = honesty.snap(name, raw, north)
+      if s == nil then return nil, "unknown entity " .. name end
+      pts[i] = s
+    end
+  else
+    local from, to = point(args.from), point(args.to)
+    if from == nil or to == nil then
+      return nil, "from and to must be positions {x, y} (numbers)"
+    end
+    local a = honesty.snap(name, from, north)
+    local b = honesty.snap(name, to, north)
+    if a == nil or b == nil then return nil, "unknown entity " .. name end
+    pts = {a, b}
   end
   if args.direction ~= nil then
     if not is_direction(args.direction) then
@@ -224,6 +250,19 @@ local function parse(args)
     if etype ~= "transport-belt" then
       return nil, "direction is for belts only (" .. item .. " has none)"
     end
+    if #pts > 2 then
+      return nil, "direction is only for a straight line (from/to or 2 points); multi-segment "
+             .. "paths follow each leg, use end_direction for the last tile"
+    end
+  end
+  if args.end_direction ~= nil then
+    if not is_direction(args.end_direction) then
+      return nil, "end_direction must be north, east, south or west, got "
+             .. tostring(args.end_direction)
+    end
+    if etype ~= "transport-belt" then
+      return nil, "end_direction is for belts only (" .. item .. " has none)"
+    end
   end
   if args.underground ~= nil then
     if type(args.underground) ~= "boolean" then
@@ -231,18 +270,9 @@ local function parse(args)
     end
     if etype ~= "pipe" then return nil, "underground is for pipes only" end
   end
-  local north = defines.direction.north
-  local a = honesty.snap(name, from, north)
-  local b = honesty.snap(name, to, north)
-  if a == nil or b == nil then return nil, "unknown entity " .. name end
-  if a.x ~= b.x and a.y ~= b.y then
-    return nil, string.format("the line must be straight: from (%s, %s) and to (%s, %s) share "
-                              .. "neither x nor y after snapping to the grid (an L is two lines)",
-                              a.x, a.y, b.x, b.y)
+  if etype == "pipe" and #pts > 2 then
+    return nil, "pipes need one straight line per run so they go underground; give from/to per leg"
   end
-  local dx = (b.x > a.x and 1) or (b.x < a.x and -1) or 0
-  local dy = (b.y > a.y and 1) or (b.y < a.y and -1) or 0
-  local length = math.abs(b.x - a.x) + math.abs(b.y - a.y)
   local size = math.max(eproto.tile_width or 1, eproto.tile_height or 1)
   local step, spacing = size, nil
   if etype == "electric-pole" then
@@ -251,31 +281,77 @@ local function parse(args)
     spacing = math.max(size, math.floor(wire))
     step = spacing
   end
-  if length / step + 2 > MAX_POSITIONS then
-    return nil, string.format("the line is too long (%s tiles): at most %d %s per command",
-                              length, MAX_POSITIONS, item)
+  local positions, segs = {}, {}
+  local seen = step == 1 and #pts > 2 and {} or nil
+  local last_seg_dir = "north"
+  local total_segs = #pts - 1
+  for s = 1, total_segs do
+    local a, b = pts[s], pts[s + 1]
+    if a.x ~= b.x and a.y ~= b.y then
+      if total_segs == 1 then
+        return nil, string.format("the line must be straight: from (%s, %s) and to (%s, %s) "
+                                  .. "share neither x nor y after snapping to the grid",
+                                  a.x, a.y, b.x, b.y)
+      end
+      return nil, string.format("points[%d] (%s, %s) -> points[%d] (%s, %s) must be straight "
+                                .. "(share x or y)", s, a.x, a.y, s + 1, b.x, b.y)
+    end
+    local dx = (b.x > a.x and 1) or (b.x < a.x and -1) or 0
+    local dy = (b.y > a.y and 1) or (b.y < a.y and -1) or 0
+    local length = math.abs(b.x - a.x) + math.abs(b.y - a.y)
+    if total_segs > 1 and length == 0 then
+      return nil, string.format("points[%d] -> points[%d] has zero length", s, s + 1)
+    end
+    if #positions + length / step + 2 > MAX_POSITIONS then
+      return nil, string.format("the line is too long (%s tiles): at most %d %s per command",
+                                #positions + length, MAX_POSITIONS, item)
+    end
+    local seg_dir = (dx > 0 and "east") or (dx < 0 and "west") or (dy > 0 and "south") or
+                    (dy < 0 and "north") or "north"
+    last_seg_dir = seg_dir
+    segs[s] = {from = a, axis = {x = dx, y = dy}, last = length}
+    local pdir = etype == "transport-belt" and (args.direction or seg_dir) or nil
+    local function push_pos(px, py)
+      if seen then
+        local key = px .. "," .. py
+        if seen[key] then
+          return string.format("points crosses itself at (%s, %s)", px, py)
+        end
+        seen[key] = true
+      end
+      positions[#positions + 1] = {x = px, y = py, direction = pdir, seg = s}
+      return nil
+    end
+    local k = 0
+    while k * step < length do
+      local err = push_pos(a.x + dx * k * step, a.y + dy * k * step)
+      if err then return nil, err end
+      k = k + 1
+    end
+    if s == total_segs then
+      local err = push_pos(b.x, b.y)
+      if err then return nil, err end
+    end
   end
-  local positions = {}
-  local k = 0
-  while k * step < length do
-    positions[#positions + 1] = {x = a.x + dx * k * step, y = a.y + dy * k * step}
-    k = k + 1
-  end
-  positions[#positions + 1] = {x = b.x, y = b.y}
   local direction = nil
   if etype == "transport-belt" then
-    direction = args.direction
-    if direction == nil then
-      direction = (dx > 0 and "east") or (dx < 0 and "west") or (dy > 0 and "south") or
-                  (dy < 0 and "north") or "north"
+    if total_segs == 1 then
+      direction = args.direction or last_seg_dir
+      if #positions == 1 and args.direction == nil and args.end_direction ~= nil then
+        direction = args.end_direction
+      end
+    end
+    if args.end_direction ~= nil then
+      positions[#positions]["direction"] = args.end_direction
     end
   end
   local ug = nil
-  if etype == "pipe" and args.underground ~= false and (dx ~= 0 or dy ~= 0) then
+  if etype == "pipe" and args.underground ~= false and
+     (segs[1].axis.x ~= 0 or segs[1].axis.y ~= 0) then
     ug = underground_of(name)
   end
   return {item = item, name = name, type = etype, direction = direction, positions = positions,
-          spacing = spacing, from = a, axis = {x = dx, y = dy}, size = size, ug = ug}
+          spacing = spacing, from = pts[1], axis = segs[1].axis, segs = segs, size = size, ug = ug}
 end
 
 local function sub(ctx, slot)
@@ -463,11 +539,13 @@ local step -- forward
 -- character's side, 4 level on the other. Returns nil (walking) or a result.
 local function start_walk(ctx, i, cand)
   local slot, c = ctx.slot, ctx.character
-  local last = along(slot, slot.positions[#slot.positions])
+  local seg = (slot.segs and slot.segs[slot.positions[i].seg or 1]) or {
+    from = slot.from, axis = slot.axis, last = along(slot, slot.positions[#slot.positions]),
+  }
   local ahead = cand <= 2 and AHEAD or 0
-  local t = math.min(along(slot, slot.positions[i]) + ahead, last)
-  local base = line_point(slot, t)
-  local perp = perpendicular(slot)
+  local t = math.min(along(seg, slot.positions[i]) + ahead, seg.last)
+  local base = line_point(seg, t)
+  local perp = perpendicular(seg)
   local side = slot.side
   if side == nil then
     local off = (c.position.x - base.x) * perp.x + (c.position.y - base.y) * perp.y

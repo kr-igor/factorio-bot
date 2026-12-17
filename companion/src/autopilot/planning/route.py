@@ -322,33 +322,66 @@ def route(gd: GameData, kind: str, start: dict, goal: dict, world: dict | None =
                          f"{box[2] - box[0]} x {box[3] - box[1]} tiles; at most {MAX_SIDE} "
                          "per side: route it in parts")
     ground = _Ground(gd, kind, surface, under, world, avoid, ore, box, {s, t_goal}, s)
+    continued_from = None
+    start_in = None
+    if kind == "belt" and s != t_goal:
+        belts_at_s = [q for q in ground.occ.get(s, ()) if v._type(gd, q) in g.BELT_TYPES]
+        if belts_at_s:
+            existing = belts_at_s[0]
+            if v._type(gd, existing) == "underground-belt" and existing.get("ug") == "input":
+                return {"error": "bad_end",
+                        "detail": f"the start tile ({s[0] + 0.5}, {s[1] + 0.5}) holds an "
+                                  "underground-belt input (going underground); start from its "
+                                  "output end instead."}
+            edir = existing["direction"]
+            if sd is not None and sd != edir:
+                return {"error": "bad_end",
+                        "detail": f"the start tile ({s[0] + 0.5}, {s[1] + 0.5}) already holds a "
+                                  f"{existing['name']} facing {edir}, not {sd}. Omit direction or "
+                                  f"pass direction=\"{edir}\" to continue from it, or configure "
+                                  f"it to turn."}
+            continued_from = g.tile_centre(s)
+            s = _add(s, edir)
+            sd = sd or edir
+            start_in = edir
+            ground.box = (min(box[0], s[0]), min(box[1], s[1]),
+                          max(box[2], s[0] + 1), max(box[3], s[1] + 1))
+            ground.ends = {s, t_goal}
+            ground.start = s
+            ground._cache.clear()
     for t, what in ((s, "start"), (t_goal, "goal")):
         plain = kind == "pipe"
         why = ground.surface_why(t, surface, plain)
         if why is not None and (kind == "belt" or ground.surface_why(t, under) is not None):
             detail = f"the {what} tile ({t[0] + 0.5}, {t[1] + 0.5}) can't hold the route: {why}."
+            if what == "start" and continued_from is not None:
+                detail = (f"the tile ({t[0] + 0.5}, {t[1] + 0.5}) ahead of the existing belt at "
+                          f"({continued_from['x']}, {continued_from['y']}) can't hold the route: "
+                          f"{why}.")
             if kind == "belt" and what == "goal" and why in gd.entities and \
                     gd.entities[why].type in g.BELT_TYPES:
                 detail += (" To feed that belt, give goal {join: {x, y} of it, lane: left | "
                            "right}: the route then ends beside it, side-loading that lane.")
             return {"error": "bad_end", "detail": detail}
-    found = _search(gd, kind, ground, s, sd, t_goal, gdir, surface, under, reach)
+    found = _search(gd, kind, ground, s, sd, t_goal, gdir, surface, under, reach, start_in)
     if isinstance(found, dict):
         return found
     out = _result(gd, kind, ground, found, world, avoid, s, t_goal)
+    if continued_from is not None:
+        out["continued_from"] = continued_from
     if joins is not None:
         out["joins"] = joins
     return out
 
 
-def _search(gd, kind, ground: _Ground, s, sd, goal, gdir, surface, under, reach):
+def _search(gd, kind, ground: _Ground, s, sd, goal, gdir, surface, under, reach, start_in=None):
     belt = kind == "belt"
     per_tile = BELT_COST if belt else 2 * PIPE_UNDERGROUND / (reach + 1)
     counter = itertools.count()
     # state: (tile, arrival heading or None at the start); value: best cost
     best: dict[tuple, float] = {}
     came: dict[tuple, tuple] = {}  # state -> (previous state, pieces placed on the move)
-    start_state = (s, None)
+    start_state = (s, start_in)
     best[start_state] = 0.0
     heap = [(_dist(s, goal) * per_tile, 0.0, next(counter), start_state)]
     done = ("done", None)

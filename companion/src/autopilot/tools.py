@@ -624,11 +624,8 @@ def _circuit_condition(v: Any, where: str) -> dict:
     return out
 
 
-def _position(args: dict, key: str) -> dict[str, float]:
-    """A required {x, y} object of finite numbers (place_line's from / to)."""
-    p = args.get(key)
-    if p is None:
-        raise ArgError("bad_args", f"{key} is required: a position {{\"x\": ..., \"y\": ...}}")
+def _point(p: Any, key: str) -> dict[str, float]:
+    """A {x, y} object of finite numbers."""
     if not isinstance(p, dict) or set(p) != {"x", "y"}:
         raise ArgError("bad_args", f"{key} must be an object with exactly x and y, got {p!r}")
     for k in ("x", "y"):
@@ -638,25 +635,59 @@ def _position(args: dict, key: str) -> dict[str, float]:
     return {"x": p["x"], "y": p["y"]}
 
 
-def _line_args(args: dict) -> dict[str, Any]:
-    """A straight line's {item, from, to, direction?, underground?} (place_line, build_plan)."""
+def _position(args: dict, key: str) -> dict[str, float]:
+    """A required {x, y} object of finite numbers (place_line's from / to)."""
+    p = args.get(key)
+    if p is None:
+        raise ArgError("bad_args", f"{key} is required: a position {{\"x\": ..., \"y\": ...}}")
+    return _point(p, key)
+
+
+def _line_args(args: dict, allow_polyline: bool = False) -> dict[str, Any]:
+    """A straight line or polyline's {item, from/to | points, direction?, end_direction?,
+    underground?}."""
     item = args.get("item")
     if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
         raise ArgError("bad_args", f"item must be an item name like \"transport-belt\" "
                        f"(lowercase, dashes), got {item!r}")
-    start, end = _position(args, "from"), _position(args, "to")
-    # (the mod snaps to the grid and decides; points a tile or more apart on both axes are
-    # diagonal whatever the entity's size)
-    if abs(start["x"] - end["x"]) >= 1 and abs(start["y"] - end["y"]) >= 1:
-        raise ArgError("bad_args", "the line must be straight: from and to must share x or "
-                       "y (an L-shaped line is two lines)")
-    game_args: dict[str, Any] = {"item": item, "from": start, "to": end}
+    game_args: dict[str, Any] = {"item": item}
+    pts_arg = args.get("points") if allow_polyline else None
+    if allow_polyline and _given(args, "points"):
+        if _given(args, "from") or _given(args, "to"):
+            raise ArgError("bad_args", "give points OR from and to, not both")
+        if not isinstance(pts_arg, list) or len(pts_arg) < 2 or len(pts_arg) > 20:
+            raise ArgError("bad_args", "points must be a list of 2 to 20 {x, y} waypoints")
+        pts = [_point(p, f"points[{i}]") for i, p in enumerate(pts_arg, 1)]
+        for i, (a, b) in enumerate(zip(pts, pts[1:]), 1):
+            # (the mod snaps to the grid and decides; points a tile or more apart on both axes
+            # are diagonal whatever the entity's size)
+            if abs(a["x"] - b["x"]) >= 1 and abs(a["y"] - b["y"]) >= 1:
+                raise ArgError("bad_args", f"points[{i}] -> points[{i + 1}] must be straight: "
+                               "consecutive points must share x or y")
+        if len(pts) > 2 and _given(args, "direction"):
+            raise ArgError("bad_args", "direction is only for a straight line (from/to or 2 "
+                           "points); multi-point paths follow each leg, use end_direction for the "
+                           "last tile")
+        game_args["points"] = pts
+    else:
+        start, end = _position(args, "from"), _position(args, "to")
+        if abs(start["x"] - end["x"]) >= 1 and abs(start["y"] - end["y"]) >= 1:
+            raise ArgError("bad_args", "the line must be straight: from and to must share x or "
+                           "y")
+        game_args["from"] = start
+        game_args["to"] = end
     if _given(args, "direction"):
         direction = args["direction"]
         if direction not in DIRECTIONS:
             raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
                            f"got {direction!r}")
         game_args["direction"] = direction
+    if allow_polyline and _given(args, "end_direction"):
+        end_dir = args["end_direction"]
+        if end_dir not in DIRECTIONS:
+            raise ArgError("bad_args", f"end_direction must be one of {', '.join(DIRECTIONS)}, "
+                           f"got {end_dir!r}")
+        game_args["end_direction"] = end_dir
     if _given(args, "underground"):
         if not isinstance(args["underground"], bool):
             raise ArgError("bad_args", f"underground must be true or false, got "
@@ -1197,7 +1228,7 @@ class FactorioServer(MCPServer):
                                f"{name} takes: {allowed}")
             if name in ACTION_TOOLS:
                 _check_why(args)
-                self.game.display_why = why.strip()
+                self.game.display_why = None if why_default else why.strip()
                 self.thinking_since, self._thinking_sent = None, None
             defaulted = None
             call_args = args
@@ -1768,7 +1799,7 @@ class FactorioServer(MCPServer):
             protocol.PLACE, game_args, **self._wait_kwargs()))
 
     async def _place_line(self, args: dict) -> dict:
-        game_args = _line_args(args)
+        game_args = _line_args(args, allow_polyline=True)
         result = self._action_result(await self.game.run_command(
             protocol.PLACE_LINE, game_args, **self._wait_kwargs()))
         report = result.get("report")
@@ -2584,9 +2615,17 @@ class FactorioServer(MCPServer):
             if rotate not in ROTATIONS:
                 raise ArgError("bad_args", f"rotate must be cw or ccw, got {rotate!r}")
             game_args["rotate"] = rotate
+        if _given(args, "direction"):
+            direction = args["direction"]
+            if direction not in DIRECTIONS:
+                raise ArgError("bad_args", f"direction must be one of {', '.join(DIRECTIONS)}, "
+                               f"got {direction!r}")
+            game_args["direction"] = direction
+        if _given(args, "rotate") and _given(args, "direction"):
+            raise ArgError("bad_args", "give rotate OR direction, not both")
         if len(game_args) == 1:
             raise ArgError("bad_args", "give recipe (for an assembling machine) and / or rotate "
-                           "(cw or ccw)")
+                           "(cw or ccw) or direction (north, east, south, west)")
         return self._action_result(await self.game.run_command(
             protocol.CONFIGURE, game_args, **self._wait_kwargs()))
 
@@ -3966,7 +4005,7 @@ class FactorioServer(MCPServer):
                                f"{tool} takes: {', '.join(sorted(self._allowed[tool])) or 'none'}")
             if tool in ACTION_TOOLS:
                 _check_why(sargs)
-                self.game.display_why = why.strip()
+                self.game.display_why = None if why_default else why.strip()
             batch["command_id"] = None
             result = await self._call_reaching(tool, sargs)
             if result.get("status") == protocol.S_YIELDED:
@@ -6302,19 +6341,13 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         y: Annotated[float, Field(description="See x.")],
         why: Why,
         direction: Annotated[str | None, Field(
-            description="north (default), east, south or west: where it faces (a drill drops "
-                        "its ore on that side; a belt moves items that way; an inserter picks "
-                        "up on that side and drops on the opposite one). data gives each "
-                        "direction's drop_offset / pickup_offset. Rails, rail signals and "
-                        "locomotives / wagons take any of the 16 names (northeast, "
-                        "eastnortheast, ...).")] = None,
+            description="north (default), east, south, west (drills drop on that side, belts move "
+                        "that way, inserters pick up there); 16-way names for rails/signals/"
+                        "trains.")] = None,
         entity: Annotated[str | None, Field(
-            description="Only for an item that places more than one entity (the item rail "
-                        "places straight-rail, curved-rail-a, curved-rail-b and "
-                        "half-diagonal-rail).")] = None,
+            description="Only when an item places >1 entity (e.g. rail).")] = None,
         type: Annotated[str | None, Field(
-            description="Underground belts only: input or output end (direction: the way "
-                        "items travel).")] = None,
+            description="Underground belts: always give input or output.")] = None,
         through_enemies: Annotated[bool | None, Field(
             description="true: build in a known worm's reach.")] = None,
     ) -> str:
@@ -6340,34 +6373,28 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                                                      if v is not None}))
 
     async def place_line(
-        item: Annotated[str, Field(description="transport-belt (or fast- / express-), pipe, "
-                                               "stone-wall, small-electric-pole or "
-                                               "medium-electric-pole.")],
-        from_: Annotated[dict[str, float], Field(
-            alias="from", description="First tile: {\"x\": ..., \"y\": ...}.")],
-        to: Annotated[dict[str, float], Field(
-            description="Last tile: {\"x\": ..., \"y\": ...}, same x or same y as from.")],
+        item: Annotated[str, Field(description="belt, pipe, stone-wall or electric-pole.")],
         why: Why,
+        from_: Annotated[dict[str, float] | None, Field(
+            alias="from", description="Start {x, y} (with to).")] = None,
+        to: Annotated[dict[str, float] | None, Field(
+            description="End {x, y} (same x or y as from).")] = None,
+        points: Annotated[list[dict[str, float]] | None, Field(
+            description="[{x, y}, ...] (2..20, straight legs) for L/Z belts/walls/poles.")] = None,
         direction: Annotated[str | None, Field(
-            description="Belts only: north, east, south or west; default along the line, from "
-                        "`from` towards `to`.")] = None,
+            description="Belts (straight): north/east/south/west.")] = None,
+        end_direction: Annotated[str | None, Field(
+            description="Belts: last tile's direction.")] = None,
         underground: Annotated[bool | None, Field(
-            description="Pipes only. Default true (pipe-to-ground pairs); false: plain pipe on "
-                        "every tile.")] = None,
+            description="Pipes: true (default, pairs) or false.")] = None,
     ) -> str:
-        """Build a straight line from `from` to `to`, one tile per tick, each with place's
-        checks. Your character WALKS beside the line (walking speed, game time passes) whenever
-        the next tile is out of build reach. Belts and walls on every tile; poles every
-        report.spacing tiles (7 small, 9 medium) with one at each end, each wired to the one
-        before. PIPES GO UNDERGROUND: pipe-to-ground pairs up to 10 tiles apart, 9 tiles between (under anything,
-        even water), plain pipe only where a pair can't go (report.segments says where and
-        why); that costs pipe-to-ground (2 per pair), not pipe. You must hold enough for the
-        whole line first (report.need / have), else blocked / no_item and nothing is built.
-        It stops at the first tile it can't build and never skips: blocked cannot_place or
-        out_of_reach (no path near it), with report.placed (built), report.remaining (positions
-        left) and report.failed (where and why): clear the way, then place_line the rest. An L
-        is two lines."""
-        args = {"item": item, "from": from_, "to": to, "why": why, "direction": direction,
+        """Build a straight line (from/to) or L/Z run (points), 1 tile/tick. WALKS beside it
+        when out of reach. Belts/walls per tile (corners turn; end_direction turns last tile);
+        poles every report.spacing (7/9), wired. PIPES GO UNDERGROUND (pairs up to 10 apart;
+        plain where needed, report.segments says why; straight from/to per pipe run). Needs all
+        items first (need/have). Stops on failure with placed, remaining, failed."""
+        args = {"item": item, "from": from_, "to": to, "points": points, "why": why,
+                "direction": direction, "end_direction": end_direction,
                 "underground": underground}
         return dumps(await server.dispatch("place_line", {k: v for k, v in args.items()
                                                           if v is not None}))
@@ -7023,18 +7050,19 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         unit_number: Annotated[int, Field(description="The building's unit_number.")],
         why: Why,
         recipe: Annotated[str | None, Field(
-            description="Assembling machines only: the recipe to make.")] = None,
+            description="Assembling machines: recipe name.")] = None,
         rotate: Annotated[str | None, Field(
-            description="cw (as R) or ccw (as shift+R): turn it one step.")] = None,
+            description="cw (R) or ccw (shift+R): turn one step (not with direction).")] = None,
+        direction: Annotated[str | None, Field(
+            description="north/east/south/west: face directly (not with rotate).")] = None,
     ) -> str:
-        """Set an assembling machine's recipe and / or turn a building: instant. Within reach:
-        10 tiles to its edge. Furnaces choose their recipe from what you put in: never set one.
-        Turn drills (they drop ore on the side they face), inserters (they pick up on the side
-        they face and drop on the opposite one), belts. A recipe change hands back products and
-        unused ingredients (report.returned). finished: report.entity {name, recipe, direction}.
-        blocked (nothing changed): out_of_reach, recipe_unavailable (not researched, or not this
-        machine's), inventory_full, cannot_rotate."""
-        args = {"unit_number": unit_number, "why": why, "recipe": recipe, "rotate": rotate}
+        """Set an assembling machine's recipe and/or turn a building (reach 10; instant).
+        Furnaces choose their own recipe: never set one. Turn drills, inserters or belts with
+        rotate or direction. Recipe changes return contents (report.returned). finished:
+        report.entity {name, recipe, direction}. blocked: out_of_reach, recipe_unavailable,
+        inventory_full, cannot_rotate."""
+        args = {"unit_number": unit_number, "why": why, "recipe": recipe, "rotate": rotate,
+                "direction": direction}
         return dumps(await server.dispatch("configure", {k: v for k, v in args.items()
                                                          if v is not None}))
 
@@ -8103,9 +8131,9 @@ defence: true rates each defended site (your turrets chained within 24 tiles) ag
     async def route(
         kind: Annotated[str, Field(description="belt or pipe.")],
         start: Annotated[dict[str, Any], Field(
-            description="{x, y, direction?}: the route's first tile, and the way items or "
-                        "fluid move on it (towards the route). A pipe start with a direction "
-                        "is fed from the tile behind it; without one it is a plain pipe.")],
+            description="{x, y, direction?}: first tile and travel direction. For a belt, may "
+                        "name an existing belt (continues from tile ahead). A directed pipe "
+                        "start feeds from behind; undirected is plain pipe.")],
         goal: Annotated[dict[str, Any], Field(
             description="{x, y, direction?}: the route's last tile and the way items or fluid "
                         "leave it; or, for a belt, {join: a belt's unit_number or {x, y}, lane: "

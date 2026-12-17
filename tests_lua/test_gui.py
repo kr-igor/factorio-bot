@@ -529,15 +529,15 @@ def test_dropdowns_hidden_until_the_companion_sends_models(lua_mod):
     assert lua_mod.invoke("ap_poll", "{}").get("models_set") is None
 
 
-def test_gemini_options_and_model_line(lua_mod):
+def test_agy_options_and_model_line(lua_mod):
     opts = dict(MODELS, options=MODELS["options"] + [
-        {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "player": "gemini"}])
+        {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)", "player": "agy"}])
     assert call(lua_mod, "ap_models", opts)["ok"] is True
-    assert items(row(lua_mod).autopilot_model_dd)[-1] == "Gemini 3.8 Flash"
+    assert items(row(lua_mod).autopilot_model_dd)[-1] == "Gemini 4 Hydrogen (High)"
     lua_mod.run.request(1, "x")
     rid = lua_mod.invoke("ap_poll", "{}")["run_id"]
-    call(lua_mod, "ap_start", {"run_id": rid, "model": "gemini-3.8-flash", "player": "gemini"})
-    assert body(lua_mod).autopilot_model.caption == "Model: gemini-3.8-flash (Gemini)"
+    call(lua_mod, "ap_start", {"run_id": rid, "model": "gemini-4-hydrogen-high", "player": "agy"})
+    assert body(lua_mod).autopilot_model.caption == "Model: gemini-4-hydrogen-high (Antigravity)"
 
 
 def test_dropdowns_show_the_companions_options_and_current(lua_mod):

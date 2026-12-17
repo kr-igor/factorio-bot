@@ -9,8 +9,8 @@ that the code doesn't make obvious.
 |---|---|
 | `mod/claude-autopilot/` | The Factorio mod (Lua 5.2). `control.lua` wires events and RCON commands (`ap_*`). `scripts/` holds the modules: `honesty.lua` (every reach, inventory and placement check), `runner.lua` and `scripts/actions/` (the character's actions), `gui.lua` / `panel.lua` (the window), and the rest. |
 | `mod/autopilot-devtools/` | A test-only mod: `dev_*` RCON commands for the in-game harness (set-up, measurements, judges). It is never installed in a player's game. |
-| `companion/src/autopilot/` | The Python companion. `daemon.py` (poll loop, run lifecycle), `launcher.py` (the isolated `claude -p` argv), `codexplayer.py` / `geminiplayer.py` / `localplayer.py` (other players behind the same argv and stream-json), `tools.py` (the MCP game tools), `planning/` (layout and rate maths, sandboxed `plan_script`), `prompts/` (system prompts), `config.py` (all settings). |
-| `companion/tests/` | Unit tests, with a fake game (`fake_game.py`) and fake player CLIs (`fake_claude.py`, `fake_gemini.py`, `fake_openai.py`). |
+| `companion/src/autopilot/` | The Python companion. `daemon.py` (poll loop, run lifecycle), `launcher.py` (the isolated `claude -p` argv), `codexplayer.py` / `agyplayer.py` / `localplayer.py` (other players behind the same argv and stream-json), `tools.py` (the MCP game tools), `planning/` (layout and rate maths, sandboxed `plan_script`), `prompts/` (system prompts), `config.py` (all settings). |
+| `companion/tests/` | Unit tests, with a fake game (`fake_game.py`) and fake player CLIs (`fake_claude.py`, `fake_agy.py`, `fake_openai.py`). |
 | `tests_lua/` | The mod's Lua run in Lua 5.2 through `lupa`, against a fake game (`conftest.py`). |
 | `companion/tests_ingame/` | Tests against a real Factorio server, driven by `ingame/harness.py`. |
 | `ingame/` | The harness, end-to-end scenarios (`e2e.py`, `scenarios.py`), perf bench, map seed notes. See `ingame/README.md`. |
