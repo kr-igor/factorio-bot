@@ -248,7 +248,7 @@ async def test_can_place_passes_positions_and_returns_the_verdicts(tools, fake_g
     ({"name": "wooden-chest", "positions": [[1, 2]] * 201}, "positions"),
     ({"name": "wooden-chest", "positions": [[1, "2"]]}, "positions[1]"),
     ({"name": "wooden-chest", "positions": [[1, 2, 3]]}, "positions[1]"),
-    ({"name": "wooden-chest", "positions": [{"x": 1, "y": 2}]}, "positions[1]"),
+    ({"name": "wooden-chest", "positions": [{"x": 1}]}, "positions[1]"),
     ({"name": "wooden-chest", "positions": [[1, 2]], "direction": "up"}, "direction"),
 ])
 async def test_can_place_bad_args_never_reach_the_game(tools, fake_game, args, says):

@@ -276,3 +276,31 @@ async def test_common_ergonomic_aliases_succeed(tools, fake_game):
     r_route = await tools.call("route", {"kind": "belt", "from": {"x": 0, "y": 0, "direction": "east"},
                                          "to": {"x": 5, "y": 0, "direction": "east"}})
     assert r_route["status"] == "ok" and r_route["check"]["ok"] is True
+
+
+async def test_live_run_five_ergonomics_fixes(tools, fake_game):
+    # 1. area: {left_top, right_bottom}
+    r_as = await tools.call("area_status", {
+        "area": {"left_top": {"x": -40, "y": -10}, "right_bottom": {"x": -10, "y": 20}}})
+    assert r_as["status"] == "ok"
+
+    # 2. can_place positions as [{x, y}, ...]
+    r_cp = await tools.call("can_place", {
+        "name": "big-electric-pole", "positions": [{"x": -97, "y": 22}, {"x": -94, "y": 22}]})
+    assert r_cp["status"] == "ok"
+
+    # 3. do step with top-level unit_number_of + upgrade inside do
+    fake_game.inventory["iron-plate"] = 5
+    r_do = await tools.call("do", {"why": "build and fill, then upgrade", "steps": [
+        step("place", item="wooden-chest", x=1.5, y=2.5),
+        step("insert", unit_number_of=1, item="iron-plate", count=2),
+        step("upgrade", x1=0, y1=0, x2=8, y2=8, **{"from": "inserter", "to": "fast-inserter"}),
+    ]})
+    assert r_do["status"] == "finished", r_do
+    assert [k for k, _ in fake_game.acts[-3:]] == ["place", "insert", "upgrade"]
+
+    # 4. supply item alias + notes_write notes alias
+    r_sup = await tools.call("supply", {"item": "iron-plate"})
+    assert r_sup["status"] == "ok"
+    r_notes = await tools.call("notes_write", {"notes": "# State\nall good"})
+    assert r_notes["status"] == "ok"

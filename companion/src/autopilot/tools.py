@@ -75,8 +75,8 @@ ACTION_TOOLS = ("do", "walk_to", "ride", "pave", "mine", "mine_area", "craft", "
                 "rocket_silo", "platform_create", "platform_schedule", "platform_requests",
                 "landing_pad_requests", "platform_build", "space_travel",
                 "place_ghost", "deconstruct_mark", "cancel_mark", "cancel_ghosts")
-DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "belt_clear", "place",
-              "place_line",
+DO_ACTIONS = ("walk_to", "mine", "mine_area", "pickup", "pickup_many", "belt_clear", "upgrade",
+              "place", "place_line",
               "build_plan", "craft", "craft_cancel", "insert", "take", "service", "equip",
               "unequip", "configure", "set_filters", "set_splitter", "set_requests",
               "set_research", "insert_modules", "remove_modules", "wire", "set_circuit",
@@ -409,6 +409,8 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "can_place": {"item": "name"},
     "craft": {"item": "recipe", "quantity": "count"},
     "stock": {"item": "items"},
+    "supply": {"item": "items"},
+    "notes_write": {"notes": "text"},
     "tool_help": {"tool": "name"},
     "take": {"from": "unit_number"},
     "goal": {"goal": "text"},
@@ -428,20 +430,38 @@ def _as_number(v: Any) -> float | None:
     return None
 
 
+def _xy_pair(v: Any) -> list[float] | None:
+    if isinstance(v, dict) and set(v) == {"x", "y"}:
+        xv, yv = _as_number(v["x"]), _as_number(v["y"])
+        if xv is not None and yv is not None:
+            return [xv, yv]
+    return None
+
+
 def _unpack_box(out: dict, own: set, aliased: dict) -> None:
-    """Unpack `area` / `box` `{x1, y1, x2, y2}` dicts into top-level corners when absent."""
+    """Unpack `area` / `box` (`{x1, y1, x2, y2}` or Factorio `{left_top, right_bottom}`) into
+    top-level corners when absent."""
     if any(out.get(k) is not None for k in SCAN_BOX):
         return
     for key in ("area", "box"):
         v = out.get(key)
-        if key not in own and isinstance(v, dict) and set(v) == set(SCAN_BOX):
-            vals = [_as_number(v[c]) for c in SCAN_BOX]
-            if all(n is not None for n in vals):
-                del out[key]
-                for c, n in zip(SCAN_BOX, vals):
-                    out[c] = n
-                aliased[key] = "x1, y1, x2, y2"
-                return
+        if key in own or not isinstance(v, dict):
+            continue
+        vals = None
+        if set(v) == set(SCAN_BOX):
+            cand = [_as_number(v[c]) for c in SCAN_BOX]
+            if all(n is not None for n in cand):
+                vals = cand
+        elif set(v) == {"left_top", "right_bottom"}:
+            lt, rb = _xy_pair(v["left_top"]), _xy_pair(v["right_bottom"])
+            if lt is not None and rb is not None:
+                vals = [lt[0], lt[1], rb[0], rb[1]]
+        if vals is not None:
+            del out[key]
+            for c, n in zip(SCAN_BOX, vals):
+                out[c] = n
+            aliased[key] = "x1, y1, x2, y2"
+            return
 
 
 def _unpack_center(out: dict, own: set, aliased: dict) -> None:
@@ -450,13 +470,12 @@ def _unpack_center(out: dict, own: set, aliased: dict) -> None:
         return
     for key in ("center", "centre"):
         v = out.get(key)
-        if key not in own and isinstance(v, dict) and set(v) == {"x", "y"}:
-            xv, yv = _as_number(v["x"]), _as_number(v["y"])
-            if xv is not None and yv is not None:
-                del out[key]
-                out["x"], out["y"] = xv, yv
-                aliased[key] = "x, y"
-                return
+        xy = _xy_pair(v) if key not in own else None
+        if xy is not None:
+            del out[key]
+            out["x"], out["y"] = xy
+            aliased[key] = "x, y"
+            return
 
 
 def _check_unknown(tool: str, args: dict, allowed: set) -> None:
@@ -506,7 +525,7 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
     for wrong, canon in ARG_ALIASES.get(tool, {}).items():
         if wrong in out and wrong not in own and absent(canon):
             v = out.pop(wrong)
-            if tool == "stock" and isinstance(v, str):
+            if tool in ("stock", "supply") and isinstance(v, str):
                 v = [v]
             out[canon] = v
             aliased[wrong] = canon
@@ -523,13 +542,22 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
             del out["seconds"]
             out["ticks"] = max(1, round(sec * 60))
             aliased["seconds"] = "ticks"
-    if tool == "can_place" and "x" in out and "y" in out and "x" not in own and \
-            absent("positions"):
-        xv, yv = _as_number(out["x"]), _as_number(out["y"])
-        if xv is not None and yv is not None:
-            del out["x"], out["y"]
-            out["positions"] = [[xv, yv]]
-            aliased["x, y"] = "positions"
+    if tool == "can_place":
+        if "x" in out and "y" in out and "x" not in own and absent("positions"):
+            xv, yv = _as_number(out["x"]), _as_number(out["y"])
+            if xv is not None and yv is not None:
+                del out["x"], out["y"]
+                out["positions"] = [[xv, yv]]
+                aliased["x, y"] = "positions"
+        pos = out.get("positions")
+        if isinstance(pos, dict) and _xy_pair(pos) is not None:
+            out["positions"] = [_xy_pair(pos)]
+            aliased["positions"] = "[[x, y]]"
+        elif isinstance(pos, list) and any(isinstance(p, dict) for p in pos):
+            conv = [_xy_pair(p) if isinstance(p, dict) else p for p in pos]
+            if all(p is not None for p in conv):
+                out["positions"] = conv
+                aliased["positions"] = "[[x, y]]"
     if tool in ("scan", "map", "area_status"):
         _unpack_box(out, own, aliased)
         _unpack_center(out, own, aliased)
@@ -3993,6 +4021,11 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"steps[{i}]: args must be an object")
             if "since" in sargs:
                 raise ArgError("bad_args", f"steps[{i}]: `since` is not available in a batch")
+            if "unit_number_of" in sargs and "unit_number" not in sargs:
+                sargs = {k: v for k, v in sargs.items() if k != "unit_number_of"}
+                sargs["unit_number"] = {"unit_number_of": st["args"]["unit_number_of"]
+                                        if isinstance(st.get("args"), dict) and "unit_number_of"
+                                        in st["args"] else st.get("unit_number_of")}
             for key, v in sargs.items():
                 if isinstance(v, dict) and "unit_number_of" in v:
                     k = v["unit_number_of"]
