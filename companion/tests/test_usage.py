@@ -206,7 +206,7 @@ async def test_ap_usage_cadence_and_timeline_entries(daemon, fake_game, fake_cla
     fake_claude.set(steps=[call(1000), {"sleep": 1.5}, call(1000)], result=DONE)
     run = await play(daemon, fake_game, dsettings)
     sent = fake_game.usage_calls
-    assert 3 <= len(sent) <= 12, len(sent)  # about every 0.2 s for 1.5 s, plus the final one
+    assert 3 <= len(sent) <= 20, len(sent)  # throttled (~every 0.2 s across startup + 1.5 s sleep + end)
     assert sent[-1]["run"]["in"] == 20
     assert len(kinds(run, "usage")) >= 2
     assert kinds(run, "usage")[-1]["run"]["in"] >= 10

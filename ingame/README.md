@@ -5,8 +5,7 @@ can drive over RCON to check mod work against the real game. The player's own ga
 and mods are never touched.
 
 **Server-only is the chosen mode (player's decision, 2026-12-08):** Steam blocks the test client
-(see the end of this file). The server runs `claude-autopilot` with `autopilot-devtools`; what
-needs a real player is on plumbing.md (docs/archive, git history).
+(see the end of this file). The server runs `claude-autopilot` with `autopilot-devtools`.
 
 ## Use
 
@@ -28,7 +27,7 @@ uv run python ../ingame/perf_bench.py run --label NAME [--reps 3] [--json out.js
 uv run python ../ingame/call_report.py <run_dir>    # includes time per tool by phase (perf)
 ```
 
-The perf benchmark and its numbers: 2026-12-09-perf-results.md (docs/archive, git history).
+See `perf_bench.py` and `companion/tests/test_perf_budget.py` for current perf budgets.
 
 Pacing in tests: a run started with a raw `ap_start {run_id}` (most in-game tests) pauses the game
 whenever no command runs, the mod's default when the option is left out, so tick counts stay exact.
@@ -133,7 +132,7 @@ one JSON line each:
 - `dev_try_place {name, x, y, direction?, item?, create?, consume?, require_checks?, opts?}` →
   placement measurement on the test character: every `build_check_type`, `character.can_place_entity`,
   reach distances, item count; then (optionally) `remove_item` + `create_entity` with the build
-  events seen (2026-12-08-placement-results.md (docs/archive, git history))
+  events seen
 - `dev_can_place {name, x, y, direction?, item?}` → claude-autopilot's `honesty.can_place` on the
   test character (`result`: ok / no_item / out_of_reach / cannot_place, `detail`, snapped `position`)
   next to the game's `character.can_place_entity` at the same spot; changes nothing
