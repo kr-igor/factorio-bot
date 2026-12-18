@@ -21,8 +21,10 @@
 -- skipped_at = [{unit_number, reason}] (at most 5), short_of?, machines (matching the
 -- filters), walked_tiles}.
 
+local ghosts = require("scripts.ghosts")
 local honesty = require("scripts.honesty")
 local geom = require("scripts.geom")
+local surfaces = require("scripts.surfaces")
 local walk = require("scripts.actions.walk")
 local settings = require("scripts.actions.settings")
 local module_slots = require("scripts.module_slots")
@@ -75,8 +77,18 @@ local function parse(args)
   if args.replace ~= nil and type(args.replace) ~= "boolean" then
     return nil, "replace must be true or false"
   end
+  if args.robots ~= nil and type(args.robots) ~= "boolean" then
+    return nil, "robots must be true or false"
+  end
+  local is_robots = args.robots == true
+  if args.surface ~= nil and not is_robots then
+    return nil, "surface goes with robots = true (module requests)"
+  end
+  if is_robots and args.replace == true then
+    return nil, "replace is not supported with robots = true (robots fill free module slots)"
+  end
   return {module = args.module, count = count, entity = args.entity, recipe = args.recipe,
-          replace = args.replace == true,
+          replace = args.replace == true, robots = is_robots, surface = args.surface,
           area = {left_top = {x = args.x1, y = args.y1}, right_bottom = {x = args.x2, y = args.y2}}}
 end
 
@@ -125,10 +137,16 @@ function module_area.start(ctx, args)
   if plan == nil then return {error = "bad_args", detail = why} end
   local slot, c = ctx.slot, ctx.character
   for k, v in pairs(plan) do slot[k] = v end
+  local surface = c.surface
+  if plan.surface ~= nil then
+    local s, serr = surfaces.lookup(c.force, plan.surface, c)
+    if s == nil then return {error = "bad_args", detail = serr} end
+    surface = s
+  end
   slot.list, slot.skipped, slot.skipped_at = {}, {}, {}
   slot.filled, slot.used, slot.already, slot.machines, slot.walked = 0, 0, 0, 0, 0
-  local found = c.surface.find_entities_filtered{area = plan.area, force = c.force,
-                                                 type = module_slots.TYPES, name = plan.entity}
+  local found = surface.find_entities_filtered{area = plan.area, force = c.force,
+                                               type = module_slots.TYPES, name = plan.entity}
   for _, e in pairs(found) do
     local mi = e.valid and module_slots.inventory(e) or nil
     if mi ~= nil and (plan.recipe == nil or recipe_name(e) == plan.recipe) then
@@ -145,6 +163,33 @@ function module_area.start(ctx, args)
         slot.list[#slot.list + 1] = t
       end
     end
+  end
+  if plan.robots then
+    local sight = honesty.sight(c.force, surface)
+    for _, t in ipairs(slot.list) do
+      if not sight.position(t.position) then
+        skip(slot, t, "uncharted")
+      else
+        local req = ghosts.request_modules(ctx, t.entity, {[plan.module] = t.want})
+        if req.reason then
+          skip(slot, t, req.reason)
+        else
+          local got = (req.modules or {})[plan.module] or 0
+          if got > 0 then
+            t.done = "filled"
+            slot.filled = slot.filled + 1
+            slot.used = slot.used + got
+          else
+            t.done = "already"
+            slot.already = slot.already + 1
+          end
+        end
+      end
+    end
+    local rep = module_area.report(ctx)
+    rep.robots = true
+    rep.ticks = 0
+    return {status = "finished", report = rep}
   end
   return nil -- from the next tick, while the game runs
 end

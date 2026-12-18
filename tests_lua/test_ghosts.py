@@ -273,3 +273,20 @@ def test_place_ghost_and_marks_refuse_a_surface_without_buildings(g):
         out = g.act("S", kind, {**args, "surface": "nowhere"})
         assert out["ok"] is False and out["error"] == "bad_args" and "no surface" in out["detail"], out
         assert ghosts(g) == []
+
+
+def test_build_plan_as_ghosts_on_remote_surface(g):
+    other = g.world.new_surface("aquilo", 2)
+    g.game.surfaces["aquilo"] = other
+    gun = g.add_entity(name="gun-turret", type="ammo-turret", x=5, y=5, unit_number=777)
+    gun.surface = other
+    s = act(g, "build_plan", {
+        "as_ghosts": True, "surface": "aquilo",
+        "entities": [{"name": "stone-furnace", "x": 90, "y": 40}]})
+    assert s["status"] == "finished" and s["report"]["ghost_count"] == 1, s
+    [e] = ghosts(g)
+    assert e.surface.name == "aquilo" and e.ghost_name == "stone-furnace"
+    bad = g.act("P2", "build_plan", {
+        "surface": "aquilo", "entities": [{"name": "stone-furnace", "x": 92, "y": 40}]})
+    assert bad["ok"] is False and bad["error"] == "bad_args"
+

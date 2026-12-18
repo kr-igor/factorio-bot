@@ -359,3 +359,54 @@ def test_the_entity_read_shows_settings(np):
     run(np, "set_filters", unit_number=90, items=["coal"])
     r = np.invoke("ap_entity", {"unit_number": 90})
     assert r["settings"]["filters"] == ["coal"]
+
+
+def test_insert_modules_robots_remote_and_area(np):
+    np.lua.execute("""
+    defines.inventory.crafter_modules = 4
+    defines.inventory.mining_drill_modules = 2
+    defines.inventory.lab_modules = 3
+    defines.inventory.beacon_modules = 1
+    defines.inventory.agricultural_tower_modules = 5
+    prototypes.entity["assembling-machine-2"] = {
+      name = "assembling-machine-2", type = "assembling-machine", module_inventory_size = 2
+    }
+    """)
+    s = np.world.new_surface("vulcanus", 3)
+    np.game.surfaces["vulcanus"] = s
+    np.lua.eval("""function(s)
+      local orig = s.create_entity
+      world.proxies = {}
+      s.create_entity = function(spec)
+        if spec.name == "item-request-proxy" then
+          world.proxies[#world.proxies + 1] = spec
+          spec.target.item_request_proxy = spec
+          return {valid = true}
+        end
+        return orig(spec)
+      end
+    end""")(s)
+    a = ent(np, "assembling-machine-2", "assembling-machine", 85, "modules", x=40, half=1.2)
+    a.surface = s
+    a.prototype.module_inventory_size = 2
+    np.world.uncharted["1,0"] = True
+    blocked(run(np, "insert_modules", cid="r1", unit_number=85, module="speed-module",
+                robots=True, surface="vulcanus"), "uncharted")
+    np.world.uncharted["1,0"] = None
+    r = run(np, "insert_modules", cid="r2", unit_number=85, module="speed-module", count=2,
+            robots=True, surface="vulcanus")
+    assert r["status"] == "finished" and r["report"]["robots"] is True, r
+    assert r["report"]["remote"] is True
+    assert r["report"]["requested"] == {"speed-module": 2}
+    assert len(np.world.proxies) == 1
+
+    b = ent(np, "assembling-machine-2", "assembling-machine", 86, "modules", x=45, half=1.2)
+    b.surface = s
+    b.prototype.module_inventory_size = 2
+    r_area = run(np, "insert_modules_area", cid="r3", x1=35, y1=-5, x2=50, y2=5,
+                 module="speed-module", count=1, robots=True, surface="vulcanus")
+    assert r_area["status"] == "finished", r_area
+    assert r_area["report"]["robots"] is True and r_area["report"]["filled"] == 1
+    assert r_area["report"]["used"] == 1 and r_area["report"]["skipped"] == {
+        "already_requested": 1}
+

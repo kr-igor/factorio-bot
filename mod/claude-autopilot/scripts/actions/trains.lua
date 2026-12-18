@@ -53,11 +53,9 @@ local function brief(e)
 end
 
 local function find(ctx, args, type_, what)
-  if args.unit_number == nil then return nil, bad("unit_number (from scan or place) is required") end
-  local e, why = targets.find(ctx, {unit_number = args.unit_number})
+  local e, why = targets.find_remote(ctx, args.unit_number, args.surface, type_)
   if e == nil then return nil, bad(why) end
   if e.type ~= type_ then return nil, bad(e.name .. " is not " .. what) end
-  if e.force ~= ctx.character.force then return nil, bad(e.name .. " is not your building") end
   return e, nil
 end
 
@@ -102,7 +100,7 @@ function actions.set_train_stop.start(ctx, args)
       return bad("limit must be an integer from 0 (-1 = no limit)")
     end
   end
-  local refused = reach(ctx, e)
+  local refused, is_remote = targets.reach_or_sight(ctx, e, true)
   if refused then return refused end
   if args.name ~= nil then
     e.backer_name = args.name  -- audit: 23
@@ -110,7 +108,9 @@ function actions.set_train_stop.start(ctx, args)
   if limit ~= nil then
     e.trains_limit = limit >= 0 and limit or nil  -- audit: 23
   end
-  return {status = "finished", report = {entity = brief(e), stop = stop_report(e), ticks = 0}}
+  local report = {entity = brief(e), stop = stop_report(e), ticks = 0}
+  if is_remote then report.remote = true end
+  return {status = "finished", report = report}
 end
 function actions.set_train_stop.report(ctx) return {} end
 function actions.set_train_stop.stop(ctx) end
@@ -210,7 +210,7 @@ function actions.set_schedule.start(ctx, args)
                        or go_to > #records) then
     return bad("go_to must be a record number from 1 to " .. #records)
   end
-  local refused = reach(ctx, e)
+  local refused, is_remote = targets.reach_or_sight(ctx, e, true)
   if refused then return refused end
   local train = e.train
   local sched = train.get_schedule()
@@ -223,7 +223,7 @@ function actions.set_schedule.start(ctx, args)
   if go_to ~= nil then sched.go_to_station(go_to) end  -- audit: 23
   local unknown = {}
   local have = {}
-  for _, s in ipairs(game.train_manager.get_train_stops{surface = ctx.character.surface,
+  for _, s in ipairs(game.train_manager.get_train_stops{surface = e.surface,
                                                          force = e.force}) do
     have[s.backer_name] = true
   end
@@ -237,6 +237,7 @@ function actions.set_schedule.start(ctx, args)
   local rep = {entity = brief(e), ticks = 0,
                train = {id = train.id, state = trains.state_name(train.state),
                         manual = train.manual_mode, schedule = trains.schedule_of(train)}}
+  if is_remote then rep.remote = true end
   if #unknown > 0 then rep.unknown_stations = unknown end
   return {status = "finished", report = rep}
 end

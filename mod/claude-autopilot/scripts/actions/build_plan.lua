@@ -96,6 +96,7 @@
 
 local honesty = require("scripts.honesty")
 local rails = require("scripts.rails")
+local surfaces = require("scripts.surfaces")
 local targets = require("scripts.target")
 local walk = require("scripts.actions.walk")
 local place = require("scripts.actions.place")
@@ -326,6 +327,15 @@ local function parse(ctx, args)
   if args.as_ghosts ~= nil and type(args.as_ghosts) ~= "boolean" then
     return nil, "as_ghosts must be true or false"
   end
+  local surface = nil
+  if args.surface ~= nil then
+    if args.as_ghosts ~= true then
+      return nil, "surface goes with as_ghosts = true (ghost plans)"
+    end
+    local s, serr = surfaces.lookup(ctx.character.force, args.surface, ctx.character)
+    if s == nil then return nil, serr end
+    surface = s
+  end
   local ents, why = list_of(args.entities, "entities")
   if ents == nil then return nil, why end
   local lines
@@ -407,7 +417,8 @@ local function parse(ctx, args)
     end
   end
   return {entries = entries, lines = summaries, footprint = owner,
-          partial = args.partial == true, skip_built = args.skip_built ~= false}
+          partial = args.partial == true, skip_built = args.skip_built ~= false,
+          surface = surface}
 end
 
 local function direction_matters(proto)

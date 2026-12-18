@@ -2,6 +2,8 @@
 -- what a player's mouse-over does (honesty.lua's audit list, item 2).
 
 local geom = require("scripts.geom")
+local honesty = require("scripts.honesty")
+local surfaces = require("scripts.surfaces")
 
 local target = {}
 
@@ -132,6 +134,78 @@ end
 function target.mining_progress(c)
   local ok, mp = pcall(function() return c.mining_progress end)
   return (ok and mp) or 0
+end
+
+local function remote_brief(e)
+  return {name = e.name, unit_number = e.unit_number,
+          position = {x = e.position.x, y = e.position.y}}
+end
+
+-- Find a force-owned building by unit_number, optionally on `surface_ref` (resolved through
+-- surfaces.lookup; nil -> the character's surface). Returns entity, nil or nil, why (bad_args).
+function target.find_remote(ctx, unit_number, surface_ref, type_filter)
+  if unit_number == nil then return nil, "unit_number (from scan or place) is required" end
+  if not finite(unit_number) or unit_number <= 0 or unit_number ~= math.floor(unit_number) then
+    return nil, "unit_number must be a positive integer"
+  end
+  local c = ctx.character
+  local surface = c.surface
+  if surface_ref ~= nil then
+    local s, why = surfaces.lookup(c.force, surface_ref, c)
+    if s == nil then return nil, why end
+    surface = s
+  end
+  local e = target.by_unit_number(c, unit_number)
+  if e ~= nil and surface_ref ~= nil and e.surface ~= surface then e = nil end
+  if e == nil then
+    local ok, list = pcall(function()
+      if type_filter ~= nil then
+        return surface.find_entities_filtered{force = c.force, type = type_filter}
+      end
+      return surface.find_entities_filtered{force = c.force}
+    end)
+    if ok and list ~= nil then
+      for _, cand in pairs(list) do
+        if cand.valid and cand.unit_number == unit_number then e = cand; break end
+      end
+    end
+  end
+  if e == nil then
+    if surface_ref ~= nil then
+      return nil, "no building of yours with unit_number " .. tostring(unit_number) .. " on " ..
+                  tostring(surface.name)
+    end
+    return nil, target.not_found(unit_number)
+  end
+  if e.force ~= c.force then return nil, e.name .. " is not your building" end
+  return e, nil
+end
+
+-- Reach check with optional remote-view fallback (`remote` true: any charted chunk on any surface
+-- of the force). Returns nil, is_remote or blocked_result, false.
+function target.reach_or_sight(ctx, e, remote)
+  local c = ctx.character
+  if e.surface == c.surface then
+    local ok, d = honesty.reach_entity(c, e)
+    if ok then return nil, false end
+    if not remote then
+      return {status = "blocked", reason = "out_of_reach",
+              report = {detail = string.format("%s is %s tiles away (to its edge); reach is %s: "
+                                               .. "walk closer", e.name,
+                                               d and (math.floor(d * 100 + 0.5) / 100) or "?",
+                                               c.reach_distance), target = remote_brief(e)}}, false
+    end
+  elseif not remote then
+    return {status = "blocked", reason = "out_of_reach",
+            report = {detail = e.name .. " is on " .. tostring(e.surface.name) .. ": walk closer",
+                      target = remote_brief(e)}}, false
+  end
+  if honesty.sight(c.force, e.surface).position(e.position) then
+    return nil, true
+  end
+  return {status = "blocked", reason = "uncharted",
+          report = {detail = e.name .. " stands in a chunk your map has not charted: its window "
+                           .. "does not open from remote view", target = remote_brief(e)}}, false
 end
 
 return target

@@ -140,8 +140,13 @@ def test_set_train_stop_refusals_change_nothing(tr):
     assert "not a train stop" in bad(run(tr, "set_train_stop", cid="e", unit_number=72, name="x"))
     assert "not a train stop" in bad(run(tr, "set_train_stop", cid="f", unit_number=73, name="x"))
     assert "required" in bad(run(tr, "set_train_stop", cid="g", name="x"))
-    blocked(run(tr, "set_train_stop", cid="h", unit_number=71, name="x"), "out_of_reach")
+    tr.world.uncharted["0,0"] = True
+    blocked(run(tr, "set_train_stop", cid="h", unit_number=71, name="x"), "uncharted")
     assert e.backer_name == "old" and far.backer_name == "far"
+    tr.world.uncharted["0,0"] = None
+    ok = run(tr, "set_train_stop", cid="h2", unit_number=71, name="remote-stop")
+    assert ok["status"] == "finished" and ok["report"]["remote"] is True
+    assert far.backer_name == "remote-stop"
 
 
 # ------------------------------------------------------------------ set_schedule
@@ -225,9 +230,14 @@ def test_set_schedule_other_refusals(tr):
                              mode="fast"))
     assert "go_to" in bad(run(tr, "set_schedule", cid="c", unit_number=72, records=RECORDS,
                               go_to=4))
-    blocked(run(tr, "set_schedule", cid="d", unit_number=74, records=RECORDS), "out_of_reach")
+    tr.world.uncharted["1,0"] = True
+    blocked(run(tr, "set_schedule", cid="d", unit_number=74, records=RECORDS), "uncharted")
     assert len(far.get_schedule().get_records()) == 0
     assert len(t.get_schedule().get_records()) == 0
+    tr.world.uncharted["1,0"] = None
+    ok = run(tr, "set_schedule", cid="d2", unit_number=74, records=RECORDS)
+    assert ok["status"] == "finished" and ok["report"]["remote"] is True
+    assert len(far.get_schedule().get_records()) == 3
 
 
 # ------------------------------------------------------------------ ap_trains
