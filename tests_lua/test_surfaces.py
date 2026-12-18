@@ -173,3 +173,34 @@ def test_surfaces_pages_above_twenty(rt):
     assert len(r["surfaces"]) == 20 and r["next_start"] == 21 and r["count"] == 25
     r = surfaces(rt, platforms=True, start=21)
     assert len(r["surfaces"]) == 5 and "next_start" not in r
+
+
+def test_lookup_caps_many_surfaces_in_error_message(rt):
+    start(rt)
+    gun(rt, 9001, 40, 10, ammo=0)
+    platform_surfaces(rt, 25)
+    r = rt.invoke("ap_power", {"surface": "missing-surface"})
+    assert r["ok"] is False and r["error"] == "bad_args"
+    assert "26 total" in r["detail"]
+    assert len(r["detail"]) < 600
+
+
+def test_power_summary_ignores_single_pole_unpowered_island_when_grid_exists(rt):
+    start(rt)
+    rt.lua.execute("""
+    function add_pole(unit, net, max_c, max_p, sat)
+      local e = world.add_entity{ name = "small-electric-pole", type = "electric-pole",
+                                  x = unit, y = 0, unit_number = unit }
+      e.electric_network_id = net
+      e.electric_network = { parent_network = { flow_last_tick = {
+        maximum_consumption = max_c, maximum_production = max_p, consumption_satisfaction = sat } } }
+      return e
+    end
+    add_pole(9501, 1, 1000, 2000, 1.0)
+    add_pole(9502, 1, 1000, 2000, 1.0)
+    add_pole(9503, 2, 100, 0, 0.0)
+    """)
+    r = surfaces(rt)
+    p = r["surfaces"][0]["power"]
+    assert p["networks"] == 2 and p["worst_satisfaction"] == 1.0
+
