@@ -182,11 +182,16 @@ def test_wire_cut_of_a_missing_wire_is_blocked(np):
             "not_connected")
 
 
-def test_wire_out_of_reach_is_refused(np):
-    a = ent(np, "wooden-chest", "container", 10, "chest", x=2)
+def test_wire_remote_only_where_charted(np):
+    a = ent(np, "wooden-chest", "container", 10, "chest", x=38)
     b = ent(np, "inserter", "inserter", 11, "inserter", x=40)
-    blocked(run(np, "wire", **{"from": 10, "to": 11, "color": "red"}), "out_of_reach")
+    np.world.uncharted["1,0"] = True
+    blocked(run(np, "wire", **{"from": 10, "to": 11, "color": "red"}), "uncharted")
     assert not linked(a, b)
+    np.world.uncharted["1,0"] = None
+    s = run(np, "wire", cid="c2", **{"from": 10, "to": 11, "color": "red"})
+    assert s["status"] == "finished" and s["report"]["remote"] is True
+    assert linked(a, b)
 
 
 def test_wire_beyond_the_wires_reach_is_refused(np):
@@ -303,10 +308,15 @@ def test_set_circuit_refusals(np):
     bad(run(np, "set_circuit", cid="e", unit_number=11))
 
 
-def test_set_circuit_out_of_reach_sets_nothing(np):
+def test_set_circuit_remote_only_where_charted(np):
     e = ent(np, "inserter", "inserter", 11, "inserter", x=40)
-    blocked(run(np, "set_circuit", unit_number=11, enable_condition=COND), "out_of_reach")
+    np.world.uncharted["1,0"] = True
+    blocked(run(np, "set_circuit", unit_number=11, enable_condition=COND), "uncharted")
     assert e.control.circuit_enable_disable is False
+    np.world.uncharted["1,0"] = None
+    s = run(np, "set_circuit", cid="c2", unit_number=11, enable_condition=COND)
+    assert s["status"] == "finished" and s["report"]["remote"] is True
+    assert e.control.circuit_enable_disable is True
 
 
 # ------------------------------------------------------------------ set_combinator

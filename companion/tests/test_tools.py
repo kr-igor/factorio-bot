@@ -628,7 +628,7 @@ async def test_build_plan_schema(tools):
     schema = listed["build_plan"].input_schema
     assert set(schema["required"]) == {"why"}
     assert set(schema["properties"]) == {"why", "entities", "lines", "partial", "skip_built",
-                                         "plan_name", "as_ghosts", "detail"}
+                                         "plan_name", "as_ghosts", "surface", "detail"}
     d = listed["build_plan"].description
     assert "WALKS" in d and "missing_items" in d and "remaining" in d and "overlap" in d
     assert "partial" in d and "your own design" in d  # no example layout (no templates)

@@ -12,7 +12,7 @@ async def test_schemas_and_groups(tools):
     assert "trains" in OBSERVATION_TOOLS
     listed = {t.name: t for t in await tools.list_tools()}
     assert set(listed["set_train_stop"].input_schema["properties"]) == {
-        "unit_number", "name", "limit", "why"}
+        "unit_number", "name", "limit", "surface", "why"}
     assert set(listed["set_schedule"].input_schema["required"]) == {
         "unit_number", "records", "why"}
     assert "why" not in listed["trains"].input_schema["properties"]

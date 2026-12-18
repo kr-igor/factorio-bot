@@ -98,11 +98,9 @@ local function find_platform(ctx, args)
 end
 
 local function find_entity(ctx, args, type_, what)
-  if args.unit_number == nil then return nil, bad("unit_number (from scan or place) is required") end
-  local e, why = targets.find(ctx, {unit_number = args.unit_number})
+  local e, why = targets.find_remote(ctx, args.unit_number, args.surface, type_)
   if e == nil then return nil, bad(why) end
   if e.type ~= type_ then return nil, bad(e.name .. " is not " .. what) end
-  if e.force ~= ctx.character.force then return nil, bad(e.name .. " is not your building") end
   return e
 end
 
@@ -184,7 +182,8 @@ function actions.rocket_silo.start(ctx, args)
      and not args.unload and not args.launch then
     return bad("give auto_launch, transitional_requests, load, unload and / or launch")
   end
-  local refused = reach(ctx, e)
+  local needs_reach = (load ~= nil and #load > 0) or args.unload == true or args.launch == true
+  local refused, is_remote = targets.reach_or_sight(ctx, e, not needs_reach)
   if refused then return refused end
   local c = ctx.character
   if args.auto_launch ~= nil then
@@ -194,6 +193,7 @@ function actions.rocket_silo.start(ctx, args)
     e.use_transitional_requests = args.transitional_requests  -- audit: 24
   end
   local report = {entity = brief(e), ticks = 0}
+  if is_remote then report.remote = true end
   local row = space.silo_row(e)
   local inv = e.get_inventory(defines.inventory.rocket_silo_rocket)
   if args.unload then
@@ -466,11 +466,12 @@ function actions.landing_pad_requests.start(ctx, args)
   if e == nil then return err end
   local list, why = parse_requests(args.requests)
   if list == nil then return why end
-  local refused = reach(ctx, e)
+  local refused, is_remote = targets.reach_or_sight(ctx, e, true)
   if refused then return refused end
   if not apply_requests(e, list) then return bad(e.name .. " has no logistic requests") end
-  return {status = "finished", report = {entity = brief(e), requests = space.requests_of(e),
-                                         ticks = 0}}
+  local report = {entity = brief(e), requests = space.requests_of(e), ticks = 0}
+  if is_remote then report.remote = true end
+  return {status = "finished", report = report}
 end
 function actions.landing_pad_requests.report(ctx) return {} end
 function actions.landing_pad_requests.stop(ctx) end

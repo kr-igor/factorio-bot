@@ -39,7 +39,9 @@
 --   request_from_buffers?} (requester / buffer chests), {modules = {module = n}, module_slots,
 --   module_slots_free}. Absent when the building has none.
 
+local ghosts = require("scripts.ghosts")
 local honesty = require("scripts.honesty")
+local module_slots = require("scripts.module_slots")
 local targets = require("scripts.target")
 local surfaces = require("scripts.surfaces")
 
@@ -445,25 +447,50 @@ local function slot_list(inv)
   return out
 end
 
-actions.insert_modules = action(function(ctx, e, args)
-  if not known_item(args.module) then return nil, bad("module must be an item name, e.g. "
-                                                        .. "speed-module") end
-  if not is_module(args.module) then return nil, bad(args.module .. " is not a module") end
+actions.insert_modules = {interrupt_on = {}}
+function actions.insert_modules.start(ctx, args)
+  if args.robots ~= nil and type(args.robots) ~= "boolean" then
+    return bad("robots must be true or false")
+  end
+  local is_robots = args.robots == true
+  if args.surface ~= nil and not is_robots then
+    return bad("surface goes with robots = true, not for modules by hand")
+  end
+  if not known_item(args.module) then return bad("module must be an item name, e.g. speed-module") end
+  if not is_module(args.module) then return bad(args.module .. " is not a module") end
   local count = args.count == nil and 1 or args.count
   if type(count) ~= "number" or count < 1 or count ~= math.floor(count) or count > 1000 then
-    return nil, bad("count must be a positive integer")
+    return bad("count must be a positive integer")
   end
+  local e, why = targets.find_remote(ctx, args.unit_number, args.surface,
+                                     is_robots and module_slots.TYPES or nil)
+  if e == nil then return bad(why) end
+  if NOT_BUILDINGS[e.type] then return bad(e.name .. " is not a building") end
   local mi = module_inventory(e)
-  if mi == nil then return nil, bad(e.name .. " has no module slots") end
-  return {count = count, inv = mi}
-end, function(ctx, e, plan, args)
-  local c, name, mi = ctx.character, args.module, plan.inv
+  if mi == nil then return bad(e.name .. " has no module slots") end
+  local refused, is_remote = targets.reach_or_sight(ctx, e, is_robots)
+  if refused then return refused end
+  local c, name = ctx.character, args.module
+  local free = get(function() return mi.count_empty_stacks() end) or 0
+  if is_robots then
+    if free == 0 then
+      return blocked("slots_full", e.name .. "'s module slots are all taken: remove_modules "
+                     .. "first", {free = 0, slots = slot_list(mi)})
+    end
+    local holds = module_slots.contents(mi)[name] or 0
+    local want = {[name] = holds + math.min(count, free)}
+    local req = ghosts.request_modules(ctx, e, want)
+    if req.reason then
+      return blocked(req.reason, req.detail, {free = free, slots = slot_list(mi)})
+    end
+    return finish(e, {requested = req.modules, robots = true, slots = slot_list(mi),
+                      remote = is_remote or nil})
+  end
   local have = honesty.item_count(c, name)
-  if have < plan.count then
-    return blocked("no_item", "you hold " .. have .. " " .. name .. ", not " .. plan.count,
+  if have < count then
+    return blocked("no_item", "you hold " .. have .. " " .. name .. ", not " .. count,
                    {have = have})
   end
-  local free = get(function() return mi.count_empty_stacks() end) or 0
   if not mi.can_insert{name = name} then
     if free == 0 then
       return blocked("slots_full", e.name .. "'s module slots are all taken: remove_modules "
@@ -471,11 +498,11 @@ end, function(ctx, e, plan, args)
     end
     return blocked("module_not_allowed", why_not(e, name), {slots = slot_list(mi)})
   end
-  if plan.count > free then
+  if count > free then
     return blocked("slots_full", "only " .. free .. " free module slot" .. (free == 1 and "" or "s")
                    .. " in " .. e.name, {free = free, slots = slot_list(mi)})
   end
-  local took = honesty.take_items(c, name, plan.count)  -- audit: 22
+  local took = honesty.take_items(c, name, count)  -- audit: 22
   local put = took > 0 and mi.insert{name = name, count = took} or 0  -- audit: 22
   if put < took then
     honesty.give_items(c, {{name = name, count = took - put}})  -- audit: 22
@@ -484,7 +511,9 @@ end, function(ctx, e, plan, args)
     return blocked("module_not_allowed", why_not(e, name), {slots = slot_list(mi)})
   end
   return finish(e, {moved = {[name] = put}, slots = slot_list(mi)})
-end)
+end
+function actions.insert_modules.report(ctx) return {} end
+function actions.insert_modules.stop(ctx) end
 
 actions.remove_modules = action(function(ctx, e, args)
   if args.module ~= nil and not is_module(args.module) then
@@ -541,7 +570,7 @@ end)
 -- Returns {moved = n, removed? = {module = n}} or {moved = 0, reason, detail}: reason
 -- no_slots, out_of_reach, already (holds want), no_item, module_not_allowed, slots_full,
 -- inventory_full (replace: no room for the old ones).
-local module_slots = require("scripts.module_slots")
+-- settings.fill: inventory insertion helper
 
 function settings.fill(c, e, name, want, replace)
   local mi = module_inventory(e)

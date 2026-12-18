@@ -21,7 +21,7 @@ async def test_schemas_and_groups(tools):
     assert set(listed["platform_schedule"].input_schema["required"]) == {"platform", "why"}
     assert set(listed["rocket_silo"].input_schema["properties"]) == {
         "unit_number", "auto_launch", "transitional_requests", "load", "unload", "launch", "platform",
-        "why"}
+        "surface", "why"}
 
 
 WAIT = [{"station": "vulcanus", "wait": [{"type": "time", "seconds": 5}]}]
@@ -173,3 +173,37 @@ async def test_space_travel_rides_up_and_drops(tools, fake_game):
     assert fake_game.acts[-3:] == [("ride_rocket", {"unit_number": 5, "platform": "Alpha"}),
                                    ("ride_rocket", {"unit_number": 6}),
                                    ("drop_to_planet", {})]
+
+
+async def test_remote_surface_and_robots_forwarding(tools, fake_game):
+    for tool, args in [
+        ("rocket_silo", {"unit_number": 5, "auto_launch": True, "surface": "vulcanus", "why": "w"}),
+        ("landing_pad_requests", {"unit_number": 6, "requests": [{"item": "coal", "count": 5}],
+                                  "surface": "vulcanus", "why": "w"}),
+        ("set_train_stop", {"unit_number": 7, "name": "Iron", "surface": "vulcanus", "why": "w"}),
+        ("set_schedule", {"unit_number": 8, "records": [{"station": "Iron"}],
+                          "surface": "vulcanus", "why": "w"}),
+        ("wire", {"from": 1, "to": 2, "color": "red", "surface": "vulcanus", "why": "w"}),
+        ("set_circuit", {"unit_number": 3, "read_contents": True, "surface": "vulcanus", "why": "w"}),
+        ("set_combinator", {"unit_number": 4, "enabled": True, "surface": "vulcanus", "why": "w"}),
+        ("insert_modules", {"unit_number": 9, "module": "speed-module", "robots": True,
+                            "surface": "vulcanus", "why": "w"}),
+        ("insert_modules", {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "module": "speed-module",
+                            "robots": True, "surface": "vulcanus", "why": "w"}),
+        ("build_plan", {"entities": [{"name": "wooden-chest", "x": 1, "y": 1}],
+                        "as_ghosts": True, "surface": "vulcanus", "why": "w"}),
+    ]:
+        r = await tools.call(tool, args)
+        assert r["status"] == "finished", (tool, r)
+        assert fake_game.acts[-1][1].get("surface") == "vulcanus", (tool, fake_game.acts[-1])
+
+    for tool, bad_args in [
+        ("insert_modules", {"unit_number": 9, "module": "speed-module",
+                            "surface": "vulcanus", "why": "w"}),
+        ("insert_modules", {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "module": "speed-module",
+                            "robots": True, "replace": True, "why": "w"}),
+        ("build_plan", {"entities": [{"name": "wooden-chest", "x": 1, "y": 1}],
+                        "surface": "vulcanus", "why": "w"}),
+    ]:
+        r = await tools.call(tool, bad_args)
+        assert r["reason"] == "bad_args", (tool, r)

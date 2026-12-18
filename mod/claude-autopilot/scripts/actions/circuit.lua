@@ -329,22 +329,12 @@ end
 
 ---------------------------------------------------------------------------- shared checks
 
-local function find(ctx, unit_number, what)
+local function find(ctx, unit_number, what, surface_ref)
   if unit_number == nil then return nil, bad(what .. " (a unit_number from scan or place) is required") end
-  local e, why = targets.find(ctx, {unit_number = unit_number})
+  local e, why = targets.find_remote(ctx, unit_number, surface_ref)
   if e == nil then return nil, bad(why) end
   if NOT_BUILDINGS[e.type] then return nil, bad(e.name .. " is not a building") end
-  if e.force ~= ctx.character.force then return nil, bad(e.name .. " is not your building") end
   return e, nil
-end
-
-local function reach(ctx, e)
-  local c = ctx.character
-  local ok, d = honesty.reach_entity(c, e)
-  if ok then return nil end
-  return blocked("out_of_reach", string.format("%s is %s tiles away (to its edge); reach is %s: "
-                 .. "walk closer", e.name, d and round(d) or "?", c.reach_distance),
-                 {target = brief(e)})
 end
 
 local function finish(e, extra)
@@ -358,13 +348,17 @@ end
 local function action(validate, apply)
   local a = {interrupt_on = {}}
   function a.start(ctx, args)
-    local e, err = find(ctx, args.unit_number, "unit_number")
+    local e, err = find(ctx, args.unit_number, "unit_number", args.surface)
     if e == nil then return err end
     local plan, perr = validate(ctx, e, args)
     if plan == nil then return perr end
-    local refused = reach(ctx, e)
+    local refused, is_remote = targets.reach_or_sight(ctx, e, true)
     if refused then return refused end
-    return apply(ctx, e, plan, args)
+    local res = apply(ctx, e, plan, args)
+    if is_remote and type(res) == "table" and type(res.report) == "table" then
+      res.report.remote = true
+    end
+    return res
   end
   function a.report(ctx) return {} end
   function a.stop(ctx) end
@@ -398,17 +392,20 @@ function wire.start(ctx, args)
   local connect = args.connect
   if connect == nil then connect = true end
   if type(connect) ~= "boolean" then return bad("connect must be true or false") end
-  local a, aerr = find(ctx, args.from, "from")
+  local a, aerr = find(ctx, args.from, "from", args.surface)
   if a == nil then return aerr end
-  local b, berr = find(ctx, args.to, "to")
+  local b, berr = find(ctx, args.to, "to", args.surface)
   if b == nil then return berr end
   local ca, cerr = connector_for(a, args.color, args.from_side, "from")
   if ca == nil then return cerr end
   local cb, derr = connector_for(b, args.color, args.to_side, "to")
   if cb == nil then return derr end
   if a == b and ca == cb then return bad("a wire needs two different connectors") end
-  local refused = reach(ctx, a) or reach(ctx, b)
-  if refused then return refused end
+  local ref_a, rem_a = targets.reach_or_sight(ctx, a, true)
+  if ref_a then return ref_a end
+  local ref_b, rem_b = targets.reach_or_sight(ctx, b, true)
+  if ref_b then return ref_b end
+  local is_remote = rem_a or rem_b
   local origin = get(WIRE_ORIGIN)
   local report = {from = brief(a), to = brief(b), color = args.color}
   local linked = get(function() return ca.is_connected_to(cb, origin) end) == true
@@ -438,6 +435,7 @@ function wire.start(ctx, args)
   report.connected = connect
   report.changed = true
   report.ticks = 0
+  if is_remote then report.remote = true end
   report.circuit = {from = circuit.read(a).wires, to = circuit.read(b).wires}
   return {status = "finished", report = report}
 end

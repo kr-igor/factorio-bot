@@ -101,7 +101,16 @@ runner.IN_HUB = {drop_to_planet = true, wait = true, take = true, insert = true,
                  place_ghost = true, deconstruct_mark = true, cancel_mark = true,
                  cancel_ghosts = true, blueprint_place = true, blueprint_store = true,
                  blueprint_list = true, blueprint_remove = true, set_requests = true,
-                 set_filters = true, set_splitter = true,
+                 set_filters = true, set_splitter = true, landing_pad_requests = true,
+                 set_train_stop = true, set_schedule = true, wire = true, set_circuit = true,
+                 set_combinator = true,
+                 rocket_silo = function(args)
+                   return type(args) == "table" and args.load == nil and not args.unload
+                          and not args.launch
+                 end,
+                 insert_modules = function(args) return type(args) == "table" and args.robots == true end,
+                 insert_modules_area = function(args) return type(args) == "table" and args.robots == true end,
+                 build_plan = function(args) return type(args) == "table" and args.as_ghosts == true end,
                  upgrade = function(args) return type(args) == "table" and args.robots == true end}
 -- ... and in a flight: only wait.
 runner.IN_FLIGHT = {wait = true}

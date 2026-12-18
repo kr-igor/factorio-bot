@@ -2077,20 +2077,23 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"as_ghosts must be true or false, got "
                                f"{args['as_ghosts']!r}")
             as_ghosts = args["as_ghosts"]
+        surface = _surface_arg(args)
+        if surface and not as_ghosts:
+            raise ArgError("bad_args", "surface goes with as_ghosts: true (ghost plans)")
         if _given(args, "plan_name"):
             extra = sorted(k for k in ("entities", "lines", "skip_built") if _given(args, k))
             if extra:
                 raise ArgError("bad_args", f"plan_name builds a stored plan: leave out "
                                f"{', '.join(extra)}")
             if as_ghosts:
-                result = await self._ghost_stored(args["plan_name"])
+                result = await self._ghost_stored(args["plan_name"], surface=surface)
             else:
                 result = await self._build_stored(args["plan_name"])
             if _given(args, "partial"):  # live run 2026-12-16: 11 calls refused for it
                 result["note"] = ("partial ignored: a stored plan always builds what your "
                                   "items cover")
             return result
-        game_args: dict[str, Any] = {}
+        game_args: dict[str, Any] = dict(surface)
         if as_ghosts:
             game_args["as_ghosts"] = True
         entities = args.get("entities")
@@ -2133,7 +2136,7 @@ class FactorioServer(MCPServer):
                 report.pop("have", None)  # the inventory before: `need` is what it took
         return shaping.drop_trivial_events(result)
 
-    async def _ghost_stored(self, name: Any) -> dict:
+    async def _ghost_stored(self, name: Any, *, surface: dict[str, Any] | None = None) -> dict:
         """build_plan {plan_name, as_ghosts}: the whole stored plan as ghosts, in commands of at
         most MAX_PLAN_ENTITIES entries (the entities first, then each line); what stands as
         planned is skipped by the mod, a ghost already there is left as it is. The reports are
@@ -2152,9 +2155,10 @@ class FactorioServer(MCPServer):
                  "failed": [], "failed_total": 0, "commands": 0}
         last: dict = {}
         status, reason = protocol.S_FINISHED, None
+        extra = dict(surface or {})
         for batch in batches:
             result = self._action_result(await self.game.run_command(
-                protocol.BUILD_PLAN, {**batch, "as_ghosts": True, "skip_built": True},
+                protocol.BUILD_PLAN, {**batch, **extra, "as_ghosts": True, "skip_built": True},
                 **self._wait_kwargs()))
             if result.get("status") == "error":
                 return result
@@ -2296,6 +2300,7 @@ class FactorioServer(MCPServer):
                 if args[k] not in WIRE_SIDES:
                     raise ArgError("bad_args", f"{k} must be input or output, got {args[k]!r}")
                 game_args[k] = args[k]
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.WIRE, game_args, **self._wait_kwargs()))
 
@@ -2321,6 +2326,7 @@ class FactorioServer(MCPServer):
         if len(game_args) == 1:
             raise ArgError("bad_args", "give enable_condition and / or a setting such as "
                            "read_contents or read_hand")
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.SET_CIRCUIT, game_args, **self._wait_kwargs()))
 
@@ -2378,6 +2384,7 @@ class FactorioServer(MCPServer):
         if len(game_args) == 1:
             raise ArgError("bad_args", "give signals (constant combinator), first / op / second "
                            "/ output (arithmetic) or conditions / outputs (decider)")
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.SET_COMBINATOR, game_args, **self._wait_kwargs()))
 
@@ -2420,8 +2427,18 @@ class FactorioServer(MCPServer):
             if _given(args, k):
                 raise ArgError("bad_args", f"{k} is for an area (x1, y1, x2, y2); one machine "
                                "is given by unit_number")
+        robots = False
+        if _given(args, "robots"):
+            if not isinstance(args["robots"], bool):
+                raise ArgError("bad_args", f"robots must be true or false, got {args['robots']!r}")
+            robots = args["robots"]
+        surface = _surface_arg(args)
+        if surface and not robots:
+            raise ArgError("bad_args", "surface goes with robots: true (module requests)")
         game_args: dict[str, Any] = {"unit_number": _unit_number(args),
-                                     "module": _item(args, "module", required=True)}
+                                     "module": _item(args, "module", required=True), **surface}
+        if robots:
+            game_args["robots"] = True
         if _given(args, "count"):
             count = args["count"]
             if not _is_int(count) or not 1 <= count <= 100:
@@ -2436,6 +2453,14 @@ class FactorioServer(MCPServer):
         if _given(args, "unit_number"):
             raise ArgError("bad_args", "give unit_number (one machine) or x1, y1, x2, y2 (an "
                            "area), not both")
+        robots = False
+        if _given(args, "robots"):
+            if not isinstance(args["robots"], bool):
+                raise ArgError("bad_args", f"robots must be true or false, got {args['robots']!r}")
+            robots = args["robots"]
+        surface = _surface_arg(args)
+        if surface and not robots:
+            raise ArgError("bad_args", "surface goes with robots: true (module requests)")
         area = {k: _number(args, k) for k in ("x1", "y1", "x2", "y2")}
         if area["x2"] <= area["x1"] or area["y2"] <= area["y1"]:
             raise ArgError("bad_args", "x2 must be greater than x1 and y2 greater than y1 (x1, y1 "
@@ -2444,7 +2469,10 @@ class FactorioServer(MCPServer):
                 area["y2"] - area["y1"] > MAX_UPGRADE_SIDE:
             raise ArgError("bad_args", f"the area is at most {MAX_UPGRADE_SIDE} tiles per side: "
                            "split it")
-        game_args: dict[str, Any] = {**area, "module": _item(args, "module", required=True)}
+        game_args: dict[str, Any] = {**area, "module": _item(args, "module", required=True),
+                                     **surface}
+        if robots:
+            game_args["robots"] = True
         if _given(args, "count"):
             count = args["count"]
             if not _is_int(count) or not 1 <= count <= MAX_MODULE_SLOTS:
@@ -2462,6 +2490,9 @@ class FactorioServer(MCPServer):
             if not isinstance(args["replace"], bool):
                 raise ArgError("bad_args", f"replace must be true or false, got "
                                f"{args['replace']!r}")
+            if robots and args["replace"]:
+                raise ArgError("bad_args", "replace is not supported with robots: true (robots "
+                               "fill free module slots)")
             game_args["replace"] = args["replace"]
         result = shaping.drop_trivial_events(self._action_result(await self.game.run_command(
             protocol.INSERT_MODULES_AREA, game_args, **self._wait_kwargs())), any_status=True)
@@ -2499,6 +2530,7 @@ class FactorioServer(MCPServer):
             game_args["limit"] = limit
         if len(game_args) == 1:
             raise ArgError("bad_args", "give name and / or limit")
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.SET_TRAIN_STOP, game_args, **self._wait_kwargs()))
 
@@ -2582,6 +2614,7 @@ class FactorioServer(MCPServer):
                 raise ArgError("bad_args", f"go_to must be a record number from 1 to {len(out)}, "
                                f"got {go_to!r}")
             game_args["go_to"] = go_to
+        game_args.update(_surface_arg(args))
         return self._action_result(await self.game.run_command(
             protocol.SET_SCHEDULE, game_args, **self._wait_kwargs()))
 
@@ -2744,6 +2777,7 @@ class FactorioServer(MCPServer):
         if len(game_args) == 1 or (len(game_args) == 2 and "platform" in game_args):
             raise ArgError("bad_args", "give auto_launch, transitional_requests, load, unload "
                            "and / or launch")
+        game_args.update(_surface_arg(args))
         return await self._space_run(protocol.ROCKET_SILO, game_args)
 
     async def _platform_create(self, args: dict) -> dict:
@@ -2795,6 +2829,7 @@ class FactorioServer(MCPServer):
         if not _given(args, "requests"):
             raise ArgError("bad_args", "requests is required ([{item, count}], [] clears)")
         game_args["requests"] = self._space_check(space_args.requests, args["requests"])
+        game_args.update(_surface_arg(args))
         return await self._space_run(protocol.LANDING_PAD_REQUESTS, game_args)
 
     async def _platform_build(self, args: dict) -> dict:
@@ -6687,6 +6722,7 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "building them: anywhere your map shows, no items, no walking; "
                         "construction robots build them. A whole plan_name plan is placed in "
                         "one call.")] = None,
+        surface: Annotated[str | int | None, Field(description="With as_ghosts: surface.")] = None,
     ) -> str:
         """Build several buildings (and optional lines) of your own design by hand with one
         command. First it checks every entry (bad_args names entities[i] / lines[j], 1-based),
@@ -6707,7 +6743,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         left is covered by your inventory. A crash, a cap or a new session lose nothing: call it
         again."""
         args = {"why": why, "entities": entities, "lines": lines, "partial": partial,
-                "skip_built": skip_built, "plan_name": plan_name, "as_ghosts": as_ghosts}
+                "skip_built": skip_built, "plan_name": plan_name, "as_ghosts": as_ghosts,
+                "surface": surface}
         return dumps(await server.dispatch("build_plan", {k: v for k, v in args.items()
                                                           if v is not None}))
 
@@ -6922,10 +6959,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="Combinators only: input or output connector of `from`.")] = None,
         to_side: Annotated[str | None, Field(
             description="Combinators only: input or output connector of `to`.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Draw or cut a red or green circuit wire between two buildings by hand: instant, both within reach (10 tiles to the edge) and within the wire's own reach (the game's rule: a pole's wire is longer than a lamp's or an inserter's). Wires cost nothing. A combinator has two connectors: give from_side / to_side. finished: report {from, to, color, connected, changed, circuit {from, to: wires}}. blocked (nothing changed): out_of_reach, wire_too_far, not_connected (cutting), wire_refused."""
+        """Draw or cut a red or green circuit wire between two buildings: instant, from anywhere (remote view opens on any charted surface) and within the wire's own reach (the game's rule: a pole's wire is longer than a lamp's or an inserter's). Wires cost nothing. A combinator has two connectors: give from_side / to_side. finished: report {from, to, color, connected, changed, remote?, circuit {from, to: wires}}. blocked (nothing changed): uncharted, wire_too_far, not_connected (cutting), wire_refused."""
         args = {"from": from_, "to": to, "color": color, "connect": connect,
-                "from_side": from_side, "to_side": to_side, "why": why}
+                "from_side": from_side, "to_side": to_side, "why": why, "surface": surface}
         return dumps(await server.dispatch("wire", {k: v for k, v in args.items()
                                                     if v is not None}))
 
@@ -6962,8 +7000,9 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         set_priority: Annotated[bool | None, Field(description="Train stop.")] = None,
         connect_to_logistic_network: Annotated[bool | None, Field(
             description="Inserter, belt, ...: enable by the logistic network's condition.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Set what a building's circuit window sets (inserter, belt, pump, offshore pump, drill, assembler, furnace, train stop, lamp, power switch): an enable condition and what it puts on the wire; instant, within reach. Chests need no setting (they put their contents on the wire when wired). finished: report.circuit {control, wires, networks}. blocked: out_of_reach. bad_args: an unknown signal, a setting the building lacks. Combinators: set_combinator."""
+        """Set what a building's circuit window sets (inserter, belt, pump, offshore pump, drill, assembler, furnace, train stop, lamp, power switch): an enable condition and what it puts on the wire; instant, from anywhere (remote view opens its window wherever charted). Chests need no setting (they put their contents on the wire when wired). finished: report.circuit {control, wires, networks}, remote?. blocked: uncharted. bad_args: an unknown signal, a setting the building lacks. Combinators: set_combinator."""
         args = {"unit_number": unit_number, "enable_condition": enable_condition,
                 "logistic_condition": logistic_condition, "read_hand": read_hand,
                 "hand_mode": hand_mode, "read_contents": read_contents, "read_mode": read_mode,
@@ -6974,7 +7013,8 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                 "send_to_train": send_to_train, "read_from_train": read_from_train,
                 "read_trains_count": read_trains_count, "set_trains_limit": set_trains_limit,
                 "set_priority": set_priority,
-                "connect_to_logistic_network": connect_to_logistic_network, "why": why}
+                "connect_to_logistic_network": connect_to_logistic_network, "why": why,
+                "surface": surface}
         return dumps(await server.dispatch("set_circuit", {k: v for k, v in args.items()
                                                            if v is not None}))
 
@@ -6998,11 +7038,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         outputs: Annotated[list[dict] | None, Field(
             description="Decider: [{signal, count? (\"input\" (default) copies the input "
                         "count, or an integer)}] sent while the conditions hold.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Set a combinator as in its window: a constant combinator's signals, an arithmetic combinator's first op second -> output, a decider combinator's conditions and outputs; instant, within reach. Signals are names (\"iron-plate\", \"signal-A\", \"signal-everything\") or {name, type}. finished: report.circuit. blocked: out_of_reach. bad_args: an unknown signal or a missing part."""
+        """Set a combinator as in its window: a constant combinator's signals, an arithmetic combinator's first op second -> output, a decider combinator's conditions and outputs; instant, from anywhere (remote view opens its window wherever charted). Signals are names (\"iron-plate\", \"signal-A\", \"signal-everything\") or {name, type}. finished: report.circuit, remote?. blocked: uncharted. bad_args: an unknown signal or a missing part."""
         args = {"unit_number": unit_number, "signals": signals, "enabled": enabled,
                 "first": first, "op": op, "second": second, "output": output,
-                "conditions": conditions, "outputs": outputs, "why": why}
+                "conditions": conditions, "outputs": outputs, "why": why, "surface": surface}
         return dumps(await server.dispatch("set_combinator", {k: v for k, v in args.items()
                                                               if v is not None}))
 
@@ -7049,11 +7090,12 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "waiting for the starter pack in it (default the only one waiting), or "
                         "the hub that requested the items; without it other cargo goes to "
                         "orbit.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Use a rocket silo's window: its boxes, the rocket's cargo slot and the Launch button, as clicks: instant, within reach. Applied in the order auto_launch, transitional_requests, unload, load, launch. finished: report.silo (as rocket_silos), report.loaded / unloaded / launched {cargo}. blocked (nothing changed past that step): out_of_reach, not_ready (status not rocket_ready; report.silo), no_cargo, launch_refused. bad_args: not a rocket silo."""
+        """Use a rocket silo's window: its boxes, the rocket's cargo slot and the Launch button, as clicks: instant. auto_launch / transitional_requests alone work from remote view on any charted surface; load / unload / launch require reach. Applied in the order auto_launch, transitional_requests, unload, load, launch. finished: report.silo (as rocket_silos), report.loaded / unloaded / launched {cargo}, remote?. blocked (nothing changed past that step): out_of_reach, uncharted, not_ready (status not rocket_ready; report.silo), no_cargo, launch_refused. bad_args: not a rocket silo."""
         args = {"unit_number": unit_number, "auto_launch": auto_launch,
                 "transitional_requests": transitional_requests, "load": load, "unload": unload,
-                "launch": launch, "platform": platform, "why": why}
+                "launch": launch, "platform": platform, "why": why, "surface": surface}
         return dumps(await server.dispatch("rocket_silo", {k: v for k, v in args.items()
                                                            if v is not None}))
 
@@ -7111,9 +7153,10 @@ def _declarations(server: FactorioServer) -> list[Callable]:
             description="[{item, count}] the pad requests from platforms in orbit, replacing its "
                         "manual requests; [] clears them.")],
         why: Why,
+        surface: Surface = None,
     ) -> str:
-        """Set a cargo landing pad's requests, as in its window: instant, within reach. finished: report.requests read back. blocked (nothing changed): out_of_reach. bad_args: not a cargo landing pad, unknown item."""
-        args = {"unit_number": unit_number, "requests": requests, "why": why}
+        """Set a cargo landing pad's requests, as in its window: instant, from anywhere (remote view opens its window wherever charted). finished: report.requests read back, remote?. blocked (nothing changed): uncharted. bad_args: not a cargo landing pad, unknown item."""
+        args = {"unit_number": unit_number, "requests": requests, "why": why, "surface": surface}
         return dumps(await server.dispatch("landing_pad_requests", {k: v for k, v in args.items()
                                                                     if v is not None}))
 
@@ -7169,11 +7212,16 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         replace: Annotated[bool | None, Field(
             description="Area: take out lower tiers of the same module kind to make room (they "
                         "come back to you).")] = None,
+        robots: Annotated[bool | None, Field(
+            description="true: order construction robots via item-request proxies from network "
+                        "storage (remote view, any charted chunk); no walking, no pocket items.")]
+        = None,
+        surface: Surface = None,
     ) -> str:
-        """Put modules from your inventory into machines' module slots (assembler, furnace, drill, lab, beacon). One machine (unit_number): clicks, instant, within reach; finished: report.moved, report.slots; blocked (nothing changed): out_of_reach, no_item (report.have), slots_full (report.free), module_not_allowed (the machine or its recipe refuses it: productivity only where the recipe allows it, mostly intermediates and science). An area (x1..y2): every machine there, nearest first, walking as needed, each filled up to count; report {filled (machines), used, replaced?, already, skipped {reason: n}, short_of?}; running out ends blocked no_item."""
+        """Put modules into machines' module slots (assembler, furnace, drill, lab, beacon). Default: from your inventory within reach (or walking in area mode). With robots=true: place item-request proxies so construction robots deliver into free slots from network storage (works remotely on any charted surface). One machine (unit_number): instant; report.moved or report.requested, report.slots. An area (x1..y2): report {filled (machines), used, replaced?, already, skipped {reason: n}, short_of?}."""
         args = {"unit_number": unit_number, "module": module, "count": count, "why": why,
                 "x1": x1, "y1": y1, "x2": x2, "y2": y2, "entity": entity, "recipe": recipe,
-                "replace": replace}
+                "replace": replace, "robots": robots, "surface": surface}
         return dumps(await server.dispatch("insert_modules", {k: v for k, v in args.items()
                                                               if v is not None}))
 
@@ -7198,9 +7246,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         limit: Annotated[int | None, Field(
             description="The train limit: trains allowed to head for it at once (0 or more; "
                         "-1 = no limit).")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Set a train stop's name and / or train limit, as clicks in its window: instant, within reach (10 tiles to the edge). finished: report.stop {name, limit, trains}. blocked (nothing changed): out_of_reach. bad_args: not a train stop."""
-        args = {"unit_number": unit_number, "name": name, "limit": limit, "why": why}
+        """Set a train stop's name and / or train limit, as clicks in its window: instant, from anywhere (remote view opens its window wherever charted). finished: report.stop {name, limit, trains}, remote?. blocked (nothing changed): uncharted. bad_args: not a train stop."""
+        args = {"unit_number": unit_number, "name": name, "limit": limit, "why": why,
+                "surface": surface}
         return dumps(await server.dispatch("set_train_stop", {k: v for k, v in args.items()
                                                               if v is not None}))
 
@@ -7220,10 +7270,11 @@ def _declarations(server: FactorioServer) -> list[Callable]:
                         "manual / automatic switch.")] = None,
         go_to: Annotated[int | None, Field(
             description="The record number (1-based) the train heads for first.")] = None,
+        surface: Surface = None,
     ) -> str:
-        """Set the schedule of a locomotive's train as in the train's window, and put it in automatic mode: instant, within reach. Fuel goes into the locomotive with insert. finished: report.train {id, state, manual, schedule}, report.unknown_stations (names no stop of yours has). blocked (nothing changed): out_of_reach. bad_args: not a locomotive, a bad record or wait condition."""
+        """Set the schedule of a locomotive's train as in the train's window, and put it in automatic mode: instant, from anywhere (remote view opens its window wherever charted). Fuel goes into the locomotive with insert. finished: report.train {id, state, manual, schedule}, report.unknown_stations (names no stop of yours has), remote?. blocked (nothing changed): uncharted. bad_args: not a locomotive, a bad record or wait condition."""
         args = {"unit_number": unit_number, "records": records, "mode": mode, "go_to": go_to,
-                "why": why}
+                "why": why, "surface": surface}
         return dumps(await server.dispatch("set_schedule", {k: v for k, v in args.items()
                                                             if v is not None}))
 

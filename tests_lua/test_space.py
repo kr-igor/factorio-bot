@@ -404,7 +404,17 @@ def test_platform_requests_and_pad_requests(sp):
     assert r["report"]["requests"] == [{"item": "coal", "count": 1}]
     bad(run(sp, "landing_pad_requests", cid="s8", unit_number=70, requests=[]))
     far = mk(sp, "pad", 61, 300, 5)
-    blocked(run(sp, "landing_pad_requests", cid="s9", unit_number=61, requests=[]), "out_of_reach")
+    sp.world.uncharted["9,0"] = True
+    blocked(run(sp, "landing_pad_requests", cid="s9", unit_number=61, requests=[]), "uncharted")
+    sp.world.uncharted["9,0"] = None
+    r = run(sp, "landing_pad_requests", cid="s10", unit_number=61,
+            requests=[{"item": "coal", "count": 2}])
+    assert r["status"] == "finished" and r["report"]["remote"] is True
+    assert r["report"]["requests"] == [{"item": "coal", "count": 2}]
+    far_silo = mk(sp, "silo", 72, 300, 5)
+    r_silo = run(sp, "rocket_silo", cid="s11", unit_number=72, auto_launch=True)
+    assert r_silo["status"] == "finished" and r_silo["report"]["remote"] is True
+    assert far_silo.send_to_orbit_automatically is True
 
 
 def test_platform_build_places_ghosts_on_the_platform_surface(sp):
