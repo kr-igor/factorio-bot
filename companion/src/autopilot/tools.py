@@ -147,7 +147,7 @@ UNCHANGED_KEYS: dict[str, frozenset[str] | None] = {
 }
 UNCHANGED = "unchanged since you last saw it"
 ALL_SURFACES = "all"  # area_status / power surface: every surface, a line each
-ALL_SURFACES_PAGES = 5  # pages of the surfaces read (20 rows each) an "all" read goes through
+ALL_SURFACES_PAGES = 25  # pages of the surfaces read (20 rows each) an "all" read goes through
 # blocks compared by a projection, not whole (the rest of a changed-looking block is noise)
 UNCHANGED_SAME: dict[str, Callable[[Any], Any]] = {
     "production_drop": drops.projection,
@@ -556,6 +556,9 @@ def _aliases(tool: str, args: dict, allowed: dict[str, set],
                 v = [v]
             out[canon] = v
             aliased[wrong] = canon
+    if tool in ("area_status", "power") and out.get("surface") == "*":
+        out["surface"] = ALL_SURFACES
+        aliased["surface"] = ALL_SURFACES
     if tool == "stock" and isinstance(out.get("items"), str):
         out["items"] = [out["items"]]
         aliased.setdefault("items", "list[str]")
@@ -2029,9 +2032,6 @@ class FactorioServer(MCPServer):
         if not isinstance(item, str) or not PROTOTYPE_NAME_RE.match(item):
             raise ArgError("bad_args", f"item must be an item name like \"stone-furnace\" "
                            f"(lowercase, dashes), got {item!r}")
-        if not _given(args, "x") or not _given(args, "y"):
-            raise ArgError("bad_args", "x and y are required (`where` computes one placement's "
-                           "footprint at x, y; to find existing entities, use `scan`)")
         x, y = _number(args, "x"), _number(args, "y")
         game_args: dict[str, Any] = {"item": item, "x": x, "y": y}
         if _given(args, "direction"):
@@ -2740,10 +2740,10 @@ class FactorioServer(MCPServer):
             raise ArgError("bad_args", str(e)) from None
 
     async def _rocket_silos(self, args: dict) -> dict:
-        return self._ok(await self.game.read(protocol.ROCKET_SILOS, {}))
+        return self._ok(await self.game.read(protocol.ROCKET_SILOS, _surface_arg(args)))
 
     async def _landing_pad(self, args: dict) -> dict:
-        return self._ok(await self.game.read(protocol.LANDING_PAD, {}))
+        return self._ok(await self.game.read(protocol.LANDING_PAD, _surface_arg(args)))
 
     async def _platforms(self, args: dict) -> dict:
         game_args: dict[str, Any] = {}
@@ -7690,13 +7690,15 @@ def _declarations(server: FactorioServer) -> list[Callable]:
         return dumps(await server.dispatch("efficiency", {k: v for k, v in args.items()
                                                           if v is not None}))
 
-    async def rocket_silos() -> str:
+    async def rocket_silos(surface: Surface = None) -> str:
         """Your rocket silos: unit_number, position, status (building_rocket, rocket_ready, doors_opening, rocket_flying, ...), rocket_ready, parts / parts_needed, auto_launch, transitional_requests (request items for the platform in orbit), cargo (the rocket's cargo slot, once it stands) and cargo_slots. No game time passes. Game events rocket_ready and platform_trouble come by themselves."""
-        return dumps(await server.dispatch("rocket_silos", {}))
+        return dumps(await server.dispatch("rocket_silos", {k: v for k, v in {"surface": surface}.items()
+                                                            if v is not None}))
 
-    async def landing_pad() -> str:
+    async def landing_pad(surface: Surface = None) -> str:
         """Your cargo landing pads on this surface: unit_number, position, items (what the pad holds, delivered by rockets from platforms), free_slots and requests [{item, count}]. No game time passes."""
-        return dumps(await server.dispatch("landing_pad", {}))
+        return dumps(await server.dispatch("landing_pad", {k: v for k, v in {"surface": surface}.items()
+                                                           if v is not None}))
 
     async def platforms(
         name: Annotated[str | None, Field(description="Only the platform with this name.")] = None,

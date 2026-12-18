@@ -116,6 +116,12 @@ async def test_reads_restore_empty_lists(tools, fake_game):
     assert r["status"] == "ok" and r["silos"] == []
     r = await tools.call("landing_pad")
     assert r["pads"][0]["requests"] == [] and r["pads"][0]["items"] == {}
+    r_remote_pad = await tools.call("landing_pad", {"surface": "vulcanus"})
+    assert r_remote_pad["status"] == "ok"
+    assert fake_game.space_calls["landing_pad"][-1] == {"surface": "vulcanus"}
+    r_remote_silo = await tools.call("rocket_silos", {"surface": "vulcanus"})
+    assert r_remote_silo["status"] == "ok"
+    assert fake_game.space_calls["rocket_silos"][-1] == {"surface": "vulcanus"}
     r = await tools.call("platforms", {"name": "A", "limit": 3})
     assert r["locations"] == [] and r["platforms"][0]["schedule"]["records"] == []
     assert r["platforms"][0]["hub"]["requests"] == []

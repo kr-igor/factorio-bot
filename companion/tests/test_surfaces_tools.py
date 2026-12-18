@@ -230,3 +230,18 @@ async def test_the_all_read_pages_through_every_surface(tools, fake_game):
     fake_game.surface_rows[:] = [_row(f"s{i}", buildings=0) for i in range(45)]
     r = await tools.call("power", {"surface": "all"})
     assert len(r["surfaces"]) == 45 and "surfaces_not_read" not in r
+
+
+async def test_all_read_reaches_above_100_surfaces_and_star_alias(tools, fake_game):
+    fake_game.surface_rows[:] = (
+        [_row("nauvis", buildings=0)]
+        + [_row(f"platform-{i}", platform=f"P{i}", buildings=0) for i in range(1, 125)]
+        + [_row("aquilo", buildings=0)]
+    )
+    r = await tools.call("power", {"surface": "*"})
+    assert r["status"] == "ok"
+    assert r["aliased"] == {"surface": "all"}
+    assert "surfaces_not_read" not in r
+    assert len(r["surfaces"]) == 126
+    assert any(line.startswith("aquilo:") for line in r["surfaces"])
+
