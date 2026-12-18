@@ -112,31 +112,43 @@ function surfaces.lookup(force, ref, character)
   if type(ref) == "string" and character ~= nil and character.surface.name == ref then
     return character.surface
   end
+  local shown = {}
+  for i = 1, math.min(#names, 10) do shown[i] = names[i] end
+  local suffix = #names > 10 and (", ... (" .. #names .. " total; see surfaces)") or ""
   return nil, "no surface " .. tostring(ref) .. " with your buildings; yours: " ..
-         (#names > 0 and table.concat(names, ", ") or "none")
+         (#shown > 0 and (table.concat(shown, ", ") .. suffix) or "none")
 end
 
 local function power_summary(surface, force)
   local poles = try(function()
     return surface.find_entities_filtered{type = "electric-pole", force = force}
   end) or {}
-  local nets, worst = {}, nil
-  local n = 0
+  local nets, order = {}, {}
   for _, p in ipairs(poles) do
     if p.valid then
       local id = try(function() return p.electric_network_id end) or ("pole" .. tostring(p.unit_number))
-      if nets[id] == nil then
-        nets[id] = true
-        n = n + 1
-        local flow = try(function() return p.electric_network.parent_network.flow_last_tick end)
-        if flow ~= nil and (flow.maximum_consumption or 0) > 0 then
-          local s = flow.consumption_satisfaction or 0
-          if worst == nil or s < worst then worst = s end
-        end
+      local g = nets[id]
+      if g == nil then
+        g = {pole = p, count = 0}
+        nets[id] = g
+        order[#order + 1] = g
+      end
+      g.count = g.count + 1
+    end
+  end
+  local worst_real, worst_any = nil, nil
+  for _, g in ipairs(order) do
+    local flow = try(function() return g.pole.electric_network.parent_network.flow_last_tick end)
+    if flow ~= nil and (flow.maximum_consumption or 0) > 0 then
+      local s = flow.consumption_satisfaction or 0
+      if worst_any == nil or s < worst_any then worst_any = s end
+      if g.count >= 2 or (flow.maximum_production or 0) > 0 then
+        if worst_real == nil or s < worst_real then worst_real = s end
       end
     end
   end
-  return {networks = n, poles = #poles,
+  local worst = worst_real ~= nil and worst_real or worst_any
+  return {networks = #order, poles = #poles,
           worst_satisfaction = worst and math.floor(worst * 100 + 0.5) / 100 or nil}
 end
 
